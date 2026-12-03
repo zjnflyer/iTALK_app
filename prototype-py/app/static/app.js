@@ -1,12 +1,11 @@
 /* ==========================================================================
-   即席 iTALK — Mobile-First MVP Frontend Logic
-   Full 3-min loop: Home -> 30s Warm-up -> Micro-Reward -> 90s Practice ->
-   60s AI Slice Feedback + 20s Micro-Reflection -> Weekly Growth Report
+   即席 iTALK — Mobile-First MVP Frontend Logic (Design System v2.0)
+   Icon-driven, zero technical clutter, unified light/dark tokens.
    ========================================================================== */
 
 const state = {
-  tab: "home",          // home | studio | weekly
-  view: "home",         // home | studio | weekly | warmup | practice | feedback
+  tab: "home",          // home | weekly
+  view: "home",         // home | weekly | warmup | practice | feedback
   bootstrap: null,
   weekly: null,
   activeCombo: null,    // { warmup, practice }
@@ -34,7 +33,6 @@ const state = {
   twistEventMs: null,
   interruptTriggered: false,
   interruptEndMs: null,
-  fileUploadContext: null, // "warmup" | "practice"
   selectedGood: "",
   selectedFocus: "",
   reflectionSaved: false,
@@ -46,8 +44,148 @@ const $nav = document.getElementById("bottom-nav");
 const $overlay = document.getElementById("analyzing-overlay");
 const $overlayTitle = document.getElementById("analyzing-title");
 const $overlayStep = document.getElementById("analyzing-step");
+const $overlayCountdown = document.getElementById("analyzing-countdown");
+const $modalRoot = document.getElementById("reward-modal-root");
 const $toast = document.getElementById("toast");
-const $fileInput = document.getElementById("audio-file-input");
+
+/* ==========================================================================
+   UNIFIED SVG ICON SYSTEM & HUMAN-FRIENDLY MODE METADATA
+   ========================================================================== */
+
+const ICONS = {
+  brandWave:
+    '<path d="M5 12v0"/><path d="M9 8v8"/><path d="M13 5v14"/><path d="M17 9v6"/><path d="M21 12v0"/>',
+  flame:
+    '<path d="M12 2.5c2.2 2.8 5 5.4 5 9.5a5 5 0 1 1-10 0c0-2.4 1.1-4.2 2.4-5.7.2 1.7 1.1 2.7 2.2 3.1-.5-2.1-.3-4.3.4-6.9z"/>',
+  shield:
+    '<path d="M12 3l7 3v5c0 4.8-3 8.5-7 10-4-1.5-7-5.2-7-10V6l7-3z"/>',
+  sun:
+    '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>',
+  moon:
+    '<path d="M20.2 14.5A8.2 8.2 0 0 1 9.5 3.8a8.5 8.5 0 1 0 10.7 10.7z"/>',
+  bolt:
+    '<path d="M13 2.5L5.5 13h5.5l-1 8.5L18.5 11H13l0-8.5z"/>',
+  mic:
+    '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5v3.5M9 21h6"/>',
+  stop:
+    '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/>',
+  sparkles:
+    '<path d="M12 3l1.7 4.8L18.5 9.5l-4.8 1.7L12 16l-1.7-4.8L5.5 9.5l4.8-1.7L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/>',
+  wind:
+    '<path d="M3 9.5h11.5a2.5 2.5 0 1 0-2.5-2.5"/><path d="M3 13.5h15a2.5 2.5 0 1 1-2.5 2.5"/><path d="M3 17.5h7.5"/>',
+  mouth:
+    '<path d="M4 12c2.2-3 4.5-4 8-4s5.8 1 8 4c-2.2 3-4.5 4-8 4s-5.8-1-8-4z"/><path d="M7.5 12h9"/>',
+  cube:
+    '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+  layers:
+    '<path d="M12 3l9 4.5-9 4.5-9-4.5L12 3z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5L12 21l9-4.5"/>',
+  heart:
+    '<path d="M12 20s-7-4.6-8.5-9A4.8 4.8 0 0 1 12 6.4 4.8 4.8 0 0 1 20.5 11c-1.5 4.4-8.5 9-8.5 9z"/>',
+  messageAlert:
+    '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8A2.5 2.5 0 0 1 17.5 17H9l-4.5 3.5V6.5z"/><path d="M12 8v3.5"/><circle cx="12" cy="14" r=".6" fill="currentColor"/>',
+  bulb:
+    '<path d="M9 18h6M10 21h4"/><path d="M8.5 14.5C7 13.3 6 11.5 6 9.5a6 6 0 1 1 12 0c0 2-1 3.8-2.5 5-.5.5-.8 1.1-.9 1.8H9.4c-.1-.7-.4-1.3-.9-1.8z"/>',
+  upload:
+    '<path d="M12 15V4.5"/><path d="M7.5 8.5L12 4l4.5 4.5"/><path d="M4.5 16.5v2A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-2"/>',
+  refresh:
+    '<path d="M20 5v5h-5"/><path d="M19.5 10A8 8 0 1 0 20 14"/>',
+  arrowLeft:
+    '<path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/>',
+  arrowRight:
+    '<path d="M5 12h14"/><path d="M13 6l6 6-6 6"/>',
+  chevronRight:
+    '<path d="M9 6l6 6-6 6"/>',
+  check:
+    '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  volume:
+    '<path d="M11 5L6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 6a8.5 8.5 0 0 1 0 12"/>',
+  target:
+    '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>',
+  alertTriangle:
+    '<path d="M12 3.5L21 19H3L12 3.5z"/><path d="M12 9.5v4.5"/><circle cx="12" cy="16.5" r=".7" fill="currentColor" stroke="none"/>',
+  pen:
+    '<path d="M4 20l4.2-1 9.6-9.6a2 2 0 0 0-2.8-2.8L5.4 16.2 4 20z"/><path d="M13.5 8l2.5 2.5"/>',
+  activity:
+    '<path d="M3 12h4l2.5-6 4.5 12 2.5-6H21"/>',
+  transcript:
+    '<path d="M5 6h14M5 12h10M5 18h12"/>',
+  clock:
+    '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 1.8"/>',
+  eyeOff:
+    '<path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.4 5.2A9.8 9.8 0 0 1 12 5c5.2 0 9 4.5 9.8 7-.3 1-1.1 2.4-2.3 3.7"/><path d="M6.2 6.2C4.2 7.7 2.8 9.8 2.2 12c.9 2.5 4.6 7 9.8 7 1.7 0 3.3-.4 4.7-1.1"/>',
+};
+
+function icon(name, size = 18, cls = "") {
+  const path = ICONS[name] || ICONS.sparkles;
+  const c = cls ? ` class="${cls}"` : "";
+  return `<svg${c} viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
+
+const MODE_META_UI = {
+  M01: { name: "指物乱叫", shortName: "指物乱叫", icon: "bolt", tone: "ochre" },
+  M24: { name: "落地收尾", shortName: "落地收尾", icon: "wind", tone: "sage" },
+  M02: { name: "绕口令聚焦", shortName: "绕口令", icon: "mouth", tone: "slate" },
+  M06: { name: "随机词盲盒", shortName: "随机词盲盒", icon: "cube", tone: "ochre" },
+  M07: { name: "结构框架快答", shortName: "结构框架", icon: "layers", tone: "slate" },
+  M09: { name: "先热爱后姓名", shortName: "先热爱后姓名", icon: "heart", tone: "accent" },
+  M10: { name: "突发词融入", shortName: "突发词融入", icon: "bolt", tone: "ochre" },
+  M19: { name: "打断控场对练", shortName: "打断控场", icon: "messageAlert", tone: "accent" },
+};
+
+function modeUi(code, fallbackName = "即兴练习") {
+  return MODE_META_UI[code] || { name: fallbackName, shortName: fallbackName, icon: "sparkles", tone: "accent" };
+}
+
+function cleanTipText(tip) {
+  return String(tip || "")
+    .replace(/[（(][^）)]*\bM\d{2}\b[^）)]*[）)]/g, "")
+    .replace(/\s*·\s*M\d{2}\b/g, "")
+    .trim();
+}
+
+function resolveHostTheme() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const urlTheme = params.get("theme");
+    if (urlTheme === "light" || urlTheme === "dark") return urlTheme;
+    const saved = localStorage.getItem("morning_mist_theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {}
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
+function applyHostTheme() {
+  document.documentElement.dataset.theme = resolveHostTheme();
+}
+
+function syncThemeFromHost() {
+  applyHostTheme();
+  window.addEventListener("storage", (e) => {
+    if (e.key === "morning_mist_theme") applyHostTheme();
+  });
+  if (window.matchMedia) {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyHostTheme();
+    if (mq.addEventListener) mq.addEventListener("change", onChange);
+    else if (mq.addListener) mq.addListener(onChange);
+  }
+}
+
+function isTipHidden() {
+  try {
+    return localStorage.getItem("italk_hide_tip") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setTipHidden(hidden) {
+  try {
+    localStorage.setItem("italk_hide_tip", hidden ? "1" : "0");
+  } catch {}
+}
 
 function showToast(msg, ms = 2600) {
   $toast.textContent = msg;
@@ -133,7 +271,7 @@ async function startMicCapture(onVolume) {
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error(window.isSecureContext
-        ? "当前浏览器不支持麦克风录制，可使用下方「上传本地音频测试」。"
+        ? "当前浏览器不支持麦克风录制，请更换 Chrome、Edge 或 Firefox。"
         : "请使用 localhost、127.0.0.1 或 HTTPS 打开页面，浏览器才允许访问麦克风。");
     }
     stream = await navigator.mediaDevices.getUserMedia({
@@ -146,9 +284,8 @@ async function startMicCapture(onVolume) {
       if (e.data && e.data.size > 0) state.chunks.push(e.data);
     };
 
-    // Live volume analyser for waveform & mic orb pulse
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) throw new Error("当前浏览器不支持实时音频分析，可使用下方「上传本地音频测试」。");
+    if (!AudioCtx) throw new Error("当前浏览器不支持实时音频分析，请更换现代浏览器重试。");
     ctx = new AudioCtx();
     if (ctx.state === "suspended") await ctx.resume();
     const src = ctx.createMediaStreamSource(stream);
@@ -189,28 +326,28 @@ function getMicErrorGuidance(error) {
   if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
     return {
       title: "麦克风权限未开启",
-      description: "浏览器拒绝了麦克风访问。请点击地址栏左侧的锁形/权限图标，将「麦克风」设为允许，再点击下方重试。",
-      systemHint: "若没有权限弹窗，请检查 Windows「设置 → 隐私和安全性 → 麦克风」，开启「麦克风访问权限」和「让桌面应用访问麦克风」。",
+      description: "浏览器拒绝了麦克风访问。请点击地址栏左侧的权限图标，将「麦克风」设为允许，再点击下方重试。",
+      systemHint: "若没有权限弹窗，请检查 Windows「设置 → 隐私和安全性 → 麦克风」，开启桌面应用访问权限。",
     };
   }
   if (name === "NotFoundError" || name === "DevicesNotFoundError") {
     return {
       title: "没有检测到麦克风",
       description: "请连接耳机或麦克风，确认系统已识别输入设备后重试。",
-      systemHint: "也可以不上传麦克风录音，直接使用下方「上传本地音频测试」。",
+      systemHint: "连接设备后点击下方「重试麦克风」即可继续练习。",
     };
   }
   if (name === "NotReadableError" || name === "AbortError") {
     return {
       title: "麦克风暂时不可用",
       description: "麦克风可能被其他会议或录音软件占用，请关闭它们后重试。",
-      systemHint: "也可以检查 Windows 麦克风隐私权限是否允许桌面应用访问。",
+      systemHint: "释放麦克风占用后点击下方「重试麦克风」。",
     };
   }
   return {
     title: "无法启动麦克风",
     description: error?.message || "浏览器未能启动录音，请更换浏览器或检查麦克风设置。",
-    systemHint: "推荐使用 Firefox、Chrome 或 Edge，也可使用下方「上传本地音频测试」。",
+    systemHint: "推荐使用 Firefox、Chrome 或 Edge 进行即兴录音练习。",
   };
 }
 
@@ -218,16 +355,22 @@ function renderMicPermissionCard() {
   if (!state.micError) return "";
   return `
     <section class="mic-permission-card" role="alert">
-      <strong>${escapeHtml(state.micError.title)}</strong>
+      <strong>${icon("alertTriangle", 17)} ${escapeHtml(state.micError.title)}</strong>
       <p>${escapeHtml(state.micError.description)}</p>
       <p class="mic-permission-system">${escapeHtml(state.micError.systemHint)}</p>
       <div class="mic-permission-actions">
-        <button id="btn-mic-retry" class="btn-primary" type="button">重试麦克风</button>
+        <button id="btn-mic-retry" class="btn-primary" type="button">${icon("refresh", 17)} 重试麦克风</button>
         <a class="btn-ghost" href="${escapeHtml(window.location.href)}" target="_blank" rel="noopener">在浏览器中打开</a>
       </div>
-      <span class="muted">授权后会再次请求权限；也可上传已有音频继续练习。</span>
     </section>
   `;
+}
+
+function bindMicRetryButton(retryHandler) {
+  const retryBtn = document.getElementById("btn-mic-retry");
+  if (retryBtn) {
+    retryBtn.onclick = retryHandler;
+  }
 }
 
 function stopMicCapture() {
@@ -276,23 +419,186 @@ function abortActiveTimers() {
   }
 }
 
-function setAnalyzing(show, title = "", steps = []) {
+function estimateWaitSeconds(taskType, audioSec) {
+  const model = state.bootstrap && state.bootstrap.latency_model;
+  const fallback =
+    taskType === "warmup"
+      ? { base_s: 3.5, per_audio_s: 0.14, scale_factor: 1.08, min_s: 4, max_s: 22 }
+      : { base_s: 7.0, per_audio_s: 0.20, scale_factor: 1.08, min_s: 7, max_s: 38 };
+  const cfg = (model && model[taskType]) || fallback;
+  const sec = Math.max(2, Number(audioSec) || (taskType === "warmup" ? 15 : 30));
+  const raw = (cfg.base_s + cfg.per_audio_s * sec) * (cfg.scale_factor || 1.08);
+  return Math.round(Math.max(cfg.min_s, Math.min(cfg.max_s, raw)));
+}
+
+function setAnalyzing(show, title = "", steps = [], estimatedSec = 10) {
   if (!show) {
     $overlay.classList.add("hidden");
     clearInterval(setAnalyzing._t);
     return;
   }
-  $overlayTitle.textContent = title || "正在进行声文双维分析…";
-  let idx = 0;
-  $overlayStep.textContent = steps[0] || "处理音频中…";
+  $overlayTitle.textContent = title || "正在聆听你的表达…";
+  const totalSec = Math.max(3, Math.round(estimatedSec || 10));
+  let remaining = totalSec;
+
+  const updateOverlay = () => {
+    const elapsed = totalSec - remaining;
+    const progress = Math.min(0.99, elapsed / totalSec);
+    const stepIdx = steps.length
+      ? Math.min(steps.length - 1, Math.floor(progress * steps.length))
+      : 0;
+    $overlayStep.textContent = steps[stepIdx] || "梳理节奏与高光片段…";
+    if ($overlayCountdown) {
+      if (remaining >= 1) {
+        $overlayCountdown.textContent = `${remaining}s`;
+        $overlayCountdown.classList.remove("is-over");
+      } else {
+        $overlayCountdown.textContent = "收尾中";
+        $overlayCountdown.classList.add("is-over");
+      }
+    }
+  };
+
+  updateOverlay();
   $overlay.classList.remove("hidden");
   clearInterval(setAnalyzing._t);
-  if (steps.length > 1) {
-    setAnalyzing._t = setInterval(() => {
-      idx = Math.min(steps.length - 1, idx + 1);
-      $overlayStep.textContent = steps[idx];
-    }, 2400);
-  }
+  setAnalyzing._t = setInterval(() => {
+    if (remaining > 0) remaining -= 1;
+    updateOverlay();
+  }, 1000);
+}
+
+/* ==========================================================================
+   DUOLINGO-STYLE STAGE REWARD & ACHIEVEMENT MODALS
+   ========================================================================== */
+
+function closeRewardModal() {
+  if (!$modalRoot) return;
+  $modalRoot.classList.add("hidden");
+  $modalRoot.innerHTML = "";
+}
+
+function showRewardModal(html, bindFn) {
+  if (!$modalRoot) return;
+  $modalRoot.innerHTML = `<div class="reward-modal">${html}</div>`;
+  $modalRoot.classList.remove("hidden");
+  if (typeof bindFn === "function") bindFn();
+}
+
+function showWarmupRewardModal(res) {
+  const gain = res.gain || (res.xp_gains && (res.xp_gains.agility || res.xp_gains.composure)) || 6;
+  const dimLabel = res.dimension_label || "临场敏捷";
+  showRewardModal(
+    `
+      <div class="reward-badge-circle sage">${icon("sparkles", 30)}</div>
+      <span class="pill pill-sage">${icon("check", 13)} 30 秒热身完成</span>
+      <div class="reward-score-big tabular">${res.score ?? 88}<small>分</small></div>
+      <span class="pill pill-ochre tabular">+${gain} ${escapeHtml(dimLabel)} XP</span>
+      <div style="font-size:15.5px;font-weight:700;color:var(--ink);line-height:1.4;">
+        ${escapeHtml(res.badge_title)}
+      </div>
+      <p class="secondary" style="margin:0;font-size:12.5px;">
+        ${escapeHtml(res.highlight_metric || "状态已激活，趁热进入 90 秒即兴实战！")}
+      </p>
+      <button id="btn-modal-go-practice" class="btn-sage" type="button" style="margin-top:4px;">
+        继续 · 进入 90 秒实战 ${icon("arrowRight", 17)}
+      </button>
+    `,
+    () => {
+      document.getElementById("btn-modal-go-practice").onclick = () => {
+        closeRewardModal();
+        openFlowView("practice");
+      };
+    }
+  );
+}
+
+function showLoopXpModal(reflectRes, xpGains, newlyUnlocked) {
+  const p = reflectRes.profile || (state.bootstrap && state.bootstrap.profile);
+  const lv = (p && p.levels) || {
+    agility: { level: 1, xp: 0, progress: 0 },
+    structure: { level: 1, xp: 0, progress: 0 },
+    composure: { level: 1, xp: 0, progress: 0 },
+  };
+  const gains = xpGains || { agility: 10, structure: 10, composure: 10 };
+  const streak = (p && p.current_streak) || 1;
+
+  const rowHtml = (label, obj, gain, color) => {
+    const pct = Math.max(8, Math.round((obj.progress || 0) * 100));
+    return `
+      <div class="reward-xp-row">
+        <div class="reward-xp-head">
+          <span>${label} · Lv.${obj.level}</span>
+          <span class="tabular" style="color:${color};">+${gain || 0} XP</span>
+        </div>
+        <div class="bar-track" style="height:8px;">
+          <div class="bar-fill" style="width:${pct}%;background:${color};"></div>
+        </div>
+      </div>
+    `;
+  };
+
+  showRewardModal(
+    `
+      <div class="reward-badge-circle accent">${icon("flame", 30)}</div>
+      <span class="pill pill-accent">${icon("check", 13)} 今日 3 分钟闭环达成</span>
+      <h3 style="margin:0;font-size:18px;font-weight:700;">连续打卡第 ${streak} 天</h3>
+      <div class="reward-xp-list">
+        ${rowHtml("临场敏捷", lv.agility, gains.agility, "var(--ochre)")}
+        ${rowHtml("逻辑结构", lv.structure, gains.structure, "var(--slate)")}
+        ${rowHtml("控场稳健", lv.composure, gains.composure, "var(--sage)")}
+      </div>
+      <button id="btn-modal-confirm-xp" class="btn-primary" type="button">
+        ${icon("check", 18)} 确认收下
+      </button>
+    `,
+    () => {
+      document.getElementById("btn-modal-confirm-xp").onclick = async () => {
+        if (newlyUnlocked && newlyUnlocked.length > 0) {
+          showAchievementModal(newlyUnlocked, async () => {
+            closeRewardModal();
+            await loadBootstrap();
+            switchTab("home");
+          });
+        } else {
+          closeRewardModal();
+          await loadBootstrap();
+          switchTab("home");
+        }
+      };
+    }
+  );
+}
+
+function showAchievementModal(achievements, onDone) {
+  showRewardModal(
+    `
+      <div class="reward-badge-circle ochre">${icon("sparkles", 30)}</div>
+      <span class="pill pill-ochre">${icon("sparkles", 13)} 新里程碑解锁</span>
+      <h3 style="margin:0;font-size:18px;font-weight:700;">解锁 ${achievements.length} 项成长徽章</h3>
+      <div style="width:100%;display:flex;flex-direction:column;gap:8px;">
+        ${achievements
+          .map(
+            (a) => `
+          <div class="milestone-item">
+            <span class="skill-icon ${a.tone || "ochre"}">${icon(a.icon || "sparkles", 18)}</span>
+            <div>
+              <div style="font-size:14px;font-weight:700;color:var(--ink);">${escapeHtml(a.title)}</div>
+              <div style="font-size:12px;color:var(--ink-2);">${escapeHtml(a.desc)}</div>
+            </div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+      <button id="btn-modal-confirm-ach" class="btn-primary" type="button">
+        ${icon("check", 18)} 收下勋章 · 返回首页
+      </button>
+    `,
+    () => {
+      document.getElementById("btn-modal-confirm-ach").onclick = onDone;
+    }
+  );
 }
 
 /* ==========================================================================
@@ -320,7 +626,7 @@ async function switchTab(tab) {
   $root.classList.remove("no-nav");
 
   if (tab === "weekly") {
-    $root.innerHTML = `<div class="card" style="text-align:center;padding:36px 20px;"><div class="spinner" style="margin:0 auto 12px;"></div><div class="muted">加载本周成长对比卡…</div></div>`;
+    $root.innerHTML = `<div class="card" style="text-align:center;padding:36px 20px;"><div class="spinner" style="margin:0 auto 12px;"></div><div class="muted">汇总本周练习进步…</div></div>`;
     try {
       state.weekly = await apiGet("/api/weekly-report");
     } catch (e) {
@@ -346,9 +652,6 @@ function render() {
   switch (state.view) {
     case "home":
       renderHome();
-      break;
-    case "studio":
-      renderStudio();
       break;
     case "weekly":
       renderWeekly();
@@ -386,92 +689,142 @@ function renderHome() {
   const p = b.profile;
   const combo = b.daily_combo;
   const doneToday = p.completed_today;
-  const ringDash = doneToday ? 220 : 148;
+  const ringDash = doneToday ? 201 : 136;
   const lv = p.levels;
+  const rerollLeft = typeof b.reroll_remaining === "number" ? b.reroll_remaining : 1;
+  const tipHidden = isTipHidden();
+
+  const wMeta = modeUi(combo.warmup.code, combo.warmup.name);
+  const pMeta = modeUi(combo.practice.code, combo.practice.name);
 
   $root.innerHTML = `
     <header class="top-bar">
-      <div>
-        <h1 class="brand-title">即席 iTALK</h1>
-        <p class="brand-sub">每天 3 分钟 · 开口即兴健身房</p>
+      <div class="brand-lockup">
+        <span class="brand-seal" aria-hidden="true">${icon("brandWave", 17)}</span>
+        <div>
+          <h1 class="brand-title">即席 iTALK</h1>
+          <p class="brand-sub">每天 3 分钟 · 开口即兴健身房</p>
+        </div>
       </div>
-      <div class="pill-row">
-        <span class="pill pill-amber tabular">🔥 ${p.current_streak}天连胜</span>
-        <span class="pill pill-sand">🛡 免断签×${p.streak_freeze_left}</span>
+      <div class="hud-row">
+        <span class="hud-stat is-streak tabular" title="连续打卡天数">
+          ${icon("flame", 15)} ${p.current_streak}
+        </span>
+        <span class="hud-stat is-shield tabular" title="本周免断签卡">
+          ${icon("shield", 14)} ${p.streak_freeze_left}
+        </span>
       </div>
     </header>
 
     <section class="card">
       <div class="hero-top">
-        <div class="ring-box" aria-label="今日3分钟能量环">
-          <svg viewBox="0 0 86 86">
-            <circle cx="43" cy="43" r="35" fill="none" stroke="#F3EDE3" stroke-width="8"></circle>
-            <circle cx="43" cy="43" r="35" fill="none" stroke="${doneToday ? "#1D8A66" : "#E85D3F"}"
-              stroke-width="8" stroke-linecap="round"
-              stroke-dasharray="${ringDash} 220"></circle>
+        <div class="ring-box" aria-label="今日 3 分钟进度环">
+          <svg class="ring-svg" viewBox="0 0 78 78" aria-hidden="true">
+            <circle cx="39" cy="39" r="32" fill="${doneToday ? "var(--sage-soft)" : "var(--bg-side)"}" stroke="var(--bg-side)" stroke-width="6.5"></circle>
+            <circle cx="39" cy="39" r="32" fill="none" stroke="${doneToday ? "var(--sage)" : "var(--accent)"}"
+              stroke-width="6.5" stroke-linecap="round"
+              stroke-dasharray="${ringDash} 201"></circle>
           </svg>
-          <div class="ring-label tabular">
-            ${doneToday ? "✓" : "3 min"}
-            <small>${doneToday ? "已点亮" : "今日闭环"}</small>
+          <div class="ring-label ${doneToday ? "is-done" : ""} tabular">
+            ${doneToday ? `${icon("check", 22)}<small>已点亮</small>` : `<span class="ring-num">3</span><small>MIN</small>`}
           </div>
         </div>
         <div>
-          <span class="pill ${doneToday ? "pill-emerald" : "pill-coral"}" style="margin-bottom:6px;">
-            ${doneToday ? "今日已打卡 · 可再练一轮" : "今日限时主题组合"}
+          <span class="pill ${doneToday ? "pill-sage" : "pill-accent"}" style="margin-bottom:6px;">
+            ${icon(doneToday ? "check" : "sparkles", 13)}
+            ${doneToday ? "今日已打卡 · 可再练一轮" : "今日练习路径"}
           </span>
-          <h2 style="margin:0 0 4px;font-size:18px;font-weight:800;">3 分钟开口闭环</h2>
-          <p class="muted" style="margin:0;">不背稿 · 练结构 · 听2段精准切片</p>
+          <h2 style="margin:0 0 3px;font-size:18px;font-weight:700;">3 分钟开口闭环</h2>
+          <p class="muted" style="margin:0;">不背稿 · 练结构 · 听高光片段</p>
         </div>
       </div>
 
-      <div class="combo-grid">
-        <div class="combo-step" style="background:var(--status-amber-soft);">
-          <strong style="color:var(--status-amber);">30s 破冰</strong>
-          <span>${escapeHtml(combo.warmup.name)} ${combo.warmup.code}</span>
+      <div class="quest-header">
+        <span class="muted" style="font-weight:700;">今日路线</span>
+        <button id="btn-reroll-combo" class="reroll-btn" type="button" ${rerollLeft <= 0 ? "disabled" : ""} title="${rerollLeft > 0 ? "每天可随机切换 1 次今日科目" : "今日换一换次数已用完"}">
+          ${icon(rerollLeft > 0 ? "refresh" : "check", 12)}
+          ${rerollLeft > 0 ? "换一换" : "今日已换"}
+        </button>
+      </div>
+
+      <div class="quest-path" aria-label="今日三步练习">
+        <div class="quest-node">
+          <div class="quest-badge ochre">${icon(wMeta.icon, 20)}</div>
+          <span class="quest-time tabular">30s 热身</span>
+          <span class="quest-name">${escapeHtml(wMeta.shortName)}</span>
         </div>
-        <div class="combo-step" style="background:var(--accent-coral-soft);">
-          <strong style="color:var(--accent-coral);">90s 实战</strong>
-          <span>${escapeHtml(combo.practice.name)} ${combo.practice.code}</span>
+        <div class="quest-connector" aria-hidden="true">${icon("chevronRight", 14)}</div>
+        <div class="quest-node">
+          <div class="quest-badge accent">${icon(pMeta.icon, 20)}</div>
+          <span class="quest-time tabular">90s 实战</span>
+          <span class="quest-name">${escapeHtml(pMeta.shortName)}</span>
         </div>
-        <div class="combo-step" style="background:var(--status-emerald-soft);">
-          <strong style="color:var(--status-emerald);">60s 反馈</strong>
-          <span>2切片 + 微自省</span>
+        <div class="quest-connector" aria-hidden="true">${icon("chevronRight", 14)}</div>
+        <div class="quest-node">
+          <div class="quest-badge sage">${icon("sparkles", 20)}</div>
+          <span class="quest-time tabular">60s 复盘</span>
+          <span class="quest-name">双片段自省</span>
         </div>
       </div>
 
-      <button id="btn-start-daily" class="btn-primary" type="button">
-        ${doneToday ? "再来一轮今日 3 分钟" : "一键开始今日 3 分钟"}
+      <button id="btn-start-daily" class="${doneToday ? "btn-sage" : "btn-primary"}" type="button">
+        ${icon("mic", 18)}
+        ${doneToday ? "再来一轮今日练习" : "开始今日 3 分钟"}
       </button>
     </section>
 
     <section class="card">
       <div class="top-bar">
-        <h3 class="section-title">三维表达能力</h3>
-        <span class="muted">每次练习实时微涨 XP</span>
+        <h3 class="section-title">表达能力成长</h3>
+        <span class="muted">随每次开口累积</span>
       </div>
       <div class="ability-list">
-        ${renderAbilityRow("临场敏捷度", lv.agility, "var(--status-amber)")}
-        ${renderAbilityRow("逻辑结构力", lv.structure, "var(--status-cobalt)")}
-        ${renderAbilityRow("控场稳健度", lv.composure, "var(--status-emerald)")}
+        ${renderAbilityRow("临场敏捷", lv.agility, "bolt", "ochre", "var(--ochre)")}
+        ${renderAbilityRow("逻辑结构", lv.structure, "layers", "slate", "var(--slate)")}
+        ${renderAbilityRow("控场稳健", lv.composure, "shield", "sage", "var(--sage)")}
       </div>
     </section>
 
-    <section class="card-sand" style="display:flex;align-items:flex-start;gap:10px;">
-      <span class="pill" style="background:#fff;color:var(--text-secondary);flex-shrink:0;">科学贴士</span>
-      <span class="secondary" style="font-size:12.5px;">${escapeHtml(combo.tip)}</span>
-    </section>
-
-    <section class="card" style="padding:13px 16px;">
-      <div class="top-bar">
-        <span class="muted" style="font-weight:600;">AI 引擎状态（对齐 .env）</span>
-        <span class="pill pill-emerald" style="font-size:11px;">● 本地原型在线</span>
-      </div>
-      <div class="muted" style="margin-top:6px;line-height:1.55;">
-        语音转写：<strong>${escapeHtml(b.models.asr.active_engine)}</strong><br/>
-        结构评估：<strong>${escapeHtml(b.models.text.model)}</strong> · 语气诊断：<strong>${escapeHtml(b.models.omni.model)}</strong>
-      </div>
-    </section>
+    ${
+      tipHidden
+        ? `<button id="btn-toggle-tip" class="tip-restore-btn" type="button">
+             ${icon("bulb", 14)} 显示每日表达贴士
+           </button>`
+        : `<section class="tip-card">
+             <span class="tip-icon">${icon("bulb", 16)}</span>
+             <span class="secondary tip-text">${escapeHtml(cleanTipText(combo.tip))}</span>
+             <button id="btn-toggle-tip" class="tip-toggle-btn" type="button" aria-label="隐藏每日贴士" title="隐藏每日贴士">
+               ${icon("eyeOff", 14)} 隐藏
+             </button>
+           </section>`
+    }
   `;
+
+  document.getElementById("btn-reroll-combo").onclick = async () => {
+    const btn = document.getElementById("btn-reroll-combo");
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const res = await apiPostJson("/api/daily-combo/reroll", {});
+      state.bootstrap.daily_combo = res.daily_combo;
+      state.bootstrap.reroll_remaining = res.reroll_remaining;
+      state.activeCombo = {
+        warmup: res.daily_combo.warmup,
+        practice: res.daily_combo.practice,
+      };
+      state.warmupResult = null;
+      renderHome();
+      showToast("已随机切换今日练习科目");
+    } catch (e) {
+      btn.disabled = false;
+      showToast(e.message || "今日换一换次数已用完");
+    }
+  };
+
+  document.getElementById("btn-toggle-tip").onclick = () => {
+    setTipHidden(!tipHidden);
+    renderHome();
+  };
 
   document.getElementById("btn-start-daily").onclick = () => {
     state.activeCombo = { warmup: combo.warmup, practice: combo.practice };
@@ -480,119 +833,31 @@ function renderHome() {
   };
 }
 
-function renderAbilityRow(name, obj, color) {
+function renderAbilityRow(name, obj, iconName, tone, color) {
   const pct = Math.max(8, Math.round(obj.progress * 100));
   return `
     <div class="ability-row">
-      <div class="ability-head">
-        <span style="font-weight:600;">${name}</span>
-        <span class="tabular muted" style="font-weight:700;color:var(--text-secondary);">Lv.${obj.level} · ${obj.xp} XP</span>
-      </div>
-      <div class="bar-track">
-        <div class="bar-fill" style="width:${pct}%;background:${color};"></div>
+      <span class="skill-icon ${tone}">${icon(iconName, 17)}</span>
+      <div class="ability-body">
+        <div class="ability-head">
+          <span style="font-weight:700;">${name}</span>
+          <span class="tabular muted" style="font-weight:700;color:var(--ink-2);">Lv.${obj.level} · ${obj.xp} XP</span>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill" style="width:${pct}%;background:${color};"></div>
+        </div>
       </div>
     </div>
   `;
 }
 
 /* ==========================================================================
-   STUDIO VIEW (练功房 · 自由挑练 3 破冰 + 5 实战)
-   ========================================================================== */
-
-function renderStudio() {
-  const studio = state.bootstrap.studio;
-  $root.innerHTML = `
-    <header>
-      <h1 class="page-title">自由练功房</h1>
-      <p class="brand-sub">MVP 全部 3 项 30s 破冰 + 5 项 90s 即兴实战直达验证</p>
-    </header>
-
-    <div>
-      <div class="top-bar" style="margin-bottom:8px;">
-        <h3 class="section-title">模块一 · 30 秒破冰热身</h3>
-        <span class="pill pill-amber">3 项可选</span>
-      </div>
-      <div class="studio-grid">
-        ${studio.warmups
-          .map(
-            (w) => `
-          <button class="studio-item" data-pick-warmup="${w.code}" type="button">
-            <div>
-              <div class="pill-row" style="margin-bottom:4px;">
-                <span class="pill pill-amber" style="font-size:10.5px;padding:3px 8px;">${w.code}</span>
-                <span class="muted">${escapeHtml(w.tag)}</span>
-              </div>
-              <h4>${escapeHtml(w.name)}</h4>
-              <p>${escapeHtml(w.goal)}</p>
-            </div>
-            <span class="pill pill-coral">开练 →</span>
-          </button>
-        `
-          )
-          .join("")}
-      </div>
-    </div>
-
-    <div>
-      <div class="top-bar" style="margin-bottom:8px;">
-        <h3 class="section-title">模块二 · 90 秒即兴实战</h3>
-        <span class="pill pill-cobalt">5 种模式</span>
-      </div>
-      <div class="studio-grid">
-        ${studio.practices
-          .map(
-            (pr) => `
-          <button class="studio-item" data-pick-practice="${pr.code}" type="button">
-            <div>
-              <div class="pill-row" style="margin-bottom:4px;">
-                <span class="pill pill-cobalt" style="font-size:10.5px;padding:3px 8px;">${pr.code}</span>
-                <span class="muted">${escapeHtml(pr.tag)}</span>
-              </div>
-              <h4>${escapeHtml(pr.name)}</h4>
-              <p>${escapeHtml(pr.goal)}</p>
-            </div>
-            <span class="pill pill-coral">实战 →</span>
-          </button>
-        `
-          )
-          .join("")}
-      </div>
-    </div>
-  `;
-
-  $root.querySelectorAll("[data-pick-warmup]").forEach((btn) => {
-    btn.onclick = async () => {
-      const code = btn.dataset.pickWarmup;
-      const fresh = await apiGet(`/api/prompt/warmup/${code}`);
-      state.activeCombo = {
-        warmup: fresh,
-        practice: state.activeCombo?.practice || state.bootstrap.daily_combo.practice,
-      };
-      state.warmupResult = null;
-      openFlowView("warmup");
-    };
-  });
-
-  $root.querySelectorAll("[data-pick-practice]").forEach((btn) => {
-    btn.onclick = async () => {
-      const code = btn.dataset.pickPractice;
-      const fresh = await apiGet(`/api/prompt/practice/${code}`);
-      state.activeCombo = {
-        warmup: state.activeCombo?.warmup || state.bootstrap.daily_combo.warmup,
-        practice: fresh,
-      };
-      state.warmupResult = null;
-      openFlowView("practice");
-    };
-  });
-}
-
-/* ==========================================================================
-   02 · WARM-UP VIEW (30 秒破冰 & 瞬时正反馈)
+   02 · WARM-UP VIEW (30 秒破冰 & 瞬时正反馈 — 纯串行不可跳过)
    ========================================================================== */
 
 function renderWarmup() {
   const w = state.activeCombo.warmup;
+  const wMeta = modeUi(w.code, w.name);
   const res = state.warmupResult;
   state.cardIndex = 0;
   state.cardTimestampsMs = [];
@@ -602,49 +867,54 @@ function renderWarmup() {
   if (w.code === "M01") {
     const first = w.cards[0];
     stageHtml = `
-      <span id="m01-counter" class="pill pill-amber">第 1 / ${w.cards.length} 张 · 立刻喊出无关词！</span>
-      <div id="m01-emoji" class="flash-emoji">${first.emoji}</div>
+      <span id="m01-counter" class="pill pill-ochre tabular">第 1 / ${w.cards.length} 张 · 立刻喊出无关词</span>
+      <div class="flash-medallion">
+        <div id="m01-emoji" class="flash-emoji">${first.emoji}</div>
+      </div>
       <h2 id="m01-word" class="flash-word">${escapeHtml(first.word)}</h2>
-      <p class="muted" style="margin:0;max-width:280px;">
-        禁止说出原词，每 2.5 秒自动切卡，脱口而出任意无关词（如“挖掘机”）
+      <p class="muted" style="margin:0;max-width:270px;">
+        避开原词，每 2.5 秒闪现一张，脱口说出任意无关词
       </p>
-      <div class="bar-track" style="max-width:250px;">
-        <div id="m01-cadence" class="bar-fill" style="width:10%;background:var(--accent-coral);"></div>
+      <div class="bar-track" style="max-width:240px;">
+        <div id="m01-cadence" class="bar-fill" style="width:10%;background:var(--accent);"></div>
       </div>
     `;
   } else if (w.code === "M24") {
     stageHtml = `
-      <span class="pill pill-emerald">${escapeHtml(w.title || "落地收尾朗读")}</span>
+      <span class="pill pill-sage">${icon("wind", 14)} ${escapeHtml(w.title || "落地收尾朗读")}</span>
       <div class="sentence-list" id="m24-list">
         ${(w.sentences || [])
           .map((s, i) => `<div class="sentence-item ${i === 0 ? "active" : ""}" data-sidx="${i}">${i + 1}. ${escapeHtml(s)}</div>`)
           .join("")}
       </div>
-      <div id="m24-cue" class="breath-cue">🌬️ 每读完一句，把气吐尽停顿 1 秒再读下一句</div>
+      <div id="m24-cue" class="breath-cue">${icon("wind", 14)} 每句末尾把气吐尽，停顿 1 秒再读下一句</div>
     `;
   } else {
     stageHtml = `
-      <span class="pill pill-cobalt">${escapeHtml(w.title || "绕口令开嗓聚焦")}</span>
-      <h2 style="margin:6px 0;font-size:24px;line-height:1.5;font-weight:800;">${escapeHtml(w.text)}</h2>
-      <p class="muted" style="margin:0;">30 秒内清晰连读 3 遍，不求极速但求字字清楚</p>
+      <span class="pill pill-slate">${icon("mouth", 14)} ${escapeHtml(w.title || "绕口令聚焦")}</span>
+      <h2 style="margin:6px 0;font-size:23px;line-height:1.5;font-weight:700;">${escapeHtml(w.text)}</h2>
+      <div class="rep-dots" aria-label="连读 3 遍提示">
+        <span class="rep-dot tabular">1</span>
+        <span class="rep-dot tabular">2</span>
+        <span class="rep-dot tabular">3</span>
+      </div>
+      <p class="muted" style="margin:0;">30 秒内清晰连读 3 遍，重在字字清楚</p>
     `;
   }
 
   $root.innerHTML = `
-    <header class="top-bar">
-      <button id="btn-w-back" class="pill pill-sand" type="button">← 返回</button>
-      <span style="font-size:14px;font-weight:700;">1/3 · 30秒破冰热身</span>
-      <span id="w-timer" class="pill pill-coral tabular">00:30</span>
+    <header class="lesson-bar">
+      <button id="btn-w-back" class="icon-btn" type="button" aria-label="返回">${icon("arrowLeft", 18)}</button>
+      <div class="lesson-progress-track" aria-label="练习进度 1/3">
+        <div class="lesson-progress-fill" style="width:33%;"></div>
+      </div>
+      <span id="w-timer" class="timer-pill tabular">${icon("clock", 14)} 00:30</span>
     </header>
 
     <div class="pill-row">
-      ${["M01", "M24", "M02"]
-        .map((c) => {
-          const labels = { M01: "指物乱叫 M01", M24: "落地收尾 M24", M02: "绕口令 M02" };
-          const cls = c === w.code ? "pill-coral-solid" : "pill-sand";
-          return `<button class="pill ${cls}" data-switch-w="${c}" type="button">${labels[c]}</button>`;
-        })
-        .join("")}
+      <span class="pill pill-${wMeta.tone === "accent" ? "accent" : wMeta.tone}">
+        ${icon(wMeta.icon, 14)} 30 秒热身 · ${escapeHtml(wMeta.name)}
+      </span>
     </div>
 
     <section class="stage-card">
@@ -654,65 +924,43 @@ function renderWarmup() {
     ${
       res
         ? `
-      <section class="card-emerald-soft">
-        <div style="font-size:11.5px;font-weight:700;color:var(--status-emerald);margin-bottom:4px;">
-          ✨ 瞬时正反馈达成 · ${escapeHtml(res.highlight_metric)}
+      <section class="card-sage-soft">
+        <div class="pill-row" style="margin-bottom:6px;">
+          <span class="pill pill-sage">${icon("sparkles", 13)} ${res.score ?? 88} 分 · ${escapeHtml(res.highlight_metric)}</span>
+          ${res.gain ? `<span class="pill pill-ochre tabular">+${res.gain} ${escapeHtml(res.dimension_label || "敏捷")} XP</span>` : ""}
         </div>
-        <div style="font-size:15.5px;font-weight:800;margin-bottom:5px;">
+        <div style="font-size:15.5px;font-weight:700;margin-bottom:4px;color:var(--ink);">
           ${escapeHtml(res.badge_title)}
         </div>
         <p class="secondary" style="margin:0 0 12px;font-size:12.5px;">${escapeHtml(res.detail)}</p>
-        <button id="btn-go-practice" class="btn-primary" type="button">
-          顺滑进入 90 秒即兴实战 →
+        <button id="btn-go-practice" class="btn-sage" type="button">
+          进入 90 秒实战 ${icon("arrowRight", 17)}
         </button>
       </section>
     `
-        : ""
-    }
+        : `
+      ${renderMicPermissionCard()}
 
-    ${renderMicPermissionCard()}
-
-    <section class="card" style="padding:16px;text-align:center;">
-      <div class="waveform" id="w-wave">
-        ${Array.from({ length: 15 }, () => `<div class="wave-bar"></div>`).join("")}
-      </div>
-      <div style="display:flex;flex-direction:column;gap:9px;margin-top:8px;">
-        <button id="btn-w-record" class="btn-primary" type="button">
-          🎙️ 开始 30 秒破冰录音
-        </button>
-        <div style="display:flex;gap:8px;justify-content:center;">
-          <button id="btn-w-upload" class="btn-ghost" type="button" style="flex:1;">📁 上传本地音频测试</button>
-          <button id="btn-w-skip" class="btn-ghost" type="button" style="flex:1;">跳过破冰 → 直接实战</button>
+      <section class="card" style="padding:16px;text-align:center;">
+        <div class="waveform" id="w-wave">
+          ${Array.from({ length: 15 }, () => `<div class="wave-bar"></div>`).join("")}
         </div>
-      </div>
-    </section>
+        <button id="btn-w-record" class="btn-primary" type="button">
+          ${icon("mic", 18)} 开始 30 秒热身
+        </button>
+      </section>
+    `
+    }
   `;
 
   document.getElementById("btn-w-back").onclick = () => switchTab(state.tab);
-  document.getElementById("btn-w-skip").onclick = () => openFlowView("practice");
 
   if (res) {
     document.getElementById("btn-go-practice").onclick = () => openFlowView("practice");
+    return;
   }
 
-  $root.querySelectorAll("[data-switch-w]").forEach((b) => {
-    b.onclick = async () => {
-      if (state.recording) return;
-      const fresh = await apiGet(`/api/prompt/warmup/${b.dataset.switchW}`);
-      state.activeCombo.warmup = fresh;
-      state.warmupResult = null;
-      renderWarmup();
-    };
-  });
-
-  document.getElementById("btn-w-upload").onclick = () => {
-    state.fileUploadContext = "warmup";
-    $fileInput.value = "";
-    $fileInput.click();
-  };
-
-  const recBtn = document.getElementById("btn-w-record");
-  recBtn.onclick = async () => {
+  const startOrStopWarmup = async () => {
     if (!state.recording) {
       try {
         await beginWarmupRecording(w);
@@ -723,6 +971,9 @@ function renderWarmup() {
       await finishWarmupRecording();
     }
   };
+
+  document.getElementById("btn-w-record").onclick = startOrStopWarmup;
+  bindMicRetryButton(startOrStopWarmup);
 }
 
 async function beginWarmupRecording(w) {
@@ -744,9 +995,8 @@ async function beginWarmupRecording(w) {
   });
 
   waveEl.classList.add("recording");
-  recBtn.textContent = "⏹ 结束破冰 · 获取瞬时正反馈";
+  recBtn.innerHTML = `${icon("stop", 17)} 结束热身`;
 
-  // Mode-specific live cadence animation
   if (w.code === "M01") {
     const intervalMs = w.interval_ms || 2500;
     let tickStart = Date.now();
@@ -762,7 +1012,7 @@ async function beginWarmupRecording(w) {
         const cEl = document.getElementById("m01-counter");
         const eEl = document.getElementById("m01-emoji");
         const wEl = document.getElementById("m01-word");
-        if (cEl) cEl.textContent = `第 ${state.cardIndex + 1} / ${w.cards.length} 张 · 立刻喊出无关词！`;
+        if (cEl) cEl.textContent = `第 ${state.cardIndex + 1} / ${w.cards.length} 张 · 立刻喊出无关词`;
         if (eEl) eEl.textContent = card.emoji;
         if (wEl) wEl.textContent = card.word;
       }
@@ -781,7 +1031,7 @@ async function beginWarmupRecording(w) {
   state.timerId = setInterval(async () => {
     state.elapsedSec += 1;
     const left = Math.max(0, 30 - state.elapsedSec);
-    if (timerEl) timerEl.textContent = formatMMSS(left);
+    if (timerEl) timerEl.innerHTML = `${icon("clock", 14)} ${formatMMSS(left)}`;
     if (left <= 0) {
       await finishWarmupRecording();
     }
@@ -789,21 +1039,25 @@ async function beginWarmupRecording(w) {
 }
 
 async function finishWarmupRecording() {
+  const audioSec = Math.max(2, state.elapsedSec);
   const blob = await stopMicCapture();
   if (!blob || blob.size < 512) {
     showToast("录音时间过短，请至少发声 2 秒再结束。");
     renderWarmup();
     return;
   }
-  await submitWarmupAudio(blob, "warmup.webm");
+  await submitWarmupAudio(blob, "warmup.webm", audioSec);
 }
 
-async function submitWarmupAudio(blobOrFile, filename) {
+async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
   const w = state.activeCombo.warmup;
-  setAnalyzing(true, "正在生成破冰瞬时正反馈…", [
-    "1/2 声学 VAD 提取反应延迟与句尾呼吸停顿",
-    "2/2 语音转写与正向勋章判定",
-  ]);
+  const estSec = estimateWaitSeconds("warmup", audioSec);
+  setAnalyzing(
+    true,
+    "正在生成热身反馈…",
+    ["聆听你的声音节奏…", "生成热身评分与经验…"],
+    estSec
+  );
   try {
     const fd = new FormData();
     fd.append("audio", blobOrFile, filename);
@@ -812,22 +1066,27 @@ async function submitWarmupAudio(blobOrFile, filename) {
     fd.append("events_json", JSON.stringify({ card_timestamps_ms: state.cardTimestampsMs }));
     const res = await apiPostForm("/api/warmup/analyze", fd);
     state.warmupResult = res;
+    if (state.bootstrap) {
+      if (res.profile) state.bootstrap.profile = res.profile;
+      if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
+    }
     setAnalyzing(false);
     renderWarmup();
-    showToast("破冰正反馈已生成！");
+    showWarmupRewardModal(res);
   } catch (e) {
     setAnalyzing(false);
-    showToast(`破冰分析失败：${e.message}`);
+    showToast(`热身分析失败：${e.message}`);
     renderWarmup();
   }
 }
 
 /* ==========================================================================
-   03 · CORE PRACTICE VIEW (90 秒即兴实战)
+   03 · CORE PRACTICE VIEW (90 秒即兴实战 — 纯串行聚焦)
    ========================================================================== */
 
 function renderPractice() {
   const pr = state.activeCombo.practice;
+  const pMeta = modeUi(pr.code, pr.name);
   state.elapsedSec = 0;
   state.twistTriggered = false;
   state.twistEventMs = null;
@@ -839,18 +1098,19 @@ function renderPractice() {
   const isM19 = pr.code === "M19";
 
   $root.innerHTML = `
-    <header class="top-bar">
-      <button id="btn-p-back" class="pill pill-sand" type="button">← 返回</button>
-      <span class="pill pill-cobalt">${pr.code} · ${escapeHtml(pr.name)}</span>
-      <span id="p-timer" class="pill pill-coral tabular">01:30</span>
+    <header class="lesson-bar">
+      <button id="btn-p-back" class="icon-btn" type="button" aria-label="返回">${icon("arrowLeft", 18)}</button>
+      <div class="lesson-progress-track" aria-label="练习进度 2/3">
+        <div class="lesson-progress-fill" style="width:66%;"></div>
+      </div>
+      <span id="p-timer" class="timer-pill tabular">${icon("clock", 14)} 01:30</span>
     </header>
 
     <section class="card">
-      <div class="top-bar" style="margin-bottom:6px;">
-        <span class="muted">2/3 · 90 秒即兴实战 ${pr.framework ? `· ${escapeHtml(pr.framework)}` : ""}</span>
-        <button id="btn-p-reroll" class="pill pill-sand" type="button" style="font-size:11px;padding:3px 9px;">换一题</button>
+      <div class="top-bar" style="margin-bottom:8px;">
+        <span class="pill pill-slate">${icon(pMeta.icon, 14)} ${escapeHtml(pMeta.name)}${pr.framework ? ` · ${escapeHtml(pr.framework)}` : ""}</span>
       </div>
-      <h2 style="margin:0 0 8px;font-size:17.5px;line-height:1.4;font-weight:800;">
+      <h2 style="margin:0 0 8px;font-size:17px;line-height:1.45;font-weight:700;">
         ${escapeHtml(pr.title)}
       </h2>
       <p class="secondary" style="margin:0;font-size:13px;">${escapeHtml(pr.prompt)}</p>
@@ -872,51 +1132,35 @@ function renderPractice() {
     ${renderMicPermissionCard()}
 
     <!-- Dynamic Intervention Banner (M10 / M19) -->
-    <section id="p-dynamic-banner" class="card-amber hidden"></section>
+    <section id="p-dynamic-banner" class="card-ochre hidden"></section>
 
     <section class="card mic-stage">
       <button id="btn-mic-orb" class="mic-orb-btn" type="button" aria-label="开始或停止录音">
         <span id="mic-orb-ring" class="mic-orb-ring"></span>
-        <span id="mic-orb-core" class="mic-orb-core">🎙️</span>
+        <span id="mic-orb-core" class="mic-orb-core">${icon("mic", 24)}</span>
       </button>
-      <div id="p-status-title" style="font-size:15px;font-weight:800;">
-        点击上方麦克风开始（或 5 秒读题准备）
+      <div id="p-status-title" style="font-size:15px;font-weight:700;text-align:center;">
+        点击麦克风开始即兴表达
       </div>
       <p id="p-status-sub" class="muted" style="margin:0;text-align:center;">
-        红线提醒：绝不背稿，避免开场说“不好意思 / 没准备好”
+        自然开口即可，避免开场“不好意思 / 没准备好”
       </p>
 
       ${
         isM10 || isM19
           ? `<button id="btn-trigger-event" class="btn-ghost hidden" type="button" style="margin-top:4px;">
-              ⚡ 立即体验${isM10 ? "突发词注入" : "AI 插话打断"}（提前触发）
+              ${icon("bolt", 15)} 立即触发${isM10 ? "突发词" : "打断插话"}
             </button>`
           : ""
       }
     </section>
 
-    <div style="display:flex;flex-direction:column;gap:9px;">
-      <button id="btn-p-primary" class="btn-primary" type="button">
-        🎙️ 开始 90 秒即兴实战
-      </button>
-      <button id="btn-p-upload" class="btn-ghost" type="button">
-        📁 上传本地音频文件直接验证 AI 切片报告
-      </button>
-    </div>
+    <button id="btn-p-primary" class="btn-primary" type="button">
+      ${icon("mic", 18)} 开始 90 秒实战
+    </button>
   `;
 
   document.getElementById("btn-p-back").onclick = () => switchTab(state.tab);
-  document.getElementById("btn-p-reroll").onclick = async () => {
-    if (state.recording) return;
-    state.activeCombo.practice = await apiGet(`/api/prompt/practice/${pr.code}`);
-    renderPractice();
-  };
-
-  document.getElementById("btn-p-upload").onclick = () => {
-    state.fileUploadContext = "practice";
-    $fileInput.value = "";
-    $fileInput.click();
-  };
 
   const toggleRecording = async () => {
     if (!state.recording) {
@@ -932,6 +1176,7 @@ function renderPractice() {
 
   document.getElementById("btn-mic-orb").onclick = toggleRecording;
   document.getElementById("btn-p-primary").onclick = toggleRecording;
+  bindMicRetryButton(toggleRecording);
 
   const triggerBtn = document.getElementById("btn-trigger-event");
   if (triggerBtn) {
@@ -960,31 +1205,28 @@ async function beginPracticeRecording(pr) {
     }
   });
 
-  if (orbCore) orbCore.textContent = "⏹";
-  if (titleEl) titleEl.textContent = "正在录音 · 请直接切入主题！";
-  if (subEl) subEl.textContent = "已录制 0 秒 · 讲满 5 秒后即可随时提交分析";
-  if (primaryBtn) primaryBtn.textContent = "完成发言 · 生成 AI 切片报告";
+  if (orbCore) orbCore.innerHTML = icon("stop", 22);
+  if (titleEl) titleEl.textContent = "正在录音 · 直接切入主题";
+  if (subEl) subEl.textContent = "已录制 0 秒 · 满 5 秒后可随时完成";
+  if (primaryBtn) primaryBtn.innerHTML = `${icon("check", 18)} 完成并查看反馈`;
   if (triggerBtn) triggerBtn.classList.remove("hidden");
 
   state.timerId = setInterval(async () => {
     if (state.pausedForInterrupt) return;
     state.elapsedSec += 1;
     const left = Math.max(0, 90 - state.elapsedSec);
-    if (timerEl) timerEl.textContent = formatMMSS(left);
-    if (subEl) subEl.textContent = `已录制 ${state.elapsedSec} 秒 · 保持呼吸停顿，绝不背稿`;
+    if (timerEl) timerEl.innerHTML = `${icon("clock", 14)} ${formatMMSS(left)}`;
+    if (subEl) subEl.textContent = `已录制 ${state.elapsedSec} 秒 · 句尾吐气停顿更有力量`;
 
-    // Advance roadsigns softly at 0-25s, 25-65s, 65-90s
     const activeIdx = state.elapsedSec < 25 ? 0 : state.elapsedSec < 65 ? 1 : 2;
     document.querySelectorAll("#p-roadsigns .roadsign").forEach((el, i) => {
       el.classList.toggle("active", i === activeIdx);
       el.classList.toggle("done", i < activeIdx);
     });
 
-    // M10 dynamic surprise word injection
     if (pr.code === "M10" && !state.twistTriggered && state.elapsedSec >= (pr.inject_at_sec || 35)) {
       fireM10Twist(pr);
     }
-    // M19 dynamic AI interruption
     if (pr.code === "M19" && !state.interruptTriggered && state.elapsedSec >= (pr.interrupt_at_sec || 32)) {
       fireM19Interrupt(pr);
     }
@@ -1002,14 +1244,14 @@ function fireM10Twist(pr) {
   if (!banner) return;
   banner.classList.remove("hidden");
   banner.innerHTML = `
-    <div style="font-size:11.5px;font-weight:700;color:var(--status-amber);margin-bottom:4px;">
-      ⚡ 突发词空降！（请在 10 秒内自然融入）
+    <div style="font-size:12px;font-weight:700;color:var(--ochre);margin-bottom:4px;display:flex;align-items:center;gap:5px;">
+      ${icon("bolt", 14)} 突发词空降 · 请在 10 秒内自然融入
     </div>
-    <div style="font-size:17px;font-weight:800;">
-      突发融入词：【${escapeHtml(pr.inject_word || "咖啡杯")}】
+    <div style="font-size:17px;font-weight:700;color:var(--ink);">
+      【${escapeHtml(pr.inject_word || "咖啡杯")}】
     </div>
     <div class="secondary" style="font-size:12px;margin-top:3px;">
-      用比喻或具体例子把“${escapeHtml(pr.inject_word || "咖啡杯")}”自然接进你的观点里！
+      用比喻或具体例子把“${escapeHtml(pr.inject_word || "咖啡杯")}”编进你的观点里
     </div>
   `;
   if (navigator.vibrate) navigator.vibrate([100, 60, 100]);
@@ -1026,22 +1268,21 @@ function fireM19Interrupt(pr) {
   const triggerBtn = document.getElementById("btn-trigger-event");
   if (triggerBtn) triggerBtn.classList.add("hidden");
 
-  // Mute mic track during TTS playback to prevent acoustic echo
   if (state.stream) state.stream.getAudioTracks().forEach((t) => (t.enabled = false));
   if (orbBtn) orbBtn.classList.add("paused");
-  if (titleEl) titleEl.textContent = "🔊 AI 评审正在打断插话，请听完后复述控场…";
+  if (titleEl) titleEl.textContent = "对方正在插话，请听完后复述控场…";
 
   const text = pr.interrupt_text || "等一下，我打断一下，你说的这个方案预算和排期怎么解决？";
   if (banner) {
     banner.classList.remove("hidden");
     banner.innerHTML = `
-      <div style="font-size:11.5px;font-weight:700;color:var(--status-amber);margin-bottom:4px;">
-        ⚡ ${escapeHtml(pr.interrupt_speaker || "AI 评审")} 突然插话打断！
+      <div style="font-size:12px;font-weight:700;color:var(--ochre);margin-bottom:4px;display:flex;align-items:center;gap:5px;">
+        ${icon("messageAlert", 14)} ${escapeHtml(pr.interrupt_speaker || "评审提问")} 突然插话
       </div>
-      <div style="font-size:14px;font-weight:700;line-height:1.45;margin-bottom:5px;">
+      <div style="font-size:14px;font-weight:700;line-height:1.45;margin-bottom:5px;color:var(--ink);">
         “${escapeHtml(text)}”
       </div>
-      <div class="muted">接招策略：先肯定对方 → 提炼复述（Paraphrase）→ 礼貌拉回主线</div>
+      <div class="muted">接招策略：先肯定 → 提炼复述 → 拉回主线</div>
     `;
   }
 
@@ -1051,7 +1292,7 @@ function fireM19Interrupt(pr) {
     state.interruptEndMs = Date.now() - state.recStartMs;
     if (state.stream) state.stream.getAudioTracks().forEach((t) => (t.enabled = true));
     if (orbBtn) orbBtn.classList.remove("paused");
-    if (titleEl) titleEl.textContent = "🎙️ 麦克风已恢复 · 现在用「肯定+复述」接住它！";
+    if (titleEl) titleEl.textContent = "麦克风已恢复 · 用「肯定 + 复述」接住它";
   };
 
   if (window.speechSynthesis) {
@@ -1062,7 +1303,6 @@ function fireM19Interrupt(pr) {
     utter.onend = resumeRecording;
     utter.onerror = resumeRecording;
     window.speechSynthesis.speak(utter);
-    // Safety timer in case TTS callback doesn't fire on headless/desktop
     setTimeout(resumeRecording, 6500);
   } else {
     setTimeout(resumeRecording, 3500);
@@ -1070,22 +1310,29 @@ function fireM19Interrupt(pr) {
 }
 
 async function finishPracticeRecording() {
+  const audioSec = Math.max(5, state.elapsedSec);
   const blob = await stopMicCapture();
   if (!blob || blob.size < 1000) {
-    showToast("录音内容过短，请至少发言 5 秒后再提交分析。");
+    showToast("录音内容过短，请至少发言 5 秒后再提交。");
     renderPractice();
     return;
   }
-  await submitPracticeAudio(blob, "practice.webm");
+  await submitPracticeAudio(blob, "practice.webm", audioSec);
 }
 
-async function submitPracticeAudio(blobOrFile, filename) {
+async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
   const pr = state.activeCombo.practice;
-  setAnalyzing(true, "AI 正在为你生成双切片报告…", [
-    "1/3 本地声学 DSP 提取 VAD 静音谷底、语速与基频 F0",
-    "2/3 qwen3.8-omni-flash 逐字保真转写（保留填充词）与语气诊断",
-    "3/3 deepseek-v4.1-flash 拆解结构并由 ffmpeg 精准裁剪 2 段切片",
-  ]);
+  const estSec = estimateWaitSeconds("practice", audioSec);
+  setAnalyzing(
+    true,
+    "正在为你整理表达反馈…",
+    [
+      "捕捉语速与停顿节奏…",
+      "梳理表达结构与亮点…",
+      "为你剪出高光与优化片段…",
+    ],
+    estSec
+  );
   try {
     const fd = new FormData();
     fd.append("audio", blobOrFile, filename);
@@ -1108,8 +1355,9 @@ async function submitPracticeAudio(blobOrFile, filename) {
     state.selectedGood = "";
     state.selectedFocus = "";
     state.reflectionSaved = false;
-    if (state.bootstrap && res.profile) {
-      state.bootstrap.profile = res.profile;
+    if (state.bootstrap) {
+      if (res.profile) state.bootstrap.profile = res.profile;
+      if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
     }
     setAnalyzing(false);
     openFlowView("feedback");
@@ -1121,7 +1369,7 @@ async function submitPracticeAudio(blobOrFile, filename) {
 }
 
 /* ==========================================================================
-   04 · AI SLICE FEEDBACK + 20s MICRO-REFLECTION VIEW
+   04 · FEEDBACK + 20s MICRO-REFLECTION VIEW
    ========================================================================== */
 
 function renderFeedback() {
@@ -1147,24 +1395,37 @@ function renderFeedback() {
   const pitchTxt = omniDiag.pitch_impression || pitchLabelMap[ac.pitch_variation_level] || "自然";
 
   const goodOptions = ["切题干脆", "语速稳健", "句尾停顿自然", "接招从容", "有具体故事"];
-  const focusOptions = ["戒除开场道歉", "减少“那个/然后”", "结论先行 BLUF", "结尾给行动请求", "放慢语速沉下来"];
+  const focusOptions = ["戒除开场道歉", "减少“那个/然后”", "结论先行", "结尾给行动请求", "放慢语速沉下来"];
+
+  const fluencyScore = sc.fluency ?? 75;
+  const structureScore = sc.structure ?? 75;
+  const presenceScore = sc.presence ?? 80;
+  const vocalScore = sc.vocal_energy ?? 78;
 
   $root.innerHTML = `
-    <header class="top-bar">
-      <h1 class="page-title">AI 声文切片报告</h1>
-      <span class="pill pill-emerald">3/3 · 60秒闭环</span>
+    <header class="lesson-bar">
+      <button id="btn-fb-top-home" class="icon-btn" type="button" aria-label="返回首页">${icon("arrowLeft", 18)}</button>
+      <div class="lesson-progress-track" aria-label="练习进度 3/3">
+        <div class="lesson-progress-fill sage" style="width:100%;"></div>
+      </div>
+      <span class="pill pill-sage">${icon("check", 13)} 完成</span>
     </header>
+
+    <div>
+      <h1 class="page-title">表达反馈</h1>
+      <p class="brand-sub">先听高光切片，再攻克 1 个优化点</p>
+    </div>
 
     ${
       alert.triggered
         ? `
-      <section class="card-crimson" role="alert">
-        <div style="font-size:12.5px;font-weight:800;color:var(--status-crimson);margin-bottom:4px;">
-          🟥 气场红牌 · 检测到开场「预先道歉」
+      <section class="card-cinnabar" role="alert">
+        <div style="font-size:13px;font-weight:700;color:var(--cinnabar);margin-bottom:4px;display:flex;align-items:center;gap:6px;">
+          ${icon("alertTriangle", 16)} 气场红牌 · 检测到开场「预先道歉」
         </div>
-        <div style="font-size:13px;line-height:1.5;color:var(--text-primary);">
+        <div style="font-size:13px;line-height:1.55;color:var(--ink);">
           ${alert.phrase ? `命中原话：<strong>“${escapeHtml(alert.phrase)}”</strong>。` : ""}
-          ${escapeHtml(alert.feedback || "开场预先道歉会引导听众放大你的失误，建议直接用结论开局。")}
+          ${escapeHtml(alert.feedback || "开场预先道歉会引导听众放大失误，建议直接用结论开局。")}
         </div>
       </section>
     `
@@ -1174,64 +1435,77 @@ function renderFeedback() {
     <!-- 2x2 Four-Dimension Dashboard -->
     <section class="metrics-grid">
       <div class="metric-tile">
-        <span class="m-label">流畅度</span>
-        <span class="m-val tabular">${sc.fluency ?? 75}</span>
-        <span class="m-sub" style="color:var(--status-emerald);">
+        <div class="metric-head">
+          <span class="m-label">${icon("wind", 14)} 流畅度</span>
+          <span class="m-val tabular">${fluencyScore}</span>
+        </div>
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${fluencyScore}%;background:var(--sage);"></div></div>
+        <span class="m-sub" style="color:var(--sage);">
           填充词 ${ac.filler_words_count ?? 0} 次 · 停顿 ${ac.valid_pause_count ?? 0} 处
         </span>
       </div>
       <div class="metric-tile">
-        <span class="m-label">结构分</span>
-        <span class="m-val tabular">${sc.structure ?? 75}</span>
-        <span class="m-sub" style="color:var(--status-cobalt);">
-          ${struct.bluf_first_10s ? "✓ 前10s直接切题" : "前10s略偏铺垫"}
+        <div class="metric-head">
+          <span class="m-label">${icon("layers", 14)} 结构分</span>
+          <span class="m-val tabular">${structureScore}</span>
+        </div>
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${structureScore}%;background:var(--slate);"></div></div>
+        <span class="m-sub" style="color:var(--slate);">
+          ${struct.bluf_first_10s ? "前 10s 直接切题" : "前 10s 略偏铺垫"}
         </span>
       </div>
       <div class="metric-tile">
-        <span class="m-label">气场检测</span>
-        <span class="m-val tabular">${sc.presence ?? 80}</span>
-        <span class="m-sub" style="color:${alert.triggered ? "var(--status-crimson)" : "var(--status-emerald)"};">
-          ${alert.triggered ? "触发预先道歉红牌" : "✓ 零预先道歉"}
+        <div class="metric-head">
+          <span class="m-label">${icon("shield", 14)} 气场稳健</span>
+          <span class="m-val tabular">${presenceScore}</span>
+        </div>
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${presenceScore}%;background:${alert.triggered ? "var(--cinnabar)" : "var(--sage)"};"></div></div>
+        <span class="m-sub" style="color:${alert.triggered ? "var(--cinnabar)" : "var(--sage)"};">
+          ${alert.triggered ? "触发预先道歉红牌" : "零预先道歉"}
         </span>
       </div>
       <div class="metric-tile">
-        <span class="m-label">声音活力</span>
-        <span class="m-val tabular">${sc.vocal_energy ?? 78}</span>
-        <span class="m-sub" style="color:var(--status-amber);">
-          ${ac.speech_rate_cpm || 0}${escapeHtml(ac.speech_rate_unit || "字/分")} · ${escapeHtml(pitchTxt)}
+        <div class="metric-head">
+          <span class="m-label">${icon("activity", 14)} 声音活力</span>
+          <span class="m-val tabular">${vocalScore}</span>
+        </div>
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${vocalScore}%;background:var(--ochre);"></div></div>
+        <span class="m-sub" style="color:var(--ochre);">
+          ${ac.speech_rate_cpm || 0} ${escapeHtml(ac.speech_rate_unit || "字/分")} · ${escapeHtml(pitchTxt)}
         </span>
       </div>
     </section>
 
     <!-- Overall & XP Gains -->
-    <section class="card" style="padding:14px 16px;">
-      <p style="margin:0 0 8px;font-size:13.5px;font-weight:600;line-height:1.5;">
-        💡 ${escapeHtml(fb.overall_summary || "完成本次即兴输出！")}
+    <section class="card" style="padding:15px 16px;">
+      <p style="margin:0 0 8px;font-size:13.5px;font-weight:700;line-height:1.55;display:flex;align-items:flex-start;gap:7px;">
+        <span style="color:var(--accent);flex-shrink:0;margin-top:2px;">${icon("bulb", 16)}</span>
+        <span>${escapeHtml(fb.overall_summary || "完成本次即兴输出！")}</span>
       </p>
       ${
         omniDiag.sincerity_note
-          ? `<p class="muted" style="margin:0 0 8px;line-height:1.45;">🎙️ 原生听觉评价：${escapeHtml(omniDiag.sincerity_note)}</p>`
+          ? `<p class="muted" style="margin:0 0 8px;line-height:1.5;">声音表现：${escapeHtml(omniDiag.sincerity_note)}</p>`
           : ""
       }
       ${
         special.note
-          ? `<p class="muted" style="margin:0 0 8px;line-height:1.45;">🎯 专项观察：${escapeHtml(special.note)}</p>`
+          ? `<p class="muted" style="margin:0 0 8px;line-height:1.5;">场景观察：${escapeHtml(special.note)}</p>`
           : ""
       }
       <div class="pill-row">
-        <span class="pill pill-amber">+${xp.agility || 0} 敏捷</span>
-        <span class="pill pill-cobalt">+${xp.structure || 0} 结构</span>
-        <span class="pill pill-emerald">+${xp.composure || 0} 控场</span>
+        <span class="pill pill-ochre tabular">+${xp.agility || 0} 敏捷</span>
+        <span class="pill pill-slate tabular">+${xp.structure || 0} 结构</span>
+        <span class="pill pill-sage tabular">+${xp.composure || 0} 控场</span>
       </div>
     </section>
 
     <!-- Slice 1: Highlight Audio Clip -->
-    <section class="card-emerald">
+    <section class="card-sage">
       <div class="top-bar">
-        <span class="pill pill-emerald">✨ 高光切片 · 必听</span>
+        <span class="pill pill-sage">${icon("sparkles", 13)} 高光切片 · 必听</span>
         <span class="muted tabular">${formatMMSS((hi.start_ms || 0) / 1000)} – ${formatMMSS((hi.end_ms || 0) / 1000)} (${hi.duration_s || 0}s)</span>
       </div>
-      <div class="slice-player emerald">
+      <div class="slice-player sage">
         ${
           d.highlight_clip_url
             ? `<audio controls preload="metadata" src="${d.highlight_clip_url}"></audio>`
@@ -1239,16 +1513,16 @@ function renderFeedback() {
         }
       </div>
       ${hi.text ? `<p class="muted" style="margin:0 0 6px;">“${escapeHtml(hi.text)}”</p>` : ""}
-      <p class="secondary" style="margin:0;">${escapeHtml(hi.reason || "这一段节奏稳健、表达清晰！")}</p>
+      <p class="secondary" style="margin:0;">${escapeHtml(hi.reason || "这一段节奏稳健、表达清晰。")}</p>
     </section>
 
     <!-- Slice 2: Single Improve Audio Clip + AI Rewrite Demo -->
     <section class="card">
       <div class="top-bar">
-        <span class="pill pill-coral">🎯 唯一优化切片</span>
+        <span class="pill pill-accent">${icon("target", 13)} 唯一优化切片</span>
         <span class="muted tabular">${formatMMSS((imp.start_ms || 0) / 1000)} – ${formatMMSS((imp.end_ms || 0) / 1000)} (${imp.duration_s || 0}s)</span>
       </div>
-      <div class="slice-player coral">
+      <div class="slice-player accent">
         ${
           d.improve_clip_url
             ? `<audio controls preload="metadata" src="${d.improve_clip_url}"></audio>`
@@ -1258,38 +1532,40 @@ function renderFeedback() {
       <p class="secondary" style="margin:0;">${escapeHtml(imp.issue || "建议减少冗余铺垫，直奔核心观点。")}</p>
       <div class="rewrite-box">
         <div class="rw-head">
-          <span class="muted" style="font-weight:700;color:var(--text-secondary);">AI 精简改写示范（可直接大声跟读一遍）</span>
-          <button id="btn-speak-demo" class="pill pill-sand" type="button" style="font-size:11px;padding:3px 9px;">🔊 听示范</button>
+          <span class="muted" style="font-weight:700;color:var(--ink-2);">精简示范（可大声跟读一遍）</span>
+          <button id="btn-speak-demo" class="pill pill-sand" type="button" style="min-height:30px;padding:3px 10px;font-size:11.5px;">
+            ${icon("volume", 13)} 听示范
+          </button>
         </div>
         <p>“${escapeHtml(imp.rewrite_demo || "先说结论：项目目前进展顺利，接下来我们聚焦最核心的一步推进。")}”</p>
       </div>
     </section>
 
-    <!-- Collapsible Full Verbatim Transcript (Filler Words Highlighted) -->
+    <!-- Collapsible Full Verbatim Transcript -->
     <details class="card" style="padding:14px 16px;">
-      <summary style="font-size:13px;font-weight:700;cursor:pointer;list-style:none;">
-        📝 查看完整保真转写（保留填充词 · ${(ac.filler_details || []).join("、") || "零填充词"}） ▾
+      <summary style="font-size:13px;font-weight:700;cursor:pointer;list-style:none;display:flex;align-items:center;gap:7px;">
+        ${icon("transcript", 15)}
+        <span>完整逐字记录（${(ac.filler_details || []).length ? `含填充词：${escapeHtml((ac.filler_details || []).join("、"))}` : "零填充词"}）</span>
       </summary>
-      <p class="secondary" style="margin:10px 0 0;font-size:13px;line-height:1.65;">
+      <p class="secondary" style="margin:10px 0 0;font-size:13px;line-height:1.7;">
         ${highlightFillers(d.transcript || "（无文本）")}
-      </p>
-      <p class="muted" style="margin:8px 0 0;font-size:11px;">
-        引擎：${escapeHtml((fb.model_meta && fb.model_meta.asr_engine) || "")} + ${escapeHtml((fb.model_meta && fb.model_meta.text_engine) || "")}
       </p>
     </details>
 
     <!-- 20s Micro-Reflection -->
     <section class="card" id="reflect-card">
-      <h3 class="section-title" style="margin-bottom:4px;">✍️ 20 秒微自省（自动归档至本周复盘）</h3>
-      <p class="muted" style="margin:0 0 10px;">点选或写 1 句话，把今天的进步刻进肌肉记忆</p>
+      <h3 class="section-title" style="margin-bottom:4px;display:flex;align-items:center;gap:6px;">
+        ${icon("pen", 15)} 20 秒微自省
+      </h3>
+      <p class="muted" style="margin:0 0 10px;">点选或写 1 句话，自动归档至本周复盘</p>
 
-      <div style="font-size:12px;font-weight:700;color:var(--status-emerald);">今天做得最好的 1 点：</div>
+      <div style="font-size:12px;font-weight:700;color:var(--sage);">今天做得最好的 1 点：</div>
       <div class="chip-group" id="good-chips">
         ${goodOptions.map((t) => `<button type="button" class="chip" data-good="${t}">${t}</button>`).join("")}
       </div>
       <input id="input-good" class="text-input" placeholder="或输入自定义亮点…" value="${escapeHtml(state.selectedGood)}" />
 
-      <div style="font-size:12px;font-weight:700;color:var(--accent-coral);margin-top:12px;">明天想专注改进的 1 个词 / 维度：</div>
+      <div style="font-size:12px;font-weight:700;color:var(--accent);margin-top:12px;">明天想专注改进的 1 个维度：</div>
       <div class="chip-group" id="focus-chips">
         ${focusOptions.map((t) => `<button type="button" class="chip" data-focus="${t}">${t}</button>`).join("")}
       </div>
@@ -1297,12 +1573,16 @@ function renderFeedback() {
     </section>
 
     <button id="btn-save-reflect" class="btn-primary" type="button">
-      保存微自省 · 点亮今日能量环 🎉
+      ${icon("check", 18)} 保存自省 · 点亮今日
     </button>
     <button id="btn-back-home" class="btn-secondary" type="button">返回首页</button>
   `;
 
-  // Demo TTS playback
+  document.getElementById("btn-fb-top-home").onclick = async () => {
+    await loadBootstrap();
+    switchTab("home");
+  };
+
   const speakBtn = document.getElementById("btn-speak-demo");
   if (speakBtn) {
     speakBtn.onclick = () => {
@@ -1317,7 +1597,6 @@ function renderFeedback() {
     };
   }
 
-  // Chip selectors
   const inputGood = document.getElementById("input-good");
   const inputFocus = document.getElementById("input-focus");
 
@@ -1345,9 +1624,7 @@ function renderFeedback() {
         reflection_next_focus: focus,
       });
       if (state.bootstrap && res.profile) state.bootstrap.profile = res.profile;
-      showToast("微自省已归档！今日能量环已点亮 🎉");
-      await loadBootstrap();
-      switchTab("home");
+      showLoopXpModal(res, d.xp_gains, res.newly_unlocked_achievements || []);
     } catch (e) {
       showToast(`保存失败：${e.message}`);
     }
@@ -1382,7 +1659,7 @@ function renderWeekly() {
       return `
         <div class="day-col">
           <span>${dn}</span>
-          <div class="day-dot ${done ? "done" : ""} ${isToday ? "today" : ""}">${done ? "✓" : "·"}</div>
+          <div class="day-dot ${done ? "done" : ""} ${isToday ? "today" : ""}">${done ? icon("check", 14) : "·"}</div>
         </div>
       `;
     })
@@ -1392,17 +1669,19 @@ function renderWeekly() {
     $root.innerHTML = `
       <header class="top-bar">
         <div>
-          <h1 class="page-title">本周 5 分钟复盘</h1>
-          <p class="brand-sub">对比周初与周末切片，看见真实进步</p>
+          <h1 class="page-title">本周复盘</h1>
+          <p class="brand-sub">对比周初与周末切片，看见进步</p>
         </div>
-        <span class="pill pill-sand">本周 0/7 天</span>
+        <span class="pill pill-sand tabular">0 / 7 天</span>
       </header>
       <section class="card"><div class="week-strip">${calendarHtml}</div></section>
-      <section class="card" style="text-align:center;padding:28px 20px;">
-        <div style="font-size:42px;margin-bottom:8px;">🎙️</div>
-        <h3 style="margin:0 0 6px;">还没有本周练习记录</h3>
-        <p class="secondary" style="margin:0 0 16px;">${escapeHtml(w.ai_weekly_advice)}</p>
-        <button id="btn-empty-start" class="btn-primary" type="button">去完成首次 3 分钟闭环</button>
+      <section class="card" style="text-align:center;padding:30px 20px;">
+        <div class="skill-icon accent" style="width:52px;height:52px;border-radius:16px;margin:0 auto 12px;">
+          ${icon("mic", 24)}
+        </div>
+        <h3 style="margin:0 0 6px;font-size:16px;">还没有本周练习记录</h3>
+        <p class="secondary" style="margin:0 0 18px;">${escapeHtml(w.ai_weekly_advice)}</p>
+        <button id="btn-empty-start" class="btn-primary" type="button">去完成首次 3 分钟练习</button>
       </section>
     `;
     document.getElementById("btn-empty-start").onclick = () => switchTab("home");
@@ -1413,18 +1692,21 @@ function renderWeekly() {
   const cmp = w.highlight_compare;
   const deltaBadge = (a, b) => {
     const diff = b - a;
-    if (diff > 0) return `<span class="pill pill-emerald">+${diff} ↑</span>`;
-    if (diff < 0) return `<span class="pill pill-amber">${diff}</span>`;
+    if (diff > 0) return `<span class="pill pill-sage tabular">+${diff} ↑</span>`;
+    if (diff < 0) return `<span class="pill pill-ochre tabular">${diff}</span>`;
     return `<span class="pill pill-sand">持平</span>`;
   };
+
+  const earlyUi = modeUi(cmp.early.practice_type, cmp.early.practice_type);
+  const latestUi = modeUi(cmp.latest.practice_type, cmp.latest.practice_type);
 
   $root.innerHTML = `
     <header class="top-bar">
       <div>
-        <h1 class="page-title">本周 5 分钟复盘</h1>
-        <p class="brand-sub">对比周初与周末切片，看见真实进步</p>
+        <h1 class="page-title">本周复盘</h1>
+        <p class="brand-sub">对比周初与最新高光片段</p>
       </div>
-      <span class="pill pill-emerald tabular">本周 ${sm.days_active}/7 天</span>
+      <span class="pill pill-sage tabular">${sm.days_active} / 7 天</span>
     </header>
 
     <section class="card">
@@ -1433,41 +1715,43 @@ function renderWeekly() {
 
     <section class="card">
       <div class="top-bar" style="margin-bottom:8px;">
-        <h3 class="section-title">4 项指标本周变化</h3>
-        <span class="muted">共完成 ${sm.session_count} 场实战</span>
+        <h3 class="section-title">本周表达变化</h3>
+        <span class="muted tabular">共 ${sm.session_count} 场</span>
       </div>
       <div class="delta-row">
-        <span>流畅度</span>
+        <span class="delta-label">${icon("wind", 15)} 流畅度</span>
         <div class="pill-row">
           <strong class="tabular">${sm.fluency.start} → ${sm.fluency.end}</strong>
           ${deltaBadge(sm.fluency.start, sm.fluency.end)}
         </div>
       </div>
       <div class="delta-row">
-        <span>结构分</span>
+        <span class="delta-label">${icon("layers", 15)} 结构分</span>
         <div class="pill-row">
           <strong class="tabular">${sm.structure.start} → ${sm.structure.end}</strong>
           ${deltaBadge(sm.structure.start, sm.structure.end)}
         </div>
       </div>
       <div class="delta-row">
-        <span>声音活力</span>
+        <span class="delta-label">${icon("activity", 15)} 声音活力</span>
         <div class="pill-row">
           <strong class="tabular">${sm.vocal_energy.start} → ${sm.vocal_energy.end}</strong>
           ${deltaBadge(sm.vocal_energy.start, sm.vocal_energy.end)}
         </div>
       </div>
       <div class="delta-row">
-        <span>气场（零预先道歉）</span>
-        <span class="pill pill-amber tabular">${sm.zero_pre_apology_sessions}/${sm.session_count} 场零红牌</span>
+        <span class="delta-label">${icon("shield", 15)} 零预先道歉</span>
+        <span class="pill pill-ochre tabular">${sm.zero_pre_apology_sessions} / ${sm.session_count} 场</span>
       </div>
     </section>
 
     <section class="card">
-      <h3 class="section-title" style="margin-bottom:10px;">🎧 周初 vs 最新 高光切片对比</h3>
-      <div class="card-sand" style="margin-bottom:8px;">
+      <h3 class="section-title" style="margin-bottom:10px;display:flex;align-items:center;gap:6px;">
+        ${icon("volume", 16)} 周初 vs 最新 高光片段
+      </h3>
+      <div class="card-muted" style="margin-bottom:8px;">
         <div class="top-bar" style="margin-bottom:6px;">
-          <span style="font-size:12.5px;font-weight:700;">周初 · ${escapeHtml(cmp.early.practice_type)}</span>
+          <span style="font-size:12.5px;font-weight:700;">周初 · ${escapeHtml(earlyUi.name)}</span>
           <span class="muted tabular">${cmp.early.date}</span>
         </div>
         ${
@@ -1476,9 +1760,9 @@ function renderWeekly() {
             : `<span class="muted">无切片音频</span>`
         }
       </div>
-      <div class="card-emerald-soft">
+      <div class="card-sage-soft">
         <div class="top-bar" style="margin-bottom:6px;">
-          <span style="font-size:12.5px;font-weight:700;color:var(--status-emerald);">最新 · ${escapeHtml(cmp.latest.practice_type)}</span>
+          <span style="font-size:12.5px;font-weight:700;color:var(--sage);">最新 · ${escapeHtml(latestUi.name)}</span>
           <span class="muted tabular">${cmp.latest.date}</span>
         </div>
         ${
@@ -1489,24 +1773,52 @@ function renderWeekly() {
       </div>
     </section>
 
-    <section class="card" style="background:var(--accent-coral-soft);border-color:rgba(232,93,63,0.25);">
+    <section class="card-accent-soft">
       <div class="top-bar" style="margin-bottom:6px;">
-        <span style="font-size:12.5px;font-weight:800;color:var(--accent-coral);">🤖 AI 下周定制训练建议</span>
-        <button id="btn-refresh-weekly" class="pill" style="background:#fff;color:var(--accent-coral);font-size:11px;" type="button">↻ 刷新</button>
+        <span style="font-size:13px;font-weight:700;color:var(--accent);display:flex;align-items:center;gap:6px;">
+          ${icon("sparkles", 15)} 下周练习建议
+        </span>
+        <button id="btn-refresh-weekly" class="pill pill-sand" style="min-height:30px;padding:3px 10px;font-size:11.5px;" type="button">
+          ${icon("refresh", 12)} 更新
+        </button>
       </div>
-      <p style="margin:0;font-size:13.5px;line-height:1.55;">${escapeHtml(w.ai_weekly_advice)}</p>
+      <p style="margin:0;font-size:13.5px;line-height:1.6;color:var(--ink);">${escapeHtml(w.ai_weekly_advice)}</p>
     </section>
 
     <section class="card">
-      <h3 class="section-title" style="margin-bottom:10px;">历史练习与微自省归档</h3>
+      <h3 class="section-title" style="margin-bottom:10px;">里程碑徽章</h3>
+      <div class="achievement-grid">
+        ${(w.achievements || [])
+          .map(
+            (a) => `
+          <div class="achievement-tile ${a.unlocked ? "unlocked" : ""}">
+            <span class="skill-icon ${a.unlocked ? a.tone || "ochre" : ""}" style="width:32px;height:32px;border-radius:9px;">
+              ${icon(a.icon || "sparkles", 15)}
+            </span>
+            <div class="achievement-tile-copy">
+              <strong>${escapeHtml(a.title)}</strong>
+              <span>${a.unlocked ? "已解锁" : escapeHtml(a.desc)}</span>
+            </div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <section class="card">
+      <h3 class="section-title" style="margin-bottom:10px;">历史练习与微自省</h3>
       <div style="display:flex;flex-direction:column;gap:10px;">
         ${(w.recent_sessions || [])
           .map((s) => {
             const sc = (s.ai_feedback && s.ai_feedback.scores) || {};
+            const m = modeUi(s.practice_type, "即兴练习");
             return `
-            <div class="card-sand" style="padding:11px 13px;">
+            <div class="card-muted" style="padding:11px 13px;">
               <div class="top-bar" style="margin-bottom:4px;">
-                <span style="font-size:13px;font-weight:700;">${escapeHtml(s.practice_type)} · ${escapeHtml((s.prompt_payload && s.prompt_payload.title) || "即兴练习")}</span>
+                <span style="font-size:13px;font-weight:700;display:inline-flex;align-items:center;gap:6px;">
+                  ${icon(m.icon, 14)} ${escapeHtml(m.shortName)} · ${escapeHtml((s.prompt_payload && s.prompt_payload.title) || "即兴练习")}
+                </span>
                 <span class="muted tabular">${s.session_date}</span>
               </div>
               <div class="muted tabular" style="margin-bottom:5px;">
@@ -1514,8 +1826,8 @@ function renderWeekly() {
               </div>
               ${
                 s.reflection_good || s.reflection_next_focus
-                  ? `<div style="font-size:12px;color:var(--text-secondary);">
-                      ✓ ${escapeHtml(s.reflection_good || "-")} &nbsp;|&nbsp; 🎯 ${escapeHtml(s.reflection_next_focus || "-")}
+                  ? `<div style="font-size:12px;color:var(--ink-2);">
+                      亮点：${escapeHtml(s.reflection_good || "-")} &nbsp;|&nbsp; 下次：${escapeHtml(s.reflection_next_focus || "-")}
                     </div>`
                   : ""
               }
@@ -1530,37 +1842,28 @@ function renderWeekly() {
   const refBtn = document.getElementById("btn-refresh-weekly");
   if (refBtn) {
     refBtn.onclick = async () => {
-      refBtn.textContent = "生成中…";
+      refBtn.textContent = "更新中…";
       state.weekly = await apiGet("/api/weekly-report?refresh=true");
       renderWeekly();
-      showToast("周度建议已更新！");
+      showToast("周度建议已更新");
     };
   }
 }
 
 /* ==========================================================================
-   FILE UPLOAD TEST HOOK & INIT
+   INIT
    ========================================================================== */
-
-$fileInput.addEventListener("change", async (e) => {
-  const file = e.target.files && e.target.files[0];
-  if (!file) return;
-  if (state.fileUploadContext === "warmup") {
-    await submitWarmupAudio(file, file.name);
-  } else if (state.fileUploadContext === "practice") {
-    await submitPracticeAudio(file, file.name);
-  }
-});
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
 (async function init() {
+  syncThemeFromHost();
   try {
     await loadBootstrap();
     render();
   } catch (e) {
-    $root.innerHTML = `<div class="card"><h3>无法连接本地后端服务</h3><p class="secondary">${escapeHtml(e.message)}</p></div>`;
+    $root.innerHTML = `<div class="card"><h3>服务暂未连接</h3><p class="secondary">${escapeHtml(e.message)}</p></div>`;
   }
 })();

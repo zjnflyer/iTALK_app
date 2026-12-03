@@ -271,8 +271,43 @@ create table weekly_reports (
   created_at text default current_timestamp,
   unique (user_id, week_start)
 );
+
+-- 4. 每日 3 分钟组合换一换覆盖（每天限 1 次）
+create table daily_combo_overrides (
+  user_id text not null,
+  combo_date text not null,
+  warmup_code text not null,
+  practice_code text not null,
+  reroll_count int default 1,
+  combo_json text not null,
+  created_at text default current_timestamp,
+  primary key (user_id, combo_date)
+);
+
+-- 5. MVP 里程碑成就解锁记录
+create table user_achievements (
+  user_id text not null,
+  achievement_key text not null,
+  unlocked_at text default current_timestamp,
+  primary key (user_id, achievement_key)
+);
+
+-- 6. 分析耗时遥测记录（用于等待倒计时自校准）
+create table analysis_timings (
+  id text primary key,
+  task_type text not null,                 -- warmup | practice
+  asr_engine text not null,                -- qwen3.8-omni-flash | stepaudio-2.5-asr
+  audio_duration_s real not null,
+  total_ms int not null,
+  created_at text default current_timestamp
+);
 ```
 
+- **热身即时 XP 与成就判定**：`evaluate_warmup()` 完成后立即调用 `award_warmup_xp()` 发放阶段 XP；`POST /api/sessions/{session_id}/reflect` 触发 `evaluate_and_unlock_achievements()` 检查 5 项 MVP 里程碑（`first_loop`、`zero_apology`、`high_score_85`、`streak_3`、`streak_7`）并去重落库。
+- **自适应等待倒计时预估模型（Bayesian-Damped EWMA）**：
+  - 按 `(task_type, asr_engine)` 维护线性先验 `T_prior(audio_s) = base_s + per_audio_s * audio_s`（区分 `qwen3.8-omni-flash` 与 `stepaudio-2.5-asr`）。
+  - 每次分析写入 `analysis_timings`（各组保留最新 30 条）；`get_latency_model()` 对最近 20 条实测/先验倍率 `actual_s / prior_pred_s` 按指数衰减权重 `0.8^age` 与先验伪样本（权重 `k=2.0` 锚定 `1.0`）计算阻尼校准倍率 `scale_factor`，再乘以 `1.08` 安全缓冲系数后随 `/api/bootstrap` 与每次 `/analyze` 下发前端，实现越用越准且偏向略早完成（不死卡 `0s`）的倒计时体验。
+- **每日换一换接口**：`POST /api/daily-combo/reroll` 校验当日 `reroll_count < 1`，随机抽取不同于当前科目的 30s 热身与 90s 实战组合并持久化（超限返回 `409`）；`GET /api/bootstrap` 同步返回当日覆盖组合与 `reroll_remaining`。
 - **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段 5~10 秒切片（单段约 `30~120KB`）。
 
 ---

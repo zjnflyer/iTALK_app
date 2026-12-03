@@ -324,3 +324,99 @@ def test_english_live_api_loop(tmp_path: Path):
     finally:
         db.DB_PATH = orig_db
         db.CLIPS_DIR = orig_clips
+
+
+def test_daily_combo_reroll_once_per_day(tmp_path: Path):
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_reroll.db"
+    db.CLIPS_DIR = tmp_path / "clips_reroll"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        with TestClient(app) as client:
+            boot1 = client.get("/api/bootstrap")
+            assert boot1.status_code == 200
+            b1 = boot1.json()
+            assert b1["reroll_remaining"] == 1
+            w1 = b1["daily_combo"]["warmup"]["code"]
+            p1 = b1["daily_combo"]["practice"]["code"]
+
+            r1 = client.post("/api/daily-combo/reroll")
+            assert r1.status_code == 200, r1.text
+            rj = r1.json()
+            assert rj["reroll_remaining"] == 0
+            assert rj["daily_combo"]["warmup"]["code"] != w1
+            assert rj["daily_combo"]["practice"]["code"] != p1
+
+            r2 = client.post("/api/daily-combo/reroll")
+            assert r2.status_code == 409
+
+            boot2 = client.get("/api/bootstrap")
+            assert boot2.status_code == 200
+            b2 = boot2.json()
+            assert b2["reroll_remaining"] == 0
+            assert b2["daily_combo"]["warmup"]["code"] == rj["daily_combo"]["warmup"]["code"]
+            assert b2["daily_combo"]["practice"]["code"] == rj["daily_combo"]["practice"]["code"]
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_warmup_xp_achievements_and_latency_calibration(tmp_path: Path):
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_rewards.db"
+    db.CLIPS_DIR = tmp_path / "clips_rewards"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        # 1. Warmup immediate XP award (M24 -> composure, M01 -> agility)
+        w1 = db.award_warmup_xp("M24", 88)
+        assert w1["gain"] >= 5
+        assert w1["xp_gains"]["composure"] == w1["gain"]
+        assert w1["profile"]["xp_composure"] == w1["gain"]
+
+        w2 = db.award_warmup_xp("M01", 92)
+        assert w2["xp_gains"]["agility"] == w2["gain"]
+        assert w2["profile"]["xp_agility"] == w2["gain"]
+
+        # 2. Practice + reflection milestone unlocking (no duplicates on re-check)
+        saved = db.save_practice_session(
+            practice_type="M07",
+            prompt_payload={"title": "Test"},
+            transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 4000, "text": "Hello"}],
+            acoustic_summary={"duration_s": 4.0},
+            ai_feedback={
+                "scores": {"fluency": 88, "structure": 86, "presence": 90, "vocal_energy": 84},
+                "pre_apology_alert": {"triggered": False},
+            },
+            highlight_clip_url=None,
+            improve_clip_url=None,
+            warmup_type="M24",
+        )
+        sid = saved["session_id"]
+        newly, all_ach = db.evaluate_and_unlock_achievements(sid)
+        keys = {a["key"] for a in newly}
+        assert {"first_loop", "zero_apology", "high_score_85"}.issubset(keys)
+        assert len(all_ach) == 5
+
+        newly_again, _ = db.evaluate_and_unlock_achievements(sid)
+        assert newly_again == []
+
+        # 3. Latency model EWMA self-calibration
+        base_model = db.get_latency_model("qwen3.8-omni-flash")
+        assert base_model["practice"]["sample_count"] == 0
+        for _ in range(4):
+            db.record_analysis_timing(
+                task_type="practice",
+                asr_engine="qwen3.8-omni-flash",
+                audio_duration_s=20.0,
+                total_ms=16000,
+            )
+        calibrated = db.get_latency_model("qwen3.8-omni-flash")
+        assert calibrated["practice"]["sample_count"] == 4
+        assert calibrated["practice"]["scale_factor"] > 1.15
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -225,9 +226,29 @@ async def evaluate_warmup(
     payload: dict[str, Any],
     events: dict[str, Any],
 ) -> dict[str, Any]:
+    t0 = time.perf_counter()
     acoustics = audio_dsp.analyze_acoustics(wav_path)
     duration_s = round(acoustics["duration_ms"] / 1000.0, 1)
     effective_s = round(acoustics["effective_speech_ms"] / 1000.0, 1)
+
+    def _finalize_warmup(res_dict: dict[str, Any]) -> dict[str, Any]:
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        engine = res_dict.get("asr_engine") or ""
+        db.record_analysis_timing(
+            task_type="warmup",
+            asr_engine=engine,
+            audio_duration_s=duration_s,
+            total_ms=elapsed_ms,
+        )
+        xp_award = db.award_warmup_xp(warmup_type, res_dict["score"])
+        return {
+            **res_dict,
+            "xp_gains": xp_award["xp_gains"],
+            "dimension_label": xp_award["dimension_label"],
+            "gain": xp_award["gain"],
+            "profile": xp_award["profile"],
+            "latency_model": db.get_latency_model(engine),
+        }
 
     if warmup_type == "M24":
         # M24 Land the Phrase: primarily instant VAD-driven pause detection!
@@ -251,7 +272,7 @@ async def evaluate_warmup(
             if pause_ok and filler_cnt == 0
             else f"落地意识已激活！捕捉到 {len(long_pauses)} 处句尾清晰呼吸停顿"
         )
-        return {
+        return _finalize_warmup({
             "warmup_type": "M24",
             "passed": True,
             "score": score,
@@ -265,7 +286,7 @@ async def evaluate_warmup(
                 "pause_count": len(long_pauses),
                 "filler_count": filler_cnt,
             },
-        }
+        })
 
     # M01 & M02 use ASR transcript + acoustic metrics
     asr_res = await ai_clients.transcribe_and_listen(
@@ -308,7 +329,7 @@ async def evaluate_warmup(
             if not forbidden_hits
             else f"有 {len(forbidden_hits)} 处习惯性冒出原词（{'、'.join(forbidden_hits[:3])}），这说明大脑审查机制刚被你看见——正好趁热进入实战！"
         )
-        return {
+        return _finalize_warmup({
             "warmup_type": "M01",
             "passed": True,
             "score": score,
@@ -322,7 +343,7 @@ async def evaluate_warmup(
                 "avg_latency_ms": avg_latency_ms,
                 "forbidden_hits": forbidden_hits,
             },
-        }
+        })
 
     # M02 Tongue Twister Focus (bilingual: Chinese characters + English words)
     target_tokens = _tokenize_for_twister(payload.get("text") or "")
@@ -337,7 +358,7 @@ async def evaluate_warmup(
         reps = 1
         accuracy = 0.85 if effective_s >= 3.0 else 0.72
     pct = int(round(accuracy * 100))
-    return {
+    return _finalize_warmup({
         "warmup_type": "M02",
         "passed": True,
         "score": max(75, pct),
@@ -351,7 +372,7 @@ async def evaluate_warmup(
             "accuracy_pct": pct,
             "estimated_reps": reps,
         },
-    }
+    })
 
 
 # =========================================================================
@@ -414,6 +435,7 @@ async def evaluate_practice(
     warmup_type: str | None = None,
     warmup_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    t0 = time.perf_counter()
     # 1. Local Acoustic DSP Ground Truth
     acoustics = audio_dsp.analyze_acoustics(wav_path)
     duration_ms = acoustics["duration_ms"]
@@ -629,6 +651,14 @@ async def evaluate_practice(
         warmup_metrics=warmup_metrics,
     )
 
+    elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+    db.record_analysis_timing(
+        task_type="practice",
+        asr_engine=asr_res["engine"],
+        audio_duration_s=acoustic_summary["duration_s"],
+        total_ms=elapsed_ms,
+    )
+
     return {
         "session_id": saved["session_id"],
         "practice_type": practice_type,
@@ -640,6 +670,7 @@ async def evaluate_practice(
         "improve_clip_url": imp_url,
         "xp_gains": saved["xp_gains"],
         "profile": saved["profile"],
+        "latency_model": db.get_latency_model(asr_res["engine"]),
     }
 
 
@@ -719,6 +750,7 @@ async def build_weekly_report(force_refresh: bool = False) -> dict[str, Any]:
             "highlight_compare": None,
             "ai_weekly_advice": "本周还没有练习记录。完成首次 3 分钟即兴闭环后，这里会自动生成你的周初 vs 周末切片对比卡！",
             "recent_sessions": [],
+            "achievements": db.list_achievements(),
         }
 
     cached = None if force_refresh else db.get_cached_weekly_report(week_start_str)
@@ -802,11 +834,12 @@ async def build_weekly_report(force_refresh: bool = False) -> dict[str, Any]:
         "highlight_compare": highlight_compare,
         "ai_weekly_advice": advice,
         "recent_sessions": list(reversed(sessions[-10:])),
+        "achievements": db.list_achievements(),
     }
 
 
 def _default_weekly_advice(summary: dict[str, Any]) -> str:
     return (
         f"本周已完成 {summary['session_count']} 次即兴练习，其中 {summary['zero_pre_apology_sessions']} 场达成零预先道歉！"
-        "下周建议继续用「句尾吐气停顿 1 秒」巩固流畅度，并多挑战 1 次「M19 AI 打断控场」。"
+        "下周建议继续用「句尾吐气停顿 1 秒」巩固流畅度，并多挑战 1 次「打断控场对练」。"
     )

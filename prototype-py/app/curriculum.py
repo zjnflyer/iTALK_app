@@ -333,6 +333,28 @@ def get_daily_combo(day: date | None = None) -> dict[str, Any]:
     }
 
 
+def reroll_daily_combo(
+    current_warmup_code: str,
+    current_practice_code: str,
+    day: date | None = None,
+) -> dict[str, Any]:
+    """Randomly pick a new 30s warm-up and 90s practice different from the current ones."""
+    d = day or date.today()
+    ordinal = d.toordinal()
+    rng = random.Random()
+    warmup_candidates = [c for c in ("M01", "M24", "M02") if c != current_warmup_code]
+    practice_candidates = [c for c in ("M07", "M06", "M10", "M09", "M19") if c != current_practice_code]
+    w_code = rng.choice(warmup_candidates or ["M01", "M24", "M02"])
+    p_code = rng.choice(practice_candidates or ["M07", "M06", "M10", "M09", "M19"])
+    return {
+        "date": d.isoformat(),
+        "theme_title": f"{WARMUP_META[w_code]['name']} × {PRACTICE_META[p_code]['name']}",
+        "warmup": get_warmup_payload(w_code),
+        "practice": get_practice_payload(p_code),
+        "tip": DAILY_TIPS[ordinal % len(DAILY_TIPS)],
+    }
+
+
 def get_studio_catalog() -> dict[str, Any]:
     return {
         "warmups": [get_warmup_payload(code) for code in ("M01", "M24", "M02")],

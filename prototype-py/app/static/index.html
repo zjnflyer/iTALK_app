@@ -1,48 +1,78 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>即席 iTALK · 每天 3 分钟 AI 即兴表达健身房</title>
+  <title>即席 iTALK · 每天 3 分钟即兴表达</title>
+  <script>
+    (function () {
+      try {
+        var params = new URLSearchParams(window.location.search);
+        var urlTheme = params.get("theme");
+        var saved = localStorage.getItem("morning_mist_theme");
+        var theme =
+          urlTheme === "light" || urlTheme === "dark"
+            ? urlTheme
+            : saved === "light" || saved === "dark"
+              ? saved
+              : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+                ? "dark"
+                : "light";
+        document.documentElement.dataset.theme = theme;
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="app-viewport">
     <div class="phone-shell" id="app-shell">
-      <div id="toast" class="toast hidden"></div>
+      <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
       <!-- Main Screen Container -->
       <main id="screen-root" class="main-scroll"></main>
 
-      <!-- Analyzing Progress Overlay -->
+      <!-- Analyzing Progress Overlay with Self-Calibrated Countdown Ring -->
       <div id="analyzing-overlay" class="overlay hidden" role="status" aria-live="polite">
-        <div class="spinner"></div>
-        <h3 id="analyzing-title" style="margin:0;font-size:17px;">正在进行声文双维分析…</h3>
-        <p id="analyzing-step" class="secondary" style="margin:0;max-width:290px;">
-          1/3 提取声学特征（VAD 静音谷底 &amp; F0 音调起伏）
-        </p>
+        <div class="analyzing-ring-wrap">
+          <svg class="analyzing-ring-svg" viewBox="0 0 78 78" aria-hidden="true">
+            <circle cx="39" cy="39" r="32" fill="none" stroke="var(--line-strong)" stroke-width="5"></circle>
+            <circle cx="39" cy="39" r="32" fill="none" stroke="var(--accent)" stroke-width="5"
+              stroke-linecap="round" stroke-dasharray="68 201"></circle>
+          </svg>
+          <span id="analyzing-countdown" class="analyzing-countdown tabular">10s</span>
+        </div>
+        <h3 id="analyzing-title" class="overlay-title">正在聆听你的表达…</h3>
+        <p id="analyzing-step" class="overlay-step">梳理节奏与高光片段…</p>
       </div>
 
-      <!-- Bottom Tab Navigation -->
+      <!-- Duolingo-Style Stage Reward & Milestone Modal -->
+      <div id="reward-modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true"></div>
+
+      <!-- Bottom Tab Navigation (2 focused tabs: 今日 / 周复盘) -->
       <nav id="bottom-nav" class="bottom-nav" aria-label="主导航">
         <button class="nav-btn active" data-tab="home" type="button">
-          <span class="nav-dot"></span>
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7.5v4.5l3 2" />
+            </svg>
+          </span>
           <span>今日</span>
         </button>
-        <button class="nav-btn" data-tab="studio" type="button">
-          <span class="nav-dot"></span>
-          <span>练功房</span>
-        </button>
         <button class="nav-btn" data-tab="weekly" type="button">
-          <span class="nav-dot"></span>
+          <span class="nav-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 18.5h16" />
+              <path d="M6.5 14l4-4 3.5 3 4.5-6" />
+              <circle cx="18.5" cy="7" r="1.5" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
           <span>周复盘</span>
         </button>
       </nav>
     </div>
   </div>
-
-  <!-- Hidden file input for offline / no-mic audio verification -->
-  <input id="audio-file-input" type="file" accept="audio/*" class="hidden" />
 
   <script src="/static/app.js"></script>
 </body>

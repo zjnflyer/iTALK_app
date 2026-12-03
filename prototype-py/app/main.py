@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tempfile
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -67,11 +68,46 @@ async def health():
 
 @app.get("/api/bootstrap")
 async def bootstrap():
+    today_str = date.today().isoformat()
+    override = db.get_daily_combo_override(today_str)
+    if override:
+        daily_combo = override["combo"]
+        reroll_remaining = max(0, 1 - int(override.get("reroll_count") or 0))
+    else:
+        daily_combo = curriculum.get_daily_combo()
+        reroll_remaining = 1
+    model_status = ai_clients.get_model_status()
     return {
         "profile": db.get_profile(),
-        "daily_combo": curriculum.get_daily_combo(),
+        "daily_combo": daily_combo,
+        "reroll_remaining": reroll_remaining,
         "studio": curriculum.get_studio_catalog(),
-        "models": ai_clients.get_model_status(),
+        "models": model_status,
+        "achievements": db.list_achievements(),
+        "latency_model": db.get_latency_model(model_status["asr"]["active_engine"]),
+    }
+
+
+@app.post("/api/daily-combo/reroll")
+async def reroll_daily_combo():
+    today_str = date.today().isoformat()
+    override = db.get_daily_combo_override(today_str)
+    if override and int(override.get("reroll_count") or 0) >= 1:
+        raise HTTPException(status_code=409, detail="今日换一换次数已用完，明天再来试试吧")
+    base_combo = override["combo"] if override else curriculum.get_daily_combo()
+    next_combo = curriculum.reroll_daily_combo(
+        current_warmup_code=base_combo["warmup"]["code"],
+        current_practice_code=base_combo["practice"]["code"],
+    )
+    saved = db.save_daily_combo_override(
+        combo_date=today_str,
+        warmup_code=next_combo["warmup"]["code"],
+        practice_code=next_combo["practice"]["code"],
+        combo=next_combo,
+    )
+    return {
+        "daily_combo": next_combo,
+        "reroll_remaining": max(0, 1 - int(saved["reroll_count"])),
     }
 
 
@@ -160,7 +196,14 @@ async def reflect_session(session_id: str, body: ReflectionRequest):
     updated = db.save_reflection(session_id, body.reflection_good, body.reflection_next_focus)
     if not updated:
         raise HTTPException(status_code=404, detail="未找到对应的练习记录。")
-    return {"saved": True, "session": updated, "profile": db.get_profile()}
+    newly_unlocked, all_achievements = db.evaluate_and_unlock_achievements(session_id)
+    return {
+        "saved": True,
+        "session": updated,
+        "profile": db.get_profile(),
+        "newly_unlocked_achievements": newly_unlocked,
+        "achievements": all_achievements,
+    }
 
 
 @app.get("/api/weekly-report")

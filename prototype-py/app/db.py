@@ -81,6 +81,33 @@ def init_db() -> None:
               created_at TEXT DEFAULT CURRENT_TIMESTAMP,
               UNIQUE(user_id, week_start)
             );
+
+            CREATE TABLE IF NOT EXISTS daily_combo_overrides (
+              user_id TEXT NOT NULL,
+              combo_date TEXT NOT NULL,
+              warmup_code TEXT NOT NULL,
+              practice_code TEXT NOT NULL,
+              reroll_count INT DEFAULT 1,
+              combo_json TEXT NOT NULL,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (user_id, combo_date)
+            );
+
+            CREATE TABLE IF NOT EXISTS user_achievements (
+              user_id TEXT NOT NULL,
+              achievement_key TEXT NOT NULL,
+              unlocked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+              PRIMARY KEY (user_id, achievement_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS analysis_timings (
+              id TEXT PRIMARY KEY,
+              task_type TEXT NOT NULL,
+              asr_engine TEXT NOT NULL,
+              audio_duration_s REAL NOT NULL,
+              total_ms INT NOT NULL,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
             """
         )
         cur = conn.execute("SELECT id FROM profiles WHERE id = ?", (DEFAULT_USER_ID,))
@@ -89,7 +116,7 @@ def init_db() -> None:
                 """
                 INSERT INTO profiles (id, nickname, current_streak, longest_streak, streak_freeze_left,
                                       xp_agility, xp_structure, xp_composure, quota_reset_date)
-                VALUES (?, ?, 0, 0, 1, 20, 20, 20, ?)
+                VALUES (?, ?, 0, 0, 1, 0, 0, 0, ?)
                 """,
                 (DEFAULT_USER_ID, "即席练习者", date.today().isoformat()),
             )
@@ -159,8 +186,6 @@ def save_practice_session(
     composure_gain = max(8, round((presence + fluency) / 10))
     if practice_type in ("M09", "M19"):
         composure_gain += 6
-    if warmup_type:
-        agility_gain += 5
 
     with get_conn() as conn:
         conn.execute(
@@ -371,3 +396,350 @@ def _deserialize_session(row: dict[str, Any]) -> dict[str, Any]:
             except json.JSONDecodeError:
                 pass
     return row
+
+
+def get_daily_combo_override(
+    combo_date: str | None = None,
+    user_id: str = DEFAULT_USER_ID,
+) -> dict[str, Any] | None:
+    d_str = combo_date or date.today().isoformat()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM daily_combo_overrides WHERE user_id = ? AND combo_date = ?",
+            (user_id, d_str),
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["combo"] = json.loads(d["combo_json"])
+        return d
+
+
+def save_daily_combo_override(
+    *,
+    combo_date: str,
+    warmup_code: str,
+    practice_code: str,
+    combo: dict[str, Any],
+    user_id: str = DEFAULT_USER_ID,
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT reroll_count FROM daily_combo_overrides WHERE user_id = ? AND combo_date = ?",
+            (user_id, combo_date),
+        ).fetchone()
+        next_count = int(existing["reroll_count"]) + 1 if existing else 1
+        conn.execute(
+            """
+            INSERT INTO daily_combo_overrides (user_id, combo_date, warmup_code, practice_code, reroll_count, combo_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, combo_date) DO UPDATE SET
+              warmup_code = excluded.warmup_code,
+              practice_code = excluded.practice_code,
+              reroll_count = excluded.reroll_count,
+              combo_json = excluded.combo_json,
+              created_at = CURRENT_TIMESTAMP
+            """,
+            (
+                user_id,
+                combo_date,
+                warmup_code,
+                practice_code,
+                next_count,
+                json.dumps(combo, ensure_ascii=False),
+            ),
+        )
+        conn.commit()
+    return {"reroll_count": next_count, "combo": combo}
+
+
+def reset_local_data(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
+    """Clear all local practice sessions, weekly reports, daily overrides, achievements, timings, clips, and reset profile XP/streak to zero."""
+    init_db()
+    with get_conn() as conn:
+        conn.execute("DELETE FROM practice_sessions WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM weekly_reports WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM daily_combo_overrides WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM user_achievements WHERE user_id = ?", (user_id,))
+        conn.execute("DELETE FROM analysis_timings")
+        conn.execute(
+            """
+            UPDATE profiles
+            SET current_streak = 0,
+                longest_streak = 0,
+                streak_freeze_left = 1,
+                xp_agility = 0,
+                xp_structure = 0,
+                xp_composure = 0,
+                last_practice_date = NULL,
+                daily_quota_used = 0,
+                quota_reset_date = ?
+            WHERE id = ?
+            """,
+            (date.today().isoformat(), user_id),
+        )
+        conn.commit()
+    ensure_dirs()
+    for clip_file in CLIPS_DIR.glob("*"):
+        if clip_file.is_file():
+            clip_file.unlink()
+    return get_profile(user_id)
+
+
+# =========================================================================
+# WARM-UP XP & MVP ACHIEVEMENT MILESTONES
+# =========================================================================
+
+ACHIEVEMENT_CATALOG: list[dict[str, str]] = [
+    {
+        "key": "first_loop",
+        "title": "初次开口",
+        "desc": "完成首次 3 分钟即兴表达闭环",
+        "icon": "sparkles",
+        "tone": "accent",
+    },
+    {
+        "key": "zero_apology",
+        "title": "气场全开",
+        "desc": "单场实战零「预先道歉」红牌",
+        "icon": "shield",
+        "tone": "sage",
+    },
+    {
+        "key": "high_score_85",
+        "title": "高光时刻",
+        "desc": "单场实战四维均分达到 85 分以上",
+        "icon": "activity",
+        "tone": "ochre",
+    },
+    {
+        "key": "streak_3",
+        "title": "三日连胜",
+        "desc": "连续 3 天完成每日 3 分钟打卡",
+        "icon": "flame",
+        "tone": "ochre",
+    },
+    {
+        "key": "streak_7",
+        "title": "七日习惯养成",
+        "desc": "连续 7 天完成每日 3 分钟打卡",
+        "icon": "flame",
+        "tone": "accent",
+    },
+]
+
+
+def award_warmup_xp(
+    warmup_type: str,
+    score: int,
+    user_id: str = DEFAULT_USER_ID,
+) -> dict[str, Any]:
+    """Grant immediate XP for completing a 30s warm-up."""
+    gain = max(5, min(10, round(int(score) / 12)))
+    is_composure = warmup_type.upper() == "M24"
+    col = "xp_composure" if is_composure else "xp_agility"
+    dim_key = "composure" if is_composure else "agility"
+    dim_label = "控场稳健" if is_composure else "临场敏捷"
+
+    init_db()
+    with get_conn() as conn:
+        conn.execute(
+            f"UPDATE profiles SET {col} = {col} + ? WHERE id = ?",
+            (gain, user_id),
+        )
+        conn.commit()
+
+    return {
+        "xp_gains": {
+            "agility": 0 if is_composure else gain,
+            "structure": 0,
+            "composure": gain if is_composure else 0,
+        },
+        "primary_dimension": dim_key,
+        "dimension_label": dim_label,
+        "gain": gain,
+        "profile": get_profile(user_id),
+    }
+
+
+def list_achievements(user_id: str = DEFAULT_USER_ID) -> list[dict[str, Any]]:
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT achievement_key, unlocked_at FROM user_achievements WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+    unlocked_map = {r["achievement_key"]: r["unlocked_at"] for r in rows}
+    return [
+        {
+            **item,
+            "unlocked": item["key"] in unlocked_map,
+            "unlocked_at": unlocked_map.get(item["key"]),
+        }
+        for item in ACHIEVEMENT_CATALOG
+    ]
+
+
+def evaluate_and_unlock_achievements(
+    session_id: str,
+    user_id: str = DEFAULT_USER_ID,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Check milestone criteria after a practice + reflection and persist newly unlocked achievements."""
+    init_db()
+    profile = get_profile(user_id)
+    with get_conn() as conn:
+        total_sessions = conn.execute(
+            "SELECT COUNT(*) FROM practice_sessions WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()[0]
+        row = conn.execute(
+            "SELECT ai_feedback FROM practice_sessions WHERE id = ? AND user_id = ?",
+            (session_id, user_id),
+        ).fetchone()
+        existing_rows = conn.execute(
+            "SELECT achievement_key FROM user_achievements WHERE user_id = ?",
+            (user_id,),
+        ).fetchall()
+
+    existing_keys = {r["achievement_key"] for r in existing_rows}
+    qualifies: set[str] = set()
+    if total_sessions >= 1:
+        qualifies.add("first_loop")
+
+    if row:
+        fb = json.loads(row["ai_feedback"] or "{}")
+        alert = fb.get("pre_apology_alert") or {}
+        if not alert.get("triggered"):
+            qualifies.add("zero_apology")
+        scores = fb.get("scores") or {}
+        vals = [int(scores.get(k) or 0) for k in ("fluency", "structure", "presence", "vocal_energy")]
+        if vals and (sum(vals) / len(vals)) >= 85:
+            qualifies.add("high_score_85")
+
+    streak = int(profile.get("current_streak") or 0)
+    if streak >= 3:
+        qualifies.add("streak_3")
+    if streak >= 7:
+        qualifies.add("streak_7")
+
+    newly_unlocked_keys = [item["key"] for item in ACHIEVEMENT_CATALOG if item["key"] in qualifies and item["key"] not in existing_keys]
+    if newly_unlocked_keys:
+        with get_conn() as conn:
+            for key in newly_unlocked_keys:
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_achievements (user_id, achievement_key) VALUES (?, ?)",
+                    (user_id, key),
+                )
+            conn.commit()
+
+    all_items = list_achievements(user_id)
+    newly_unlocked = [a for a in all_items if a["key"] in set(newly_unlocked_keys)]
+    return newly_unlocked, all_items
+
+
+# =========================================================================
+# ADAPTIVE LATENCY TELEMETRY & BAYESIAN-DAMPED EWMA ESTIMATOR
+# =========================================================================
+
+_LATENCY_PRIORS: dict[str, dict[str, dict[str, float]]] = {
+    "qwen3.8-omni-flash": {
+        "warmup": {"base_s": 3.5, "per_audio_s": 0.14, "min_s": 4.0, "max_s": 22.0},
+        "practice": {"base_s": 7.0, "per_audio_s": 0.20, "min_s": 7.0, "max_s": 38.0},
+    },
+    "stepaudio-2.5-asr": {
+        "warmup": {"base_s": 1.8, "per_audio_s": 0.04, "min_s": 2.0, "max_s": 12.0},
+        "practice": {"base_s": 4.2, "per_audio_s": 0.08, "min_s": 4.0, "max_s": 22.0},
+    },
+}
+
+
+def normalize_asr_engine(engine_name: str | None) -> str:
+    low = (engine_name or "").lower()
+    if "stepaudio" in low:
+        return "stepaudio-2.5-asr"
+    return "qwen3.8-omni-flash"
+
+
+def record_analysis_timing(
+    *,
+    task_type: str,
+    asr_engine: str,
+    audio_duration_s: float,
+    total_ms: int,
+) -> None:
+    if task_type not in ("warmup", "practice"):
+        return
+    if "fallback" in (asr_engine or "").lower():
+        return
+    norm_engine = normalize_asr_engine(asr_engine)
+    clamped_audio_s = max(1.0, float(audio_duration_s or 1.0))
+    clamped_ms = max(500, min(90000, int(total_ms)))
+
+    init_db()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO analysis_timings (id, task_type, asr_engine, audio_duration_s, total_ms)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (str(uuid.uuid4()), task_type, norm_engine, round(clamped_audio_s, 2), clamped_ms),
+        )
+        # Keep the latest 30 samples per (task_type, asr_engine)
+        conn.execute(
+            """
+            DELETE FROM analysis_timings
+            WHERE task_type = ? AND asr_engine = ?
+              AND id NOT IN (
+                SELECT id FROM analysis_timings
+                WHERE task_type = ? AND asr_engine = ?
+                ORDER BY created_at DESC
+                LIMIT 30
+              )
+            """,
+            (task_type, norm_engine, task_type, norm_engine),
+        )
+        conn.commit()
+
+
+def get_latency_model(active_engine: str | None = None) -> dict[str, Any]:
+    """Return calibrated latency linear priors + EWMA scale factors per task_type."""
+    norm_engine = normalize_asr_engine(active_engine)
+    priors = _LATENCY_PRIORS[norm_engine]
+    init_db()
+
+    result: dict[str, Any] = {"engine": norm_engine}
+    with get_conn() as conn:
+        for task_type in ("warmup", "practice"):
+            p = priors[task_type]
+            rows = conn.execute(
+                """
+                SELECT audio_duration_s, total_ms
+                FROM analysis_timings
+                WHERE task_type = ? AND asr_engine = ?
+                ORDER BY created_at DESC
+                LIMIT 20
+                """,
+                (task_type, norm_engine),
+            ).fetchall()
+
+            # Bayesian pseudo-count prior anchored at scale=1.0 with weight k=2.0
+            k_prior = 2.0
+            weighted_sum = k_prior * 1.0
+            weight_total = k_prior
+            for age, row in enumerate(rows):
+                audio_s = max(1.0, float(row["audio_duration_s"]))
+                actual_s = max(0.5, float(row["total_ms"]) / 1000.0)
+                prior_pred_s = max(1.0, p["base_s"] + p["per_audio_s"] * audio_s)
+                ratio = max(0.45, min(2.5, actual_s / prior_pred_s))
+                w = 0.8 ** age
+                weighted_sum += w * ratio
+                weight_total += w
+
+            # Apply 1.08 P75 safety buffer so countdown slightly under-promises & finishes early
+            scale_factor = round((weighted_sum / weight_total) * 1.08, 3)
+            result[task_type] = {
+                **p,
+                "scale_factor": scale_factor,
+                "sample_count": len(rows),
+            }
+    return result

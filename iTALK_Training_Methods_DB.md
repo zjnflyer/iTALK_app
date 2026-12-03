@@ -1,8 +1,9 @@
 # 即席（iTALK）表达训练方法数据库
 
+> **文档角色**：训练方法原子库单一事实源（SSOT） | **最后更新**：`2026-12-03`  
 > **数据来源**：Huberman Lab 访谈文字稿 `E09-Matt-Abrahams-official-transcript.md`（Matt Abrahams & Andrew Huberman）  
 > **文档用途**：作为即席（iTALK）App 的**训练方法原子库与迭代候选池**。所有方法均已按“AI 音频 + 转录文本”技术边界与游戏化潜力完成评级，方便后续版本按需抽选组装。  
-> **关联文档**：[iTALK_MVP.md](./iTALK_MVP.md)
+> **关联文档**：[项目总览](./README.md) | [iTALK_MVP.md](./iTALK_MVP.md) | [技术架构](./iTALK_MVP_Tech_Architecture.md) | [变更日志](./CHANGELOG.md)
 
 ---
 

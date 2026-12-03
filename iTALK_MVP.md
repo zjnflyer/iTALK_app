@@ -1,5 +1,7 @@
 # 即席（iTALK）MVP 产品文档
 
+> **文档角色**：产品定义单一事实源（SSOT） | **最后更新**：`2026-12-03` | **当前阶段**：`Stage 1 本地原型已闭环验证（支持中/英双语）`  
+> **关联文档**：[项目总览](./README.md) | [技术架构](./iTALK_MVP_Tech_Architecture.md) | [训练方法库](./iTALK_Training_Methods_DB.md) | [界面规范](./design.md) | [变更日志](./CHANGELOG.md)  
 > **产品名称**：即席 / iTALK（取意 *Improvisional Talk*）  
 > **核心理念**：基于斯坦福沟通专家 Matt Abrahams 的“练习（Practice）+ 自省（Reflect）+ 反馈（Feedback）”闭环，通过 **3 分钟轻量化每日闭环** 与 **AI 音文双维切片反馈**，解决个人练习无即时反馈、难以坚持的痛点。
 

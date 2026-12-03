@@ -1,0 +1,51 @@
+# Changelog
+
+本项目重要功能交付、架构演进、设计迭代与实测验证记录均归档于此，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
+
+---
+
+## [Unreleased]
+
+### Planned（阶段二）
+- 接入 StepFun `ASR_API_KEY`（`stepaudio-2.5-asr`），将端到端语音分析延迟压缩至 3~6s。
+- 迁移前端与云函数至腾讯云 EdgeOne Pages + Supabase，开展种子用户 7 日留存验证。
+
+---
+
+## [0.1.2] - 2026-12-03
+
+### Added
+- **项目文档维护机制**：新增 [README.md](./README.md)（项目总览与 SSOT 文档索引）、[AGENTS.md](./AGENTS.md)（Docs-as-Code 变更触发矩阵与提交前检查清单）及本 [CHANGELOG.md](./CHANGELOG.md)。
+
+### Changed
+- 同步更新 [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)、[design.md](./design.md)（升至 `v1.1`）与 [iTALK_MVP.md](./iTALK_MVP.md)，全面对齐双语能力、实测数据与标准文档元信息头。
+
+---
+
+## [0.1.1] - 2026-12-03
+
+### Added
+- **中英文双语口语规则适配**（`b6f5bf2`）：
+  - `evaluator.py` 扩展英文高频填充词词典（`you know`、`I mean`、`kind of`、`sort of`、`actually`、`basically`、`er`）与英文开场预先道歉规则（`sorry`、`apologize`、`nervous`、`didn't prepare` 等）。
+  - 新增 `detect_speech_language()`，实现中文 `字/分 (CPM)` 与英文 `词/分 (WPM)` 语速自动分流与声音活力基准分校准。
+  - M02 绕口令清晰度升级为中英双语分词对齐（`_tokenize_for_twister`），实测英文绕口令准确率由兜底 `85% / 1 遍` 修正为 `99% / 2 遍`。
+  - 新增英文规则单测与真实英文语音（`Microsoft Zira Desktop`）端到端测试（`test_english_rules_bilingual`、`test_english_live_api_loop`），实测 `qwen3.8-omni-flash` 英文逐词准确率 100%、填充词保留率 100%。
+
+### Fixed
+- 修复 `db.py` 中 SQLite 连接在退出上下文后未显式 `close()` 导致的 Windows 临时目录清理文件占用问题。
+- 前端 [app.js](./prototype-py/app/static/app.js) 同步支持 `WPM/CPM` 动态单位展示与新增英文填充词高亮。
+
+---
+
+## [0.1.0] - 2026-12-03
+
+### Added
+- **阶段一本地全功能原型**（`e82045a`）：
+  - 实测 `.env` 与 [model_selection.py](./model_selection.py) 模型可用性，建立 `stepaudio-2.5-asr` / `qwen3.8-omni-flash` 双通道 `ASRAdapter` 与 `deepseek-v4.1-flash` JSON 结构化评估管线。
+  - 完成 Figma 第一版移动端 UI 设计（[iTALK — Mobile MVP UI v1](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ)，含 `iTALK Tokens` 与 5 大核心页面）及设计规范 [design.md](./design.md)。
+  - 搭建 `prototype-py/` 全栈本地原型（FastAPI + SQLite + `ffmpeg` + YIN CMNDF 基频 `F0` + VAD 静音谷底裁剪 + Mobile-First Web UI），完整打通 3 项 30s 破冰（M01/M24/M02）、5 项 90s 实战（M06/M07/M09/M10/M19）、4 维仪表盘、气场红牌、双段可播放 MP3 切片、20s 微自省与周度 5 分钟成长对比卡。
+  - 完成自动化测试与真实浏览器 7 步全链路验收（0 控制台报错）。
+
+### Changed
+- 更新 [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md) 对齐最新三段式模型配置与实测工程护栏。
+- 前端移除国内易阻塞加载的 Google Fonts 外链，固定 412px 手机壳容器内部滚动，使底部 Tab 导航始终固定可见。

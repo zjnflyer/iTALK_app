@@ -1,6 +1,7 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **关联文档**：[MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py)  
+> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-03` | **状态**：`Stage 1 已通过中/英双语自动化与浏览器验收`  
+> **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
 > **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 
 ---
@@ -26,7 +27,7 @@
 | 配置段 | 模型名称 | 接口地址与形态 | 当前密钥状态 | 实测可用性与工程适配要点 |
 | :--- | :--- | :--- | :--- | :--- |
 | **`[ASR]`** | **`stepaudio-2.5-asr`**（StepFun） | `POST https://api.stepfun.com/v1/audio/transcriptions`<br>（multipart 上传音频，非流式一次性返回完整结果） | ⏳ **未配置**<br>（`.env` 中 `ASR_API_KEY` 为空） | 作为首选专用语音转写通道预留；一旦填入 `ASR_API_KEY`，后端 `ASRAdapter` 自动切换至 StepFun 专用转写接口。 |
-| **`[OMNI]`** | **`qwen3.8-omni-flash`** | `POST https://openclaw.sany.com.cn/v1/chat/completions`<br>（OpenAI 兼容多模态 Chat Completions） | ✅ **已配置并实测可用** | ① **实测关键约束**：`input_audio.data` 必须传入 Data URI 格式（`data:audio/wav;base64,<b64>`，`format: "wav"`），裸 base64 会返回 `404`；<br>② 属于推理增强模型，响应包含 `reasoning_content` 与 `content`，需预留充足 `max_tokens`（≥ 1500）；<br>③ **双重职责**：当 `ASR_API_KEY` 为空时，自动承担**逐字保真转写（保留填充词）+ 原生语气/真诚度/声音感染力诊断**；`ASR_API_KEY` 就绪后，专注 M09/M19/M20 等高阶关卡的原生听觉评估。 |
+| **`[OMNI]`** | **`qwen3.8-omni-flash`** | `POST https://openclaw.sany.com.cn/v1/chat/completions`<br>（OpenAI 兼容多模态 Chat Completions） | ✅ **已配置并实测可用** | ① **实测关键约束**：`input_audio.data` 必须传入 Data URI 格式（`data:audio/wav;base64,<b64>`，`format: "wav"`），裸 base64 会返回 `404`；<br>② 属于推理增强模型，响应包含 `reasoning_content` 与 `content`，需预留充足 `max_tokens`（≥ 1500）；<br>③ **中英双语实测表现**：英文绕口令（16 词）与 28s 英文即兴汇报（74 词）均达成 **100% 逐词准确与 100% 填充词保留**（`um/uh/like/you know` 零丢失）；但听觉情绪诊断存在一定语义先验，需与本地 DSP 物理特征联合锚定；<br>④ **双重职责**：当 `ASR_API_KEY` 为空时，自动承担逐字保真转写 + 原生语气/真诚度诊断；`ASR_API_KEY` 就绪后，专注高阶关卡的原生听觉评估。 |
 | **`[TEXT]`** | **`deepseek-v4.1-flash`** | `POST https://openclaw.sany.com.cn/v1/chat/completions`<br>（OpenAI 兼容文本 Chat Completions） | ✅ **已配置并实测可用** | ① 支持 `response_format: {"type": "json_object"}` 严格 JSON 输出；<br>② **实测关键约束**：模型默认输出 `reasoning_content` 再输出 `content`，若 `max_tokens` 过小（如 50）会导致 `content` 为空，业务调用统一设置 `max_tokens ≥ 1500`；<br>③ 负责 WSN/PSB/PPF 结构拆解、BLUF 前 10 秒切题检查、预先道歉复核、4 维评分、切片句号选择、精简改写示范与周报总结。 |
 
 #### 双通道 ASR 弹性路由策略（`ASRAdapter`）
@@ -62,6 +63,9 @@
 
 ```text
 iTALK_app/
+├── README.md                     # 项目入口总览、SSOT 文档索引与快速启动指南
+├── AGENTS.md                     # AI 协作规范与 Docs-as-Code 文档同步触发矩阵
+├── CHANGELOG.md                  # 版本里程碑与验证变更日志
 ├── .env                          # 本地模型密钥配置（已 gitignore）
 ├── .env.example                  # 环境变量模板（[ASR] / [OMNI] / [TEXT]）
 ├── model_selection.py            # 统一模型配置加载器（唯一配置源）
@@ -174,7 +178,7 @@ sequenceDiagram
 
 - **动态底噪估计与 VAD**：取音频能量下 15% 分位作为底噪基线，自适应阈值分割出语音活动段 `speech_segments` 与静音段 `silence_segments`（`≥ 300ms`）。
   - 产出：`duration_ms`、`effective_speech_ms`、`first_speech_latency_ms`、`valid_pause_ratio`（`0.5s~1.5s` 自然句间停顿占比）。
-- **基频 `F0`（Pitch）估计**：在人声有效帧（`80Hz~400Hz`）上使用自相关/归一化差分（YIN 简化）计算帧级 `F0`，输出聚合特征：
+- **基频 `F0`（Pitch）估计**：在人声有效帧（`75Hz~400Hz`）上使用 **YIN 累积均值归一化差分函数（CMNDF）** 计算帧级 `F0`（避免普通自相关的倍频误判），输出聚合特征：
   - `f0_median_hz`、`f0_iqr_hz`（四分位距，衡量语调起伏度：`flat` / `balanced` / `high_tense`）、`f0_first_15s_ratio`（开场前 15 秒相对后段音高比值）。
 - **能量动态 `rms_cv`**：人声帧 RMS 变异系数，与 `f0_iqr_hz` 及净语速共同量化 **“声音活力”**。
 
@@ -203,10 +207,10 @@ sequenceDiagram
 
 | 指标 | 计算主体 | 算法 / Prompt 实现逻辑 |
 | :--- | :--- | :--- |
-| **1. 流畅度** | 规则 + DSP（确定性） | 词典统计原始转写中的填充词（`um/uh/那个/然后/就是/其实/嗯/呃/怎么说`）频次与密度；结合 VAD 有效停顿比例（`0.5s~1.5s`）加权计分 |
+| **1. 流畅度** | 规则 + DSP（确定性） | 双语填充词词典统计原始转写中的中文（`那个/然后/就是/其实/嗯/呃/怎么说`）与英文（`um/uh/er/like/you know/I mean/kind of/sort of/actually/basically`）频次；结合 VAD 有效停顿比例（`0.5s~1.5s`）加权计分 |
 | **2. 结构分** | `deepseek-v4.1-flash` | 依据题型与框架卡，检查前 10~15 秒切题度（BLUF/降落伞切入）、三要素完整度与时间均衡度 |
-| **3. 气场检测** | 规则初筛 + `deepseek-v4.1-flash` 复核 | 规则扫描前 15 秒是否命中“预先道歉”模式（`没准备好/有点紧张/不好意思/瞎说/可能讲不好/没睡好`），由 LLM 结合语境确认是否出示**红牌警告** |
-| **4. 声音活力** | 本地 DSP + `qwen3.8-omni-flash` | 物理指标（净语速 `180~240 字/分`、`f0_iqr_hz`、`rms_cv`）结合多模态原生听觉评价（语调起伏、真诚度、重音感染力） |
+| **3. 气场检测** | 规则初筛 + `deepseek-v4.1-flash` 复核 | 双语规则扫描前 15 秒是否命中“预先道歉”模式（中文 `没准备好/有点紧张/不好意思/瞎说`；英文 `sorry/apologize/nervous/didn't prepare/unprepared/winging it`），由 LLM 结合语境确认是否出示**红牌警告** |
+| **4. 声音活力** | 本地 DSP + `qwen3.8-omni-flash` | 自动识别语种分流计算净语速（中文理想区 `165~255 字/分 (CPM)`，英文理想区 `115~185 词/分 (WPM)`），叠加 `f0_iqr_hz`、`rms_cv` 与多模态原生听觉评价 |
 
 #### 2. 精确音频切片截取算法（句号间接索引 + VAD 静音谷底吸附）
 

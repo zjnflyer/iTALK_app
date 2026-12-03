@@ -1,0 +1,82 @@
+# 即席（iTALK）— 每天 3 分钟的 AI 即兴表达健身房
+
+> **当前阶段**：`Stage 1 · 本地全功能原型已验证`（支持中文与英文即兴表达闭环）  
+> **最后更新**：`2026-12-03`  
+> **Figma 设计稿**：[iTALK — Mobile MVP UI v1](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ)
+
+基于斯坦福沟通专家 Matt Abrahams 的 **“练习（Practice）+ 自省（Reflect）+ 反馈（Feedback）”** 闭环，通过 **30 秒破冰 → 瞬时正反馈 → 90 秒即兴实战 → 60 秒 AI 双切片反馈与微自省**，帮助表达者在无背稿压力下建立临场自信。
+
+---
+
+## 1. 文档导航与单一事实源（Single Source of Truth）
+
+仓库所有文档均按职责切分，遵循**“一份信息只在一个主文档中定义，其他文档通过链接引用”**原则：
+
+| 文档 | 定位（SSOT 职责边界） | 适用读者 / 维护触发时机 |
+| :--- | :--- | :--- |
+| **[README.md](./README.md)** | 项目总览、当前进度、本地启动命令、文档索引 | 入口总览；里程碑推进或目录结构变化时更新 |
+| **[iTALK_MVP.md](./iTALK_MVP.md)** | 产品定义、3 分钟闭环规则、MVP 功能范围与红线边界 | 需求变更、增减训练模块或调整产品边界时更新 |
+| **[iTALK_Training_Methods_DB.md](./iTALK_Training_Methods_DB.md)** | 32 项表达训练方法原子库与迭代路线池（M01–M32） | 新增训练方法、调整 MVP 入选/迭代状态时更新 |
+| **[iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)** | 模型 API 实测可用性、双通道路由、声学 DSP、数据表结构、部署方案 | 修改 `.env.example` / `model_selection.py`、AI 管线、DSP 算法或数据库表结构时更新 |
+| **[design.md](./design.md)** | 移动端 UI/UX 设计规范、Design Tokens、页面交互与 Figma 映射 | 调整视觉令牌、页面结构、交互状态或更新 Figma 稿时更新 |
+| **[CHANGELOG.md](./CHANGELOG.md)** | 按版本/日期记录功能交付、实测验证与修复历史 | 每次有意义的功能开发、体验优化或架构升级后追加 |
+| **[AGENTS.md](./AGENTS.md)** | AI 协作与项目文档同步维护契约（触发矩阵 + 提交前检查清单） | 协作流程或工程护栏调整时更新 |
+
+---
+
+## 2. 当前项目进度总览
+
+- [x] **产品设计与训练方法库**：完成 3 分钟闭环规格与 32 项训练方法评级（`M01–M32`）。
+- [x] **模型 API 实测与弹性路由**：对齐 [model_selection.py](./model_selection.py) 与 `.env`，实测打通 `qwen3.8-omni-flash`（原生音频保真转写 + 听觉诊断）与 `deepseek-v4.1-flash`（JSON 结构化评估），预留 StepFun `stepaudio-2.5-asr` 自动切换位。
+- [x] **移动端 UI 设计 v1**：完成 Figma 5 大核心页面 + `iTALK Tokens` 变量体系，同步维护 [design.md](./design.md)。
+- [x] **阶段一本地全功能原型（`prototype-py/`）**：
+  - 完整实现 3 项 30s 破冰（`M01` / `M24` / `M02`）+ 5 项 90s 实战（`M06` / `M07` / `M09` / `M10` / `M19`）+ 4 维仪表盘 + 气场红牌 + `ffmpeg` 静音谷底双 MP3 切片 + 20s 微自省 + 周复盘对比卡。
+  - 支持**中文与英文**双语口语（英文填充词、预先道歉规则、WPM/CPM 语速自动适配、M02 中英文绕口令分词对齐）。
+  - 自动化测试 `5/5` 通过 + 浏览器全流程 7 步实测通过（0 控制台报错）。
+- [ ] **阶段二：线上轻量化部署**：接入 `ASR_API_KEY`（`stepaudio-2.5-asr`）、迁移至 EdgeOne Pages + Supabase 开展种子用户 7 日留存验证。
+
+---
+
+## 3. 快速开始（Stage 1 本地原型）
+
+### 环境要求
+- Python `3.11+`（推荐使用 [`uv`](https://docs.astral.sh/uv/)）
+- `ffmpeg`（用于浏览器音频统一转码与 5~10s 切片裁剪）
+
+### 配置与启动
+
+```powershell
+# 1. 复制环境变量模板并填入密钥（.env 已忽略，切勿提交）
+Copy-Item .env.example .env
+
+# 2. 检查当前模型配置状态
+uv run --python 3.11 python model_selection.py
+
+# 3. 安装依赖并启动本地原型服务
+cd prototype-py
+uv sync --python 3.11
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload
+```
+
+启动后在浏览器访问 `http://127.0.0.1:8765` 即可体验完整移动端 3 分钟闭环（支持麦克风直录与本地音频文件上传测试）。
+
+### 运行自动化验证
+
+```powershell
+cd prototype-py
+uv run pytest -v -s tests/test_mvp_e2e.py
+```
+
+---
+
+## 4. 文档维护机制摘要
+
+为防止“代码跑在前面、文档停在昨天”，本项目采用**“变更即同步（Docs-as-Code）”**机制（完整规范见 [AGENTS.md](./AGENTS.md)）：
+
+1. **同 PR / 同 Commit 同步**：功能或配置改动与对应文档更新在同一次提交中完成，不拖延到“以后补文档”。
+2. **变更触发矩阵**：
+   - 改模型/环境变量/AI 管线/DSP/数据库 → 同步更新 [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)
+   - 改 UI 样式令牌/页面结构/交互流程 → 同步更新 [design.md](./design.md)（重大改版同步更新 Figma）
+   - 改训练模块/玩法规则/产品红线 → 同步更新 [iTALK_MVP.md](./iTALK_MVP.md) 与 [iTALK_Training_Methods_DB.md](./iTALK_Training_Methods_DB.md)
+   - 任何可感知的新增、修复或验证里程碑 → 追加条目至 [CHANGELOG.md](./CHANGELOG.md)，并更新本文件“当前项目进度总览”
+3. **头部元信息约束**：每个核心设计/架构文档顶部保留 `最后更新` 与 `关联文档`，便于快速识别过期内容。

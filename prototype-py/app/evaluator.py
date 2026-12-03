@@ -21,10 +21,17 @@ FILLER_PATTERNS: list[tuple[str, str]] = [
     ("啊", r"(?:^|[，。！？\s])啊(?=[，。！？\s])"),
     ("um", r"\bum+\b"),
     ("uh", r"\buh+\b"),
+    ("er", r"\ber+\b"),
     ("like", r"\blike\b"),
+    ("you know", r"\byou\s+know\b"),
+    ("I mean", r"\bi\s+mean\b"),
+    ("kind of", r"\bkind\s+of\b|\bkinda\b"),
+    ("sort of", r"\bsort\s+of\b|\bsorta\b"),
+    ("actually", r"\bactually\b"),
+    ("basically", r"\bbasically\b"),
 ]
 
-# Pre-apology phrases checked in the opening 15 seconds (M28)
+# Pre-apology phrases checked in the opening 15 seconds (M28, Chinese + English)
 PRE_APOLOGY_REGEXES: list[str] = [
     r"不好意思",
     r"对不起",
@@ -41,13 +48,40 @@ PRE_APOLOGY_REGEXES: list[str] = [
     r"没睡好",
     r"口才不好",
     r"表达不太好",
+    r"\bsorry\b",
+    r"\bapologi[sz]e\b",
+    r"\bmy apologies\b",
+    r"\b(?:a little|a bit|kind of|really|pretty|so)?\s*nervous\b",
+    r"\bdid(?:n't| not)\s+(?:really\s+)?prepare\b",
+    r"\bnot\s+(?:really\s+)?prepared\b",
+    r"\bunprepared\b",
+    r"\bwinging it\b",
+    r"\bbad at (?:public )?speaking\b",
+    r"\brambling\b",
+    r"\bexcuse my\b",
 ]
+
+
+def detect_speech_language(text: str) -> str:
+    """Detect dominant spoken language: 'en', 'zh', or 'mixed'."""
+    cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", text))
+    en_cnt = len(re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text))
+    if en_cnt >= 6 and cjk_cnt <= max(2, en_cnt * 0.15):
+        return "en"
+    if cjk_cnt >= 6 and en_cnt >= 6:
+        return "mixed"
+    return "zh"
 
 
 def count_chinese_and_words(text: str) -> int:
     cjk = re.findall(r"[\u4e00-\u9fff]", text)
-    en_words = re.findall(r"[A-Za-z0-9]+", text)
+    en_words = re.findall(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)?", text)
     return len(cjk) + len(en_words)
+
+
+def _tokenize_for_twister(text: str) -> list[str]:
+    """Tokenize into CJK characters and lowercased English words for bilingual M02 scoring."""
+    return re.findall(r"[\u4e00-\u9fff]|[a-z0-9']+", text.lower())
 
 
 def detect_fillers(text: str) -> dict[str, Any]:
@@ -156,14 +190,14 @@ def detect_pre_apology_candidates(sentences: list[dict[str, Any]]) -> list[dict[
         if s["start_ms"] > 18000 and s["id"] > 2:
             continue
         for pat in PRE_APOLOGY_REGEXES:
-            m = re.search(pat, s["text"])
+            m = re.search(pat, s["text"], flags=re.IGNORECASE)
             if m:
-                candidates.append({"sentence_id": s["id"], "phrase": m.group(0), "text": s["text"]})
+                candidates.append({"sentence_id": s["id"], "phrase": m.group(0).strip(), "text": s["text"]})
                 break
     return candidates
 
 
-def _levenshtein(a: str, b: str) -> int:
+def _levenshtein(a: str | list[str], b: str | list[str]) -> int:
     if a == b:
         return 0
     if not a:
@@ -290,14 +324,14 @@ async def evaluate_warmup(
             },
         }
 
-    # M02 Tongue Twister Focus
-    target_text = re.sub(r"[^\u4e00-\u9fff]", "", payload.get("text") or "")
-    spoken_clean = re.sub(r"[^\u4e00-\u9fff]", "", transcript)
-    if target_text and spoken_clean:
-        # Estimate reps and best chunk similarity
-        reps = max(1, round(len(spoken_clean) / max(len(target_text), 1)))
-        expected = target_text * min(3, max(1, reps))
-        dist = _levenshtein(spoken_clean[: len(expected) + 6], expected)
+    # M02 Tongue Twister Focus (bilingual: Chinese characters + English words)
+    target_tokens = _tokenize_for_twister(payload.get("text") or "")
+    spoken_tokens = _tokenize_for_twister(transcript)
+    if target_tokens and spoken_tokens:
+        max_reps = int(payload.get("target_reps") or 3)
+        reps = max(1, round(len(spoken_tokens) / max(len(target_tokens), 1)))
+        expected = target_tokens * min(max(max_reps, 3), max(1, reps))
+        dist = _levenshtein(spoken_tokens[: len(expected) + 4], expected)
         accuracy = max(0.55, min(0.99, 1.0 - dist / max(len(expected), 1)))
     else:
         reps = 1
@@ -395,16 +429,17 @@ async def evaluate_practice(
     transcript = asr_res["transcript"]
     vocal_diag = asr_res.get("vocal_diag") or {}
 
-    # 3. Deterministic Rule Layer: sentences alignment, filler words, speech rate, pre-apology candidates
+    # 3. Deterministic Rule Layer: sentences alignment, language, filler words, speech rate, pre-apology
     sentences = split_and_align_sentences(transcript, asr_res.get("raw_segments") or [], acoustics)
+    language = detect_speech_language(transcript)
     word_count = count_chinese_and_words(transcript)
     eff_minutes = max(effective_ms / 60000.0, duration_ms / 60000.0 * 0.6, 0.08)
     speech_rate_cpm = int(round(word_count / eff_minutes)) if word_count > 0 else 0
+    speech_rate_unit = "词/分(WPM)" if language == "en" else "字/分"
     fillers = detect_fillers(transcript)
     pre_apology_candidates = detect_pre_apology_candidates(sentences)
 
     # Compute deterministic baseline fluency & vocal scores to anchor LLM
-    filler_density = fillers["filler_words_count"] / max(word_count / 30.0, 1.0)
     rule_fluency = int(
         max(
             45,
@@ -415,16 +450,23 @@ async def evaluate_practice(
             ),
         )
     )
-    rate_penalty = 0 if 165 <= speech_rate_cpm <= 255 else (8 if speech_rate_cpm > 0 else 15)
+    if language == "en":
+        # Ideal natural English spontaneous speaking rate: 125~175 WPM
+        rate_penalty = 0 if 115 <= speech_rate_cpm <= 185 else (6 if 100 <= speech_rate_cpm <= 225 else (10 if speech_rate_cpm > 0 else 15))
+    else:
+        # Ideal natural Chinese speaking rate: 165~255 CPM
+        rate_penalty = 0 if 165 <= speech_rate_cpm <= 255 else (8 if speech_rate_cpm > 0 else 15)
     pitch_bonus = 6 if acoustics["pitch_variation_level"] == "balanced" else (-5 if acoustics["pitch_variation_level"] == "flat" else -3)
     omni_tone_score = int(vocal_diag.get("tone_energy_score") or 78)
     rule_vocal = int(max(50, min(96, round(0.55 * omni_tone_score + 0.45 * (84 - rate_penalty + pitch_bonus)))))
 
     acoustic_summary = {
+        "language": language,
         "duration_s": round(duration_ms / 1000.0, 1),
         "effective_speech_s": round(effective_ms / 1000.0, 1),
         "word_count": word_count,
         "speech_rate_cpm": speech_rate_cpm,
+        "speech_rate_unit": speech_rate_unit,
         "valid_pause_count": acoustics["valid_pause_count"],
         "valid_pause_ratio": acoustics["valid_pause_ratio"],
         "f0_median_hz": acoustics["f0_median_hz"],

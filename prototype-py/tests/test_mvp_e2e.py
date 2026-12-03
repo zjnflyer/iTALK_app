@@ -45,16 +45,17 @@ def _make_synthetic_cadence_wav(path: Path, segments_s: list[tuple[float, float]
     return path
 
 
-def _make_real_chinese_speech_wav(path: Path, text: str) -> Path:
-    """Synthesize real spoken Chinese WAV using Windows SAPI SpeechSynthesizer; fallback to synthetic."""
+def _make_real_speech_wav(path: Path, text: str, culture_prefix: str = "zh") -> Path:
+    """Synthesize real spoken WAV (Chinese or English) via Windows SAPI; fallback to synthetic."""
+    safe_text = text.replace("'", "''")
     ps_script = f"""
 Add-Type -AssemblyName System.Speech
 $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$zh = $synth.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Culture.Name -like 'zh*' }} | Select-Object -First 1
-if ($zh) {{ $synth.SelectVoice($zh.VoiceInfo.Name) }}
+$v = $synth.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Culture.Name -like '{culture_prefix}*' }} | Select-Object -First 1
+if ($v) {{ $synth.SelectVoice($v.VoiceInfo.Name) }}
 $synth.Rate = 0
 $synth.SetOutputToWaveFile('{str(path)}')
-$synth.Speak('{text}')
+$synth.Speak('{safe_text}')
 $synth.Dispose()
 """
     proc = subprocess.run(
@@ -66,6 +67,10 @@ $synth.Dispose()
     if proc.returncode == 0 and path.exists() and path.stat().st_size > 8000:
         return path
     return _make_synthetic_cadence_wav(path, [(0.4, 3.8), (4.6, 8.2), (9.1, 13.0)])
+
+
+def _make_real_chinese_speech_wav(path: Path, text: str) -> Path:
+    return _make_real_speech_wav(path, text, culture_prefix="zh")
 
 
 def test_dsp_vad_f0_and_snapping(tmp_path: Path):
@@ -202,6 +207,120 @@ def test_full_mvp_live_api_loop(tmp_path: Path):
             assert wk_json["ai_weekly_advice"]
             assert wk_json["highlight_compare"]["latest"]["clip_url"]
             print("[WEEKLY ADVICE]", wk_json["ai_weekly_advice"])
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_english_rules_bilingual():
+    en_text = (
+        "Sorry, um, I am a little nervous and I didn't really prepare. "
+        "Like, you know, basically our app is actually ready."
+    )
+    assert evaluator.detect_speech_language(en_text) == "en"
+    f = evaluator.detect_fillers(en_text)
+    assert f["filler_words_count"] >= 5
+    for expected in ("um", "like", "you know", "basically", "actually"):
+        assert expected in f["counts_map"]
+
+    sents = [{"id": 1, "start_ms": 200, "end_ms": 4800, "text": en_text}]
+    cands = evaluator.detect_pre_apology_candidates(sents)
+    assert len(cands) == 1
+    assert cands[0]["phrase"].lower() == "sorry"
+
+    # Bilingual M02 tokenization handles English words cleanly
+    toks = evaluator._tokenize_for_twister("Peter Piper picked a peck of pickled peppers.")
+    assert len(toks) == 8
+    assert toks[0] == "peter"
+
+
+def test_english_live_api_loop(tmp_path: Path):
+    """End-to-end verification with real synthesized English speech (M02 + M07 + clips + reflect)."""
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_en_italk.db"
+    db.CLIPS_DIR = tmp_path / "clips_en"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        with TestClient(app) as client:
+            # 1. English M02 Tongue Twister accuracy & rep counting
+            en_twister_wav = _make_real_speech_wav(
+                tmp_path / "en_m02.wav",
+                "Peter Piper picked a peck of pickled peppers. Peter Piper picked a peck of pickled peppers.",
+                culture_prefix="en",
+            )
+            m02_payload = {
+                "code": "M02",
+                "name": "Tongue Twister Focus",
+                "text": "Peter Piper picked a peck of pickled peppers.",
+                "target_reps": 2,
+            }
+            with en_twister_wav.open("rb") as f:
+                w_resp = client.post(
+                    "/api/warmup/analyze",
+                    files={"audio": ("en_m02.wav", f, "audio/wav")},
+                    data={
+                        "warmup_type": "M02",
+                        "payload_json": json.dumps(m02_payload),
+                        "events_json": "{}",
+                    },
+                )
+            assert w_resp.status_code == 200, w_resp.text
+            w_json = w_resp.json()
+            print("\n[EN WARMUP M02]", w_json["badge_title"], "|", w_json["highlight_metric"], "|", w_json["transcript"])
+            assert w_json["metrics"]["accuracy_pct"] >= 90
+            assert w_json["metrics"]["estimated_reps"] == 2
+
+            # 2. English M07 Core Practice with fillers + pre-apology
+            en_practice_text = (
+                "Sorry, um, I am a little nervous and I did not really prepare for this. "
+                "Like, right now our mobile app redesign is about eighty percent complete. "
+                "Uh, the main blocker is, you know, the payment gateway integration, which could delay "
+                "Friday's beta launch if we do not fix it soon. "
+                "Therefore, today I need the backend team to confirm the API testing schedule by four PM "
+                "so we can ship cleanly on Friday."
+            )
+            en_practice_wav = _make_real_speech_wav(
+                tmp_path / "en_m07.wav", en_practice_text, culture_prefix="en"
+            )
+            m07_payload = {
+                "code": "M07",
+                "name": "Framework Challenge (WSN)",
+                "framework": "What – So what – Now what",
+                "title": "Elevator Update: Mobile App Redesign",
+                "prompt": "Answer in 90s using What - So what - Now what.",
+                "roadsigns": [
+                    {"label": "1. What", "hint": "Current status"},
+                    {"label": "2. So what", "hint": "Blocker & impact"},
+                    {"label": "3. Now what", "hint": "Clear ask"},
+                ],
+            }
+            with en_practice_wav.open("rb") as f:
+                p_resp = client.post(
+                    "/api/practice/analyze",
+                    files={"audio": ("en_m07.wav", f, "audio/wav")},
+                    data={
+                        "practice_type": "M07",
+                        "payload_json": json.dumps(m07_payload),
+                        "events_json": "{}",
+                    },
+                )
+            assert p_resp.status_code == 200, p_resp.text
+            p_json = p_resp.json()
+            ac = p_json["acoustic_summary"]
+            fb = p_json["ai_feedback"]
+            print("\n[EN PRACTICE M07] lang:", ac["language"], "| rate:", ac["speech_rate_cpm"], ac["speech_rate_unit"])
+            print("[EN PRACTICE M07] fillers:", ac["filler_words_count"], ac["filler_details"])
+            print("[EN PRACTICE M07] pre_apology:", fb["pre_apology_alert"])
+
+            assert ac["language"] == "en"
+            assert ac["speech_rate_unit"] == "词/分(WPM)"
+            assert ac["filler_words_count"] >= 4
+            assert fb["pre_apology_alert"]["triggered"] is True
+            assert p_json["highlight_clip_url"] and p_json["improve_clip_url"]
+            assert (db.CLIPS_DIR / Path(p_json["highlight_clip_url"]).name).exists()
+            assert (db.CLIPS_DIR / Path(p_json["improve_clip_url"]).name).exists()
     finally:
         db.DB_PATH = orig_db
         db.CLIPS_DIR = orig_clips

@@ -73,7 +73,7 @@ function formatMMSS(sec) {
 function highlightFillers(text) {
   const escaped = escapeHtml(text);
   return escaped.replace(
-    /(那个|然后|就是说?|其实|怎么说呢?|嗯+|呃+|\bum+\b|\buh+\b)/gi,
+    /(那个|然后|就是说?|其实|怎么说呢?|嗯+|呃+|\bum+\b|\buh+\b|\ber+\b|\blike\b|\byou\s+know\b|\bi\s+mean\b|\bkind\s+of\b|\bsort\s+of\b|\bactually\b|\bbasically\b)/gi,
     '<span class="filler-hl">$1</span>'
   );
 }
@@ -1123,7 +1123,7 @@ function renderFeedback() {
         <span class="m-label">声音活力</span>
         <span class="m-val tabular">${sc.vocal_energy ?? 78}</span>
         <span class="m-sub" style="color:var(--status-amber);">
-          ${ac.speech_rate_cpm || 0}字/分 · ${escapeHtml(pitchTxt)}
+          ${ac.speech_rate_cpm || 0}${escapeHtml(ac.speech_rate_unit || "字/分")} · ${escapeHtml(pitchTxt)}
         </span>
       </div>
     </section>

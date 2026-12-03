@@ -38,6 +38,7 @@ const state = {
   selectedGood: "",
   selectedFocus: "",
   reflectionSaved: false,
+  micError: null,
 };
 
 const $root = document.getElementById("screen-root");
@@ -127,46 +128,106 @@ function pickSupportedMime() {
 }
 
 async function startMicCapture(onVolume) {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    throw new Error("当前浏览器不支持麦克风录制，可使用下方「上传音频测试」。");
+  let stream;
+  let ctx;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error(window.isSecureContext
+        ? "当前浏览器不支持麦克风录制，可使用下方「上传本地音频测试」。"
+        : "请使用 localhost、127.0.0.1 或 HTTPS 打开页面，浏览器才允许访问麦克风。");
+    }
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    const mime = pickSupportedMime();
+    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    state.chunks = [];
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) state.chunks.push(e.data);
+    };
+
+    // Live volume analyser for waveform & mic orb pulse
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) throw new Error("当前浏览器不支持实时音频分析，可使用下方「上传本地音频测试」。");
+    ctx = new AudioCtx();
+    if (ctx.state === "suspended") await ctx.resume();
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 64;
+    src.connect(analyser);
+
+    state.stream = stream;
+    state.recorder = recorder;
+    state.audioCtx = ctx;
+    state.analyser = analyser;
+    state.recording = true;
+    state.recStartMs = Date.now();
+    state.micError = null;
+    recorder.start(250);
+
+    const freqData = new Uint8Array(analyser.frequencyBinCount);
+    const loop = () => {
+      if (!state.recording) return;
+      analyser.getByteFrequencyData(freqData);
+      let sum = 0;
+      for (let i = 0; i < freqData.length; i++) sum += freqData[i];
+      const avg = sum / freqData.length / 255;
+      onVolume(avg, freqData);
+      state.rafId = requestAnimationFrame(loop);
+    };
+    loop();
+  } catch (error) {
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    if (ctx) await ctx.close().catch(() => {});
+    state.micError = getMicErrorGuidance(error);
+    throw new Error(state.micError.title);
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  });
-  const mime = pickSupportedMime();
-  const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-  state.chunks = [];
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) state.chunks.push(e.data);
+}
+
+function getMicErrorGuidance(error) {
+  const name = error?.name || "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+    return {
+      title: "麦克风权限未开启",
+      description: "浏览器拒绝了麦克风访问。请点击地址栏左侧的锁形/权限图标，将「麦克风」设为允许，再点击下方重试。",
+      systemHint: "若没有权限弹窗，请检查 Windows「设置 → 隐私和安全性 → 麦克风」，开启「麦克风访问权限」和「让桌面应用访问麦克风」。",
+    };
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return {
+      title: "没有检测到麦克风",
+      description: "请连接耳机或麦克风，确认系统已识别输入设备后重试。",
+      systemHint: "也可以不上传麦克风录音，直接使用下方「上传本地音频测试」。",
+    };
+  }
+  if (name === "NotReadableError" || name === "AbortError") {
+    return {
+      title: "麦克风暂时不可用",
+      description: "麦克风可能被其他会议或录音软件占用，请关闭它们后重试。",
+      systemHint: "也可以检查 Windows 麦克风隐私权限是否允许桌面应用访问。",
+    };
+  }
+  return {
+    title: "无法启动麦克风",
+    description: error?.message || "浏览器未能启动录音，请更换浏览器或检查麦克风设置。",
+    systemHint: "推荐使用 Firefox、Chrome 或 Edge，也可使用下方「上传本地音频测试」。",
   };
+}
 
-  // Live volume analyser for waveform & mic orb pulse
-  const AudioCtx = window.AudioContext || window.webkitAudioContext;
-  const ctx = new AudioCtx();
-  const src = ctx.createMediaStreamSource(stream);
-  const analyser = ctx.createAnalyser();
-  analyser.fftSize = 64;
-  src.connect(analyser);
-
-  state.stream = stream;
-  state.recorder = recorder;
-  state.audioCtx = ctx;
-  state.analyser = analyser;
-  state.recording = true;
-  state.recStartMs = Date.now();
-  recorder.start(250);
-
-  const freqData = new Uint8Array(analyser.frequencyBinCount);
-  const loop = () => {
-    if (!state.recording) return;
-    analyser.getByteFrequencyData(freqData);
-    let sum = 0;
-    for (let i = 0; i < freqData.length; i++) sum += freqData[i];
-    const avg = sum / freqData.length / 255;
-    onVolume(avg, freqData);
-    state.rafId = requestAnimationFrame(loop);
-  };
-  loop();
+function renderMicPermissionCard() {
+  if (!state.micError) return "";
+  return `
+    <section class="mic-permission-card" role="alert">
+      <strong>${escapeHtml(state.micError.title)}</strong>
+      <p>${escapeHtml(state.micError.description)}</p>
+      <p class="mic-permission-system">${escapeHtml(state.micError.systemHint)}</p>
+      <div class="mic-permission-actions">
+        <button id="btn-mic-retry" class="btn-primary" type="button">重试麦克风</button>
+        <a class="btn-ghost" href="${escapeHtml(window.location.href)}" target="_blank" rel="noopener">在浏览器中打开</a>
+      </div>
+      <span class="muted">授权后会再次请求权限；也可上传已有音频继续练习。</span>
+    </section>
+  `;
 }
 
 function stopMicCapture() {
@@ -303,6 +364,16 @@ function render() {
       break;
   }
   $root.scrollTop = 0;
+}
+
+function handleRecordingError(error) {
+  if (state.micError) {
+    render();
+    const card = $root.querySelector(".mic-permission-card");
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } else {
+    showToast(error?.message || "录音启动失败，请重试。", 5000);
+  }
 }
 
 /* ==========================================================================
@@ -599,6 +670,8 @@ function renderWarmup() {
         : ""
     }
 
+    ${renderMicPermissionCard()}
+
     <section class="card" style="padding:16px;text-align:center;">
       <div class="waveform" id="w-wave">
         ${Array.from({ length: 15 }, () => `<div class="wave-bar"></div>`).join("")}
@@ -644,7 +717,7 @@ function renderWarmup() {
       try {
         await beginWarmupRecording(w);
       } catch (e) {
-        showToast(e.message);
+        handleRecordingError(e);
       }
     } else {
       await finishWarmupRecording();
@@ -796,6 +869,8 @@ function renderPractice() {
       </div>
     </section>
 
+    ${renderMicPermissionCard()}
+
     <!-- Dynamic Intervention Banner (M10 / M19) -->
     <section id="p-dynamic-banner" class="card-amber hidden"></section>
 
@@ -848,7 +923,7 @@ function renderPractice() {
       try {
         await beginPracticeRecording(pr);
       } catch (e) {
-        showToast(e.message);
+        handleRecordingError(e);
       }
     } else {
       await finishPracticeRecording();

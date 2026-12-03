@@ -58,6 +58,19 @@ uv sync --python 3.11
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload
 ```
 
+国内网络可使用阿里云镜像安装 Python 依赖：
+
+```powershell
+$env:UV_INDEX_URL = "https://mirrors.aliyun.com/pypi/simple/"
+uv sync --python 3.11
+```
+
+录音转码与切片要求 `ffmpeg.exe` 位于 `PATH`。若尚未全局安装，可复用本机其他项目的可执行文件；例如在 Git Bash 中：
+
+```bash
+PATH="/e/WorkBuddy_Space/YT-DLP GUI/bin:$PATH" uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
 启动后在浏览器访问 `http://127.0.0.1:8765` 即可体验完整移动端 3 分钟闭环（支持麦克风直录与本地音频文件上传测试）。
 
 ### 运行自动化验证

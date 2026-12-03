@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+### Fixed
+- 麦克风 `Permission denied` 不再只显示英文 Toast：改为持久中文权限引导卡，支持重试、在独立浏览器打开及上传音频降级；覆盖设备缺失/占用，并确保初始化失败时释放音频流。
+
+### Changed（本地运行）
+- `uv.lock` 使用阿里云 PyPI 镜像，README 补充国内镜像安装及 Windows 复用本机 `ffmpeg` 的启动方式。
+
+### Verified
+- 2026-12-03 在 Windows / Python 3.11.8 环境运行 `uv run pytest -v -s tests/test_mvp_e2e.py`，`5 passed`（含中英文真实语音、OMNI 转写、TEXT 结构化反馈、MP3 切片、自省与周报）。
+- 前端 JavaScript 语法检查通过；以 Node 模拟 `NotAllowedError` 与授权恢复，验证权限引导卡和重试状态正确。Windows 当前用户及系统级麦克风隐私开关实测均为 `Allow`；物理设备收音仍需用户授权后实测。
+
 ### Planned（阶段二）
 - 接入 StepFun `ASR_API_KEY`（`stepaudio-2.5-asr`），将端到端语音分析延迟压缩至 3~6s。
 - 迁移前端与云函数至腾讯云 EdgeOne Pages + Supabase，开展种子用户 7 日留存验证。

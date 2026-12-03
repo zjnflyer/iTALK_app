@@ -1,6 +1,6 @@
 # 即席（iTALK）移动端 MVP 界面设计规范（`design.md`）
 
-> **文档角色**：UI/UX 设计系统单一事实源（SSOT） | **最后更新**：`2026-12-03` | **设计版本**：`v1.1`  
+> **文档角色**：UI/UX 设计系统单一事实源（SSOT） | **最后更新**：`2026-12-03` | **设计版本**：`v1.1.1`
 > **Figma 设计源**：[iTALK — Mobile MVP UI v1](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ)（File Key: `PkdHtlqxR0W29XvOcP9EkQ`，Page: `MVP Mobile UI v1`）  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [技术架构文档](./iTALK_MVP_Tech_Architecture.md) | [变更日志](./CHANGELOG.md)
 
@@ -90,5 +90,6 @@
 
 | 版本 | 日期 | 变更内容 |
 | :--- | :--- | :--- |
+| `v1.1.1` | 2026-12-03 | 麦克风权限拒绝改为持久中文引导卡，提供重试、外部浏览器入口与上传音频降级；补充设备缺失/占用及初始化失败资源释放。 |
 | `v1.1` | 2026-12-03 | ① 桌面手机壳改为固定视口高度内部滚动，底部 Tab 导航常驻悬浮；② 移除外链 Google Fonts 避免国内阻塞加载，改用零延迟系统无衬线字体栈；③ 声音活力卡片与保真转写面板适配双语（支持英文 `词/分(WPM)` 与扩展英文填充词高亮）。 |
 | `v1.0` | 2026-12-03 | 完成 Figma 首版移动端 5 大核心页面设计与 `iTALK Tokens` 变量体系，确立 Warm Studio 视觉语言与 3 分钟闭环交互规范。 |

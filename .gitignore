@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+prototype-py/data/
+prototype-py/.venv/
+.pytest_cache/

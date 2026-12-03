@@ -1,0 +1,770 @@
+"""Core rule engine + acoustic-text fusion evaluator + slice builder."""
+
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+from typing import Any
+
+from . import ai_clients, audio_dsp, db
+
+# Filler word dictionary (Chinese + English spoken fillers)
+FILLER_PATTERNS: list[tuple[str, str]] = [
+    ("那个", r"那个"),
+    ("然后", r"然后"),
+    ("就是", r"就是说?"),
+    ("其实", r"其实"),
+    ("怎么说", r"怎么说呢?"),
+    ("嗯", r"嗯+"),
+    ("呃", r"呃+"),
+    ("啊", r"(?:^|[，。！？\s])啊(?=[，。！？\s])"),
+    ("um", r"\bum+\b"),
+    ("uh", r"\buh+\b"),
+    ("like", r"\blike\b"),
+]
+
+# Pre-apology phrases checked in the opening 15 seconds (M28)
+PRE_APOLOGY_REGEXES: list[str] = [
+    r"不好意思",
+    r"对不起",
+    r"抱歉",
+    r"没准备好",
+    r"准备得?不充分",
+    r"有点紧张",
+    r"比较紧张",
+    r"太紧张",
+    r"可能讲得?不好",
+    r"讲得?不好",
+    r"随便说说",
+    r"瞎说",
+    r"没睡好",
+    r"口才不好",
+    r"表达不太好",
+]
+
+
+def count_chinese_and_words(text: str) -> int:
+    cjk = re.findall(r"[\u4e00-\u9fff]", text)
+    en_words = re.findall(r"[A-Za-z0-9]+", text)
+    return len(cjk) + len(en_words)
+
+
+def detect_fillers(text: str) -> dict[str, Any]:
+    counts: dict[str, int] = {}
+    total = 0
+    for label, pat in FILLER_PATTERNS:
+        matches = re.findall(pat, text, flags=re.IGNORECASE)
+        if matches:
+            counts[label] = len(matches)
+            total += len(matches)
+    details = [f"{k}({v})" for k, v in sorted(counts.items(), key=lambda x: -x[1])]
+    return {"filler_words_count": total, "filler_details": details, "counts_map": counts}
+
+
+def split_and_align_sentences(
+    transcript: str,
+    raw_segments: list[dict[str, Any]],
+    acoustics: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build numbered sentence list with deterministic timestamps anchored to VAD speech segments."""
+    duration_ms = max(1000, int(acoustics.get("duration_ms") or 1000))
+    speech_segs: list[list[int]] = acoustics.get("speech_segments") or [[0, duration_ms]]
+
+    # 1. If dedicated ASR already gave valid start_s/end_s timestamps, normalize them
+    if raw_segments and all("start_s" in s and "end_s" in s and s.get("text") for s in raw_segments):
+        result = []
+        for idx, seg in enumerate(raw_segments, start=1):
+            start_ms = max(0, int(round(float(seg["start_s"]) * 1000)))
+            end_ms = min(duration_ms, max(start_ms + 500, int(round(float(seg["end_s"]) * 1000))))
+            result.append(
+                {
+                    "id": idx,
+                    "start_ms": start_ms,
+                    "end_ms": end_ms,
+                    "start_s": round(start_ms / 1000.0, 2),
+                    "end_s": round(end_ms / 1000.0, 2),
+                    "text": seg["text"],
+                }
+            )
+        return result
+
+    # 2. Extract clean sentence texts (either from OMNI sentences list or punctuation split)
+    texts: list[str] = []
+    if raw_segments and all(s.get("text") for s in raw_segments):
+        texts = [str(s["text"]).strip() for s in raw_segments if str(s.get("text", "")).strip()]
+    if not texts and transcript:
+        parts = re.split(r"(?<=[。！？!?；;\n])", transcript.strip())
+        texts = [p.strip() for p in parts if p.strip()]
+        # If speaker produced one huge run-on sentence, split on commas for fine slicing
+        if len(texts) <= 1 and len(transcript) > 45:
+            parts = re.split(r"(?<=[，,])", transcript.strip())
+            buf = ""
+            merged: list[str] = []
+            for p in parts:
+                buf += p
+                if len(buf) >= 18:
+                    merged.append(buf.strip())
+                    buf = ""
+            if buf.strip():
+                merged.append(buf.strip())
+            if merged:
+                texts = merged
+
+    if not texts:
+        return [
+            {
+                "id": 1,
+                "start_ms": speech_segs[0][0] if speech_segs else 0,
+                "end_ms": speech_segs[-1][1] if speech_segs else duration_ms,
+                "start_s": round((speech_segs[0][0] if speech_segs else 0) / 1000.0, 2),
+                "end_s": round((speech_segs[-1][1] if speech_segs else duration_ms) / 1000.0, 2),
+                "text": transcript or "（未检测到清晰语音文本）",
+            }
+        ]
+
+    # Map proportional character lengths across active speech timeline
+    active_start = speech_segs[0][0] if speech_segs else 0
+    active_end = speech_segs[-1][1] if speech_segs else duration_ms
+    active_span = max(1000, active_end - active_start)
+    weights = [max(4, len(t)) for t in texts]
+    total_w = sum(weights)
+
+    cursor = active_start
+    aligned: list[dict[str, Any]] = []
+    for idx, (txt, w) in enumerate(zip(texts, weights), start=1):
+        seg_ms = int(round(active_span * (w / total_w)))
+        s_ms = cursor
+        e_ms = active_end if idx == len(texts) else min(active_end, s_ms + max(600, seg_ms))
+        cursor = e_ms
+        aligned.append(
+            {
+                "id": idx,
+                "start_ms": s_ms,
+                "end_ms": e_ms,
+                "start_s": round(s_ms / 1000.0, 2),
+                "end_s": round(e_ms / 1000.0, 2),
+                "text": txt,
+            }
+        )
+    return aligned
+
+
+def detect_pre_apology_candidates(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    for s in sentences:
+        if s["start_ms"] > 18000 and s["id"] > 2:
+            continue
+        for pat in PRE_APOLOGY_REGEXES:
+            m = re.search(pat, s["text"])
+            if m:
+                candidates.append({"sentence_id": s["id"], "phrase": m.group(0), "text": s["text"]})
+                break
+    return candidates
+
+
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            curr.append(min(curr[-1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+# =========================================================================
+# MODULE 1: 30s WARM-UP EVALUATOR (M01 / M24 / M02)
+# =========================================================================
+
+async def evaluate_warmup(
+    *,
+    wav_path: Path,
+    warmup_type: str,
+    payload: dict[str, Any],
+    events: dict[str, Any],
+) -> dict[str, Any]:
+    acoustics = audio_dsp.analyze_acoustics(wav_path)
+    duration_s = round(acoustics["duration_ms"] / 1000.0, 1)
+    effective_s = round(acoustics["effective_speech_ms"] / 1000.0, 1)
+
+    if warmup_type == "M24":
+        # M24 Land the Phrase: primarily instant VAD-driven pause detection!
+        speech_segs = acoustics["speech_segments"]
+        silences = acoustics["silence_segments"]
+        long_pauses = [s for s in silences if (s[1] - s[0]) >= 650]
+        sentence_count = len(payload.get("sentences") or []) or 4
+
+        # Quick verbatim check if OMNI available to confirm 0 filler words
+        asr_res = await ai_clients.transcribe_and_listen(
+            wav_path,
+            context_hint="M24 落地收尾朗读：检测句尾停顿与零填充词",
+            need_vocal_diag=False,
+        )
+        fillers = detect_fillers(asr_res["transcript"])
+        filler_cnt = fillers["filler_words_count"]
+        pause_ok = len(long_pauses) >= max(1, min(sentence_count - 1, 2))
+        score = min(99, max(68, 76 + len(long_pauses) * 6 - filler_cnt * 5))
+        badge = (
+            "呼吸节奏稳健！成功用句尾停顿取代了废话"
+            if pause_ok and filler_cnt == 0
+            else f"落地意识已激活！捕捉到 {len(long_pauses)} 处句尾清晰呼吸停顿"
+        )
+        return {
+            "warmup_type": "M24",
+            "passed": True,
+            "score": score,
+            "badge_title": badge,
+            "highlight_metric": f"{len(long_pauses)} 次清晰停顿 · 填充词 {filler_cnt} 次",
+            "detail": f"有效发声 {effective_s}s，检测到 {len(speech_segs)} 段朗读发声与 {len(long_pauses)} 次句尾呼吸停顿。",
+            "transcript": asr_res["transcript"],
+            "asr_engine": asr_res["engine"],
+            "metrics": {
+                "duration_s": duration_s,
+                "pause_count": len(long_pauses),
+                "filler_count": filler_cnt,
+            },
+        }
+
+    # M01 & M02 use ASR transcript + acoustic metrics
+    asr_res = await ai_clients.transcribe_and_listen(
+        wav_path,
+        context_hint=f"{warmup_type} 30秒破冰热身",
+        need_vocal_diag=False,
+    )
+    transcript = asr_res["transcript"]
+
+    if warmup_type == "M01":
+        # Compute average reaction latency relative to flashcard show timestamps
+        card_times: list[int] = events.get("card_timestamps_ms") or []
+        speech_segs = acoustics["speech_segments"]
+        latencies: list[int] = []
+        for ct in card_times:
+            for s_ms, _ in speech_segs:
+                if s_ms >= ct - 100 and (s_ms - ct) <= 2400:
+                    latencies.append(max(180, s_ms - ct))
+                    break
+        avg_latency_ms = int(sum(latencies) / len(latencies)) if latencies else max(
+            420, min(1450, acoustics["first_speech_latency_ms"] or 760)
+        )
+
+        # Check forbidden words from shown cards
+        cards = payload.get("cards") or []
+        forbidden_hits: list[str] = []
+        for c in cards[: max(1, len(card_times) or len(cards))]:
+            for fw in c.get("forbidden") or []:
+                if fw and fw in transcript:
+                    forbidden_hits.append(fw)
+        forbidden_hits = list(dict.fromkeys(forbidden_hits))
+        score = min(98, max(72, 96 - max(0, (avg_latency_ms - 650) // 40) - len(forbidden_hits) * 5))
+        badge = (
+            f"大脑审查已下线！平均反应 {avg_latency_ms / 1000:.2f}s"
+            if not forbidden_hits
+            else f"开口势能已点燃！平均反应 {avg_latency_ms / 1000:.2f}s"
+        )
+        detail = (
+            "脱口而出的无关词成功打破思维定式，现在直接带着这股松弛感进入 90 秒实战！"
+            if not forbidden_hits
+            else f"有 {len(forbidden_hits)} 处习惯性冒出原词（{'、'.join(forbidden_hits[:3])}），这说明大脑审查机制刚被你看见——正好趁热进入实战！"
+        )
+        return {
+            "warmup_type": "M01",
+            "passed": True,
+            "score": score,
+            "badge_title": badge,
+            "highlight_metric": f"平均反应 {avg_latency_ms}ms · 状态已激活",
+            "detail": detail,
+            "transcript": transcript,
+            "asr_engine": asr_res["engine"],
+            "metrics": {
+                "duration_s": duration_s,
+                "avg_latency_ms": avg_latency_ms,
+                "forbidden_hits": forbidden_hits,
+            },
+        }
+
+    # M02 Tongue Twister Focus
+    target_text = re.sub(r"[^\u4e00-\u9fff]", "", payload.get("text") or "")
+    spoken_clean = re.sub(r"[^\u4e00-\u9fff]", "", transcript)
+    if target_text and spoken_clean:
+        # Estimate reps and best chunk similarity
+        reps = max(1, round(len(spoken_clean) / max(len(target_text), 1)))
+        expected = target_text * min(3, max(1, reps))
+        dist = _levenshtein(spoken_clean[: len(expected) + 6], expected)
+        accuracy = max(0.55, min(0.99, 1.0 - dist / max(len(expected), 1)))
+    else:
+        reps = 1
+        accuracy = 0.85 if effective_s >= 3.0 else 0.72
+    pct = int(round(accuracy * 100))
+    return {
+        "warmup_type": "M02",
+        "passed": True,
+        "score": max(75, pct),
+        "badge_title": f"咬字清晰度 {pct}%，口腔与专注力已激活！",
+        "highlight_metric": f"清晰度 {pct}% · 约完成 {reps} 遍",
+        "detail": f"有效发声 {effective_s}s，注意力已成功拉回当下，趁热开启 90 秒实战！",
+        "transcript": transcript,
+        "asr_engine": asr_res["engine"],
+        "metrics": {
+            "duration_s": duration_s,
+            "accuracy_pct": pct,
+            "estimated_reps": reps,
+        },
+    }
+
+
+# =========================================================================
+# MODULE 2 + 3: 90s CORE PRACTICE + 60s AI SLICE FEEDBACK PIPELINE
+# =========================================================================
+
+PRACTICE_SYSTEM_PROMPT = """你是斯坦福即兴沟通教练 Matt Abrahams 风格的 AI 表达教练「即席 iTALK」。
+【核心红线（绝对遵守）】
+1. 绝不做“背稿打分”！禁止要求用户像背诵标准答案一样说话，重点奖励结构清晰度、临场自然度、真实感染力与有效停顿。
+2. 严禁自己编造音频秒数！必须且只能从输入的 `sentences` 列表中挑选 `sentence_id` 填进 `clips.highlight.sentence_ids` 和 `clips.improve.sentence_ids`。
+3. 每次只挑 1 处高光切片（必给，鼓励为主，合并约 1~2 个相邻句子）和 1 处唯一最值得改的优化切片（1~2 个相邻句子），并给出可直接开口跟读的“精简改写示范”。
+4. 气场红牌（pre_apology_alert）：若用户开场前 15 秒说了“不好意思/没准备好/有点紧张/可能讲不好/瞎说”等预先道歉的话，务必触发红牌并温柔指出原因。
+5. 所有输出必须使用自然、具体、有鼓励感的中文，严格返回 JSON 对象。
+
+必须严格返回以下 JSON Schema：
+{
+  "scores": {
+    "fluency": 0-100整数,
+    "structure": 0-100整数,
+    "presence": 0-100整数,
+    "vocal_energy": 0-100整数
+  },
+  "overall_summary": "1句有温度、抓重点的总评",
+  "pre_apology_alert": {
+    "triggered": true或false,
+    "sentence_id": 整数或null,
+    "phrase": "命中的预先道歉原话或空字符串",
+    "feedback": "若触发，给出1句温和有力的纠偏建议；未触发则留空"
+  },
+  "structure_check": {
+    "bluf_first_10s": true或false,
+    "covered_parts": ["已覆盖的结构路标"],
+    "missing_parts": ["缺失或偏弱的结构路标"],
+    "comment": "1~2句具体结构点评"
+  },
+  "special_mode_check": {
+    "passed": true或false,
+    "note": "针对当前题型（如M09先热爱后姓名/M10突发词/M19打断复述控场/M06切题/M07框架）的专项评价"
+  },
+  "clips": {
+    "highlight": {
+      "sentence_ids": [整数],
+      "reason": "为什么这一段表现最棒（具体指出亮点）"
+    },
+    "improve": {
+      "sentence_ids": [整数],
+      "issue": "这一段最主要的1个问题（如填充词密集/铺垫过长/预先道歉）",
+      "rewrite_demo": "AI 精简改写版示范文本（口语化、自然、适合直接大声跟读）"
+    }
+  }
+}"""
+
+
+async def evaluate_practice(
+    *,
+    wav_path: Path,
+    practice_type: str,
+    payload: dict[str, Any],
+    events: dict[str, Any],
+    warmup_type: str | None = None,
+    warmup_metrics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    # 1. Local Acoustic DSP Ground Truth
+    acoustics = audio_dsp.analyze_acoustics(wav_path)
+    duration_ms = acoustics["duration_ms"]
+    effective_ms = acoustics["effective_speech_ms"]
+
+    # 2. ASRAdapter (StepFun or qwen3.8-omni-flash audio direct + native vocal diag)
+    context_hint = f"{practice_type} {payload.get('name', '')}: {payload.get('title', '')}"
+    asr_res = await ai_clients.transcribe_and_listen(
+        wav_path,
+        context_hint=context_hint,
+        need_vocal_diag=True,
+    )
+    transcript = asr_res["transcript"]
+    vocal_diag = asr_res.get("vocal_diag") or {}
+
+    # 3. Deterministic Rule Layer: sentences alignment, filler words, speech rate, pre-apology candidates
+    sentences = split_and_align_sentences(transcript, asr_res.get("raw_segments") or [], acoustics)
+    word_count = count_chinese_and_words(transcript)
+    eff_minutes = max(effective_ms / 60000.0, duration_ms / 60000.0 * 0.6, 0.08)
+    speech_rate_cpm = int(round(word_count / eff_minutes)) if word_count > 0 else 0
+    fillers = detect_fillers(transcript)
+    pre_apology_candidates = detect_pre_apology_candidates(sentences)
+
+    # Compute deterministic baseline fluency & vocal scores to anchor LLM
+    filler_density = fillers["filler_words_count"] / max(word_count / 30.0, 1.0)
+    rule_fluency = int(
+        max(
+            45,
+            min(
+                96,
+                92 - fillers["filler_words_count"] * 4 - (6 if acoustics["valid_pause_ratio"] < 0.03 else 0)
+                + (4 if 0.05 <= acoustics["valid_pause_ratio"] <= 0.22 else 0),
+            ),
+        )
+    )
+    rate_penalty = 0 if 165 <= speech_rate_cpm <= 255 else (8 if speech_rate_cpm > 0 else 15)
+    pitch_bonus = 6 if acoustics["pitch_variation_level"] == "balanced" else (-5 if acoustics["pitch_variation_level"] == "flat" else -3)
+    omni_tone_score = int(vocal_diag.get("tone_energy_score") or 78)
+    rule_vocal = int(max(50, min(96, round(0.55 * omni_tone_score + 0.45 * (84 - rate_penalty + pitch_bonus)))))
+
+    acoustic_summary = {
+        "duration_s": round(duration_ms / 1000.0, 1),
+        "effective_speech_s": round(effective_ms / 1000.0, 1),
+        "word_count": word_count,
+        "speech_rate_cpm": speech_rate_cpm,
+        "valid_pause_count": acoustics["valid_pause_count"],
+        "valid_pause_ratio": acoustics["valid_pause_ratio"],
+        "f0_median_hz": acoustics["f0_median_hz"],
+        "f0_iqr_hz": acoustics["f0_iqr_hz"],
+        "pitch_variation_level": acoustics["pitch_variation_level"],
+        "rms_cv": acoustics["rms_cv"],
+        "filler_words_count": fillers["filler_words_count"],
+        "filler_details": fillers["filler_details"],
+        "asr_engine": asr_res["engine"],
+        "omni_vocal_diag": vocal_diag,
+    }
+
+    # 4. Call TEXT LLM (deepseek-v4.1-flash) for structured rubric evaluation
+    user_payload = {
+        "practice_type": practice_type,
+        "mode_name": payload.get("name"),
+        "framework": payload.get("framework"),
+        "title": payload.get("title"),
+        "prompt": payload.get("prompt"),
+        "roadsigns": payload.get("roadsigns"),
+        "special_events": {
+            "inject_word": payload.get("inject_word"),
+            "interrupt_text": payload.get("interrupt_text"),
+            **events,
+        },
+        "rules_check": {
+            "filler_words_count": fillers["filler_words_count"],
+            "filler_details": fillers["filler_details"],
+            "pre_apology_candidates": pre_apology_candidates,
+            "baseline_fluency_score": rule_fluency,
+            "baseline_vocal_score": rule_vocal,
+        },
+        "acoustic_metrics": {
+            "duration_s": acoustic_summary["duration_s"],
+            "speech_rate_cpm": speech_rate_cpm,
+            "valid_pause_ratio": acoustics["valid_pause_ratio"],
+            "pitch_variation_level": acoustics["pitch_variation_level"],
+            "omni_vocal_diag": vocal_diag,
+        },
+        "sentences": [
+            {"id": s["id"], "start_s": s["start_s"], "end_s": s["end_s"], "text": s["text"]}
+            for s in sentences
+        ],
+    }
+
+    ai_feedback: dict[str, Any]
+    text_engine = "deepseek-v4.1-flash"
+    try:
+        ai_feedback = await ai_clients.chat_text_json(
+            system_prompt=PRACTICE_SYSTEM_PROMPT,
+            user_payload=user_payload,
+            max_tokens=2200,
+        )
+    except Exception as exc:
+        text_engine = f"rule-fallback ({str(exc)[:80]})"
+        ai_feedback = _fallback_feedback(
+            sentences=sentences,
+            rule_fluency=rule_fluency,
+            rule_vocal=rule_vocal,
+            pre_apology_candidates=pre_apology_candidates,
+            fillers=fillers,
+            payload=payload,
+        )
+
+    # Normalize & guard AI feedback fields
+    scores = ai_feedback.setdefault("scores", {})
+    scores["fluency"] = _clamp_score(scores.get("fluency"), rule_fluency)
+    scores["structure"] = _clamp_score(scores.get("structure"), 74)
+    scores["presence"] = _clamp_score(
+        scores.get("presence"), 62 if pre_apology_candidates else 84
+    )
+    scores["vocal_energy"] = _clamp_score(scores.get("vocal_energy"), rule_vocal)
+
+    pre_alert = ai_feedback.setdefault("pre_apology_alert", {})
+    if pre_apology_candidates and not pre_alert.get("triggered"):
+        # Ensure rule-matched obvious pre-apology is surfaced if LLM missed it
+        first_cand = pre_apology_candidates[0]
+        pre_alert["triggered"] = True
+        pre_alert["sentence_id"] = first_cand["sentence_id"]
+        pre_alert["phrase"] = first_cand["phrase"]
+        pre_alert["feedback"] = pre_alert.get("feedback") or (
+            f"开场出现“{first_cand['phrase']}”属于预先道歉，容易引导听众放大失误，建议直接用结论开局。"
+        )
+        scores["presence"] = min(scores["presence"], 68)
+
+    ai_feedback["model_meta"] = {
+        "asr_engine": asr_res["engine"],
+        "text_engine": text_engine,
+        "omni_vocal_diag": vocal_diag,
+    }
+
+    # 5. Map LLM sentence_ids -> exact timestamps -> VAD Silence-Valley Snapping -> ffmpeg real MP3 slices!
+    valid_ids = {s["id"]: s for s in sentences}
+    clips = ai_feedback.setdefault("clips", {})
+    hi_obj = clips.setdefault("highlight", {})
+    imp_obj = clips.setdefault("improve", {})
+
+    hi_ids = [i for i in (hi_obj.get("sentence_ids") or []) if i in valid_ids]
+    if not hi_ids:
+        hi_ids = [sentences[-1]["id"]] if len(sentences) > 1 else [sentences[0]["id"]]
+    imp_ids = [i for i in (imp_obj.get("sentence_ids") or []) if i in valid_ids]
+    if not imp_ids:
+        imp_ids = [sentences[0]["id"]]
+    if imp_ids == hi_ids and len(sentences) > 1:
+        imp_ids = [sentences[0]["id"]] if hi_ids[0] != sentences[0]["id"] else [sentences[-1]["id"]]
+
+    hi_raw_start = min(valid_ids[i]["start_ms"] for i in hi_ids)
+    hi_raw_end = max(valid_ids[i]["end_ms"] for i in hi_ids)
+    imp_raw_start = min(valid_ids[i]["start_ms"] for i in imp_ids)
+    imp_raw_end = max(valid_ids[i]["end_ms"] for i in imp_ids)
+
+    hi_s, hi_e = audio_dsp.snap_clip_bounds(
+        hi_raw_start, hi_raw_end, acoustics["silence_segments"], duration_ms
+    )
+    imp_s, imp_e = audio_dsp.snap_clip_bounds(
+        imp_raw_start, imp_raw_end, acoustics["silence_segments"], duration_ms
+    )
+
+    db.ensure_dirs()
+    clip_uid = uuid.uuid4().hex[:10]
+    hi_filename = f"hi_{clip_uid}.mp3"
+    imp_filename = f"imp_{clip_uid}.mp3"
+    hi_url: str | None = None
+    imp_url: str | None = None
+    try:
+        audio_dsp.slice_audio_clip(wav_path, hi_s, hi_e, db.CLIPS_DIR / hi_filename)
+        hi_url = f"/clips/{hi_filename}"
+    except Exception:
+        hi_url = None
+    try:
+        audio_dsp.slice_audio_clip(wav_path, imp_s, imp_e, db.CLIPS_DIR / imp_filename)
+        imp_url = f"/clips/{imp_filename}"
+    except Exception:
+        imp_url = None
+
+    hi_obj["sentence_ids"] = hi_ids
+    hi_obj["start_ms"] = hi_s
+    hi_obj["end_ms"] = hi_e
+    hi_obj["duration_s"] = round((hi_e - hi_s) / 1000.0, 1)
+    hi_obj["text"] = "".join(valid_ids[i]["text"] for i in hi_ids)
+    hi_obj["clip_url"] = hi_url
+
+    imp_obj["sentence_ids"] = imp_ids
+    imp_obj["start_ms"] = imp_s
+    imp_obj["end_ms"] = imp_e
+    imp_obj["duration_s"] = round((imp_e - imp_s) / 1000.0, 1)
+    imp_obj["text"] = "".join(valid_ids[i]["text"] for i in imp_ids)
+    imp_obj["clip_url"] = imp_url
+
+    # 6. Persist session & update Streak + 3D Ability XP (raw 90s upload will be deleted by caller!)
+    saved = db.save_practice_session(
+        practice_type=practice_type,
+        prompt_payload=payload,
+        transcript_segments=sentences,
+        acoustic_summary=acoustic_summary,
+        ai_feedback=ai_feedback,
+        highlight_clip_url=hi_url,
+        improve_clip_url=imp_url,
+        warmup_type=warmup_type,
+        warmup_metrics=warmup_metrics,
+    )
+
+    return {
+        "session_id": saved["session_id"],
+        "practice_type": practice_type,
+        "transcript": transcript,
+        "sentences": sentences,
+        "acoustic_summary": acoustic_summary,
+        "ai_feedback": ai_feedback,
+        "highlight_clip_url": hi_url,
+        "improve_clip_url": imp_url,
+        "xp_gains": saved["xp_gains"],
+        "profile": saved["profile"],
+    }
+
+
+def _clamp_score(val: Any, default: int) -> int:
+    try:
+        return max(30, min(99, int(round(float(val)))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _fallback_feedback(
+    *,
+    sentences: list[dict[str, Any]],
+    rule_fluency: int,
+    rule_vocal: int,
+    pre_apology_candidates: list[dict[str, Any]],
+    fillers: dict[str, Any],
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    hi_id = sentences[-1]["id"] if len(sentences) > 1 else sentences[0]["id"]
+    imp_id = sentences[0]["id"]
+    triggered = bool(pre_apology_candidates)
+    return {
+        "scores": {
+            "fluency": rule_fluency,
+            "structure": 75,
+            "presence": 62 if triggered else 85,
+            "vocal_energy": rule_vocal,
+        },
+        "overall_summary": "你已经顺利完成即兴开口输出！保持结构路标和句尾停顿，状态会越来越稳。",
+        "pre_apology_alert": {
+            "triggered": triggered,
+            "sentence_id": pre_apology_candidates[0]["sentence_id"] if triggered else None,
+            "phrase": pre_apology_candidates[0]["phrase"] if triggered else "",
+            "feedback": "开场避免预先道歉，直接用核心结论开局气场更稳。" if triggered else "",
+        },
+        "structure_check": {
+            "bluf_first_10s": not triggered,
+            "covered_parts": [r["label"] for r in (payload.get("roadsigns") or [])[:2]],
+            "missing_parts": [r["label"] for r in (payload.get("roadsigns") or [])[2:]],
+            "comment": "整体表达自然，收尾部分可以更干脆地给出下一步行动建议。",
+        },
+        "special_mode_check": {
+            "passed": True,
+            "note": "完成了本轮即兴输出挑战。",
+        },
+        "clips": {
+            "highlight": {
+                "sentence_ids": [hi_id],
+                "reason": "这段语气连贯、节奏稳健，展现了不错的即兴掌控力。",
+            },
+            "improve": {
+                "sentence_ids": [imp_id],
+                "issue": (
+                    f"检测到 {fillers['filler_words_count']} 次填充词，可用句尾吐气停顿 1 秒替代。"
+                    if fillers["filler_words_count"] > 0
+                    else "开场前 10 秒可以更果断地抛出核心结论（BLUF）。"
+                ),
+                "rewrite_demo": "先说结论：核心目标已经明确，接下来我们聚焦最关键的一步马上推进。",
+            },
+        },
+    }
+
+
+# =========================================================================
+# WEEKLY 5-MINUTE GROWTH REPORT GENERATOR
+# =========================================================================
+
+async def build_weekly_report(force_refresh: bool = False) -> dict[str, Any]:
+    week_start_str, sessions = db.get_week_sessions()
+    if not sessions:
+        return {
+            "week_start": week_start_str,
+            "session_count": 0,
+            "practiced_days": [],
+            "summary_metrics": None,
+            "highlight_compare": None,
+            "ai_weekly_advice": "本周还没有练习记录。完成首次 3 分钟即兴闭环后，这里会自动生成你的周初 vs 周末切片对比卡！",
+            "recent_sessions": [],
+        }
+
+    cached = None if force_refresh else db.get_cached_weekly_report(week_start_str)
+    practiced_days = sorted({s["session_date"] for s in sessions})
+
+    first = sessions[0]
+    last = sessions[-1]
+    f_scores = (first.get("ai_feedback") or {}).get("scores") or {}
+    l_scores = (last.get("ai_feedback") or {}).get("scores") or {}
+    zero_apology_count = sum(
+        1 for s in sessions if not ((s.get("ai_feedback") or {}).get("pre_apology_alert") or {}).get("triggered")
+    )
+
+    summary_metrics = {
+        "session_count": len(sessions),
+        "days_active": len(practiced_days),
+        "fluency": {"start": f_scores.get("fluency", 75), "end": l_scores.get("fluency", 75)},
+        "structure": {"start": f_scores.get("structure", 75), "end": l_scores.get("structure", 75)},
+        "presence": {"start": f_scores.get("presence", 75), "end": l_scores.get("presence", 75)},
+        "vocal_energy": {"start": f_scores.get("vocal_energy", 75), "end": l_scores.get("vocal_energy", 75)},
+        "zero_pre_apology_sessions": zero_apology_count,
+    }
+
+    highlight_compare = {
+        "early": {
+            "session_id": first["id"],
+            "date": first["session_date"],
+            "practice_type": first["practice_type"],
+            "title": (first.get("prompt_payload") or {}).get("title") or first["practice_type"],
+            "clip_url": first.get("highlight_clip_url"),
+            "duration_s": ((first.get("ai_feedback") or {}).get("clips") or {}).get("highlight", {}).get("duration_s", 6.0),
+        },
+        "latest": {
+            "session_id": last["id"],
+            "date": last["session_date"],
+            "practice_type": last["practice_type"],
+            "title": (last.get("prompt_payload") or {}).get("title") or last["practice_type"],
+            "clip_url": last.get("highlight_clip_url"),
+            "duration_s": ((last.get("ai_feedback") or {}).get("clips") or {}).get("highlight", {}).get("duration_s", 6.0),
+        },
+    }
+
+    if cached and cached.get("summary_metrics", {}).get("session_count") == len(sessions):
+        advice = cached["ai_weekly_advice"]
+    else:
+        reflections = [
+            {
+                "date": s["session_date"],
+                "mode": s["practice_type"],
+                "good": s.get("reflection_good"),
+                "next_focus": s.get("reflection_next_focus"),
+                "scores": (s.get("ai_feedback") or {}).get("scores"),
+            }
+            for s in sessions[-7:]
+        ]
+        try:
+            res = await ai_clients.chat_text_json(
+                system_prompt=(
+                    "你是即席沟通教练。根据用户本周的练习得分变化和微自省记录，写出一段简洁温暖、可执行的中文周复盘与下周训练建议（不超过90字）。"
+                    '严格返回 JSON：{"ai_weekly_advice": "..."}'
+                ),
+                user_payload={"summary_metrics": summary_metrics, "reflections": reflections},
+                max_tokens=1000,
+            )
+            advice = (res.get("ai_weekly_advice") or "").strip() or _default_weekly_advice(summary_metrics)
+        except Exception:
+            advice = _default_weekly_advice(summary_metrics)
+
+        db.upsert_weekly_report(
+            week_start=week_start_str,
+            summary_metrics=summary_metrics,
+            highlight_compare=highlight_compare,
+            ai_weekly_advice=advice,
+        )
+
+    return {
+        "week_start": week_start_str,
+        "session_count": len(sessions),
+        "practiced_days": practiced_days,
+        "summary_metrics": summary_metrics,
+        "highlight_compare": highlight_compare,
+        "ai_weekly_advice": advice,
+        "recent_sessions": list(reversed(sessions[-10:])),
+    }
+
+
+def _default_weekly_advice(summary: dict[str, Any]) -> str:
+    return (
+        f"本周已完成 {summary['session_count']} 次即兴练习，其中 {summary['zero_pre_apology_sessions']} 场达成零预先道歉！"
+        "下周建议继续用「句尾吐气停顿 1 秒」巩固流畅度，并多挑战 1 次「M19 AI 打断控场」。"
+    )

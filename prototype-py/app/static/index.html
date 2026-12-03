@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>即席 iTALK · 每天 3 分钟 AI 即兴表达健身房</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-viewport">
+    <div class="phone-shell" id="app-shell">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- Main Screen Container -->
+      <main id="screen-root" class="main-scroll"></main>
+
+      <!-- Analyzing Progress Overlay -->
+      <div id="analyzing-overlay" class="overlay hidden" role="status" aria-live="polite">
+        <div class="spinner"></div>
+        <h3 id="analyzing-title" style="margin:0;font-size:17px;">正在进行声文双维分析…</h3>
+        <p id="analyzing-step" class="secondary" style="margin:0;max-width:290px;">
+          1/3 提取声学特征（VAD 静音谷底 &amp; F0 音调起伏）
+        </p>
+      </div>
+
+      <!-- Bottom Tab Navigation -->
+      <nav id="bottom-nav" class="bottom-nav" aria-label="主导航">
+        <button class="nav-btn active" data-tab="home" type="button">
+          <span class="nav-dot"></span>
+          <span>今日</span>
+        </button>
+        <button class="nav-btn" data-tab="studio" type="button">
+          <span class="nav-dot"></span>
+          <span>练功房</span>
+        </button>
+        <button class="nav-btn" data-tab="weekly" type="button">
+          <span class="nav-dot"></span>
+          <span>周复盘</span>
+        </button>
+      </nav>
+    </div>
+  </div>
+
+  <!-- Hidden file input for offline / no-mic audio verification -->
+  <input id="audio-file-input" type="file" accept="audio/*" class="hidden" />
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

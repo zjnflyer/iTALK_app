@@ -1,7 +1,7 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **关联文档**：[MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md)  
-> **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，同时保证后端 API 彻底解耦，为后续平滑扩展至 **iOS / Android 完整版 App** 与 **多模态原生音频升级** 留出清晰接口。
+> **关联文档**：[MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py)  
+> **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 
 ---
 
@@ -10,52 +10,79 @@
 结合产品文档中的业务闭环，本架构必须同时满足以下 5 项硬约束：
 
 1. **端到端低延迟**：30 秒破冰结束须在 **1~3 秒内** 触发瞬时正反馈；90 秒实战提交后须在 **3~6 秒内** 展示 4 项量化指标与 2 段切片。
-2. **绝不丢失口语填充词**：ASR 必须关闭“口语顺滑 / 过滤语气词”，完整保留 `um / uh / 那个 / 然后 / 就是` 及其词级时间戳，否则流畅度评估失效。
-3. **声文双维融合**：纯文本 LLM 无法感知“声音活力（语速与音调起伏度 Pitch Variation）”与“句尾呼吸停顿”，必须引入**端侧轻量声学 DSP** 补齐物理特征。
-4. **精准切片不截字**：高光切片与优化切片（5~10 秒）必须基于词级时间戳 + 静音谷底吸附算法截取，避免截在半个字中间。
-5. **极致成本控制**：单次完整 3 分钟闭环的 AI 推理成本控制在 **¥0.04 以内**，MVP 基础设施尽量依托 Serverless 免费配额实现“零固定服务器闲置成本”。
+2. **绝不丢失口语填充词**：语音转写阶段必须关闭“口语顺滑 / 过滤语气词”（或通过 Prompt 强制逐字保真），完整保留 `um / uh / 那个 / 然后 / 就是 / 嗯` 及其句段/词级时间戳，否则流畅度评估失效。
+3. **声文双维融合**：纯文本 LLM 无法直接感知音高与停顿物理量，必须结合 **轻量声学 DSP（VAD 静音段 + 基频 F0 + RMS 能量动态）** 与 **原生多模态音频模型（`qwen3.8-omni-flash`）** 补齐声音活力、真诚度与情绪感染力。
+4. **精准切片不截字**：高光切片与优化切片（5~10 秒）必须基于句段时间戳 + VAD 静音谷底吸附算法（`±350ms`）并结合 `ffmpeg` 无损/压缩裁剪，避免截在半个字中间。
+5. **模型可用性弹性路由与成本控制**：严格以 `.env` 与 `model_selection.py` 为唯一配置源，支持 **StepFun 专用 ASR** 与 **`qwen3.8-omni-flash` 原生音频直通模式** 自动切换，确保在 `ASR_API_KEY` 尚未配置时阶段一本地原型仍可 100% 跑通真实录音闭环，且单次推理成本可控。
 
 ---
 
-## 2. 总体技术栈选型与跨端演进路线
+## 2. 最新模型 API 可用性与总体技术栈选型
 
-### 2.1 MVP 及未来演进技术栈总览
+### 2.1 当前实测模型 API 可用性矩阵（对齐 `.env` 与 `model_selection.py`）
 
-| 层级 | MVP 阶段选型（Web 轻量化版） | 未来完整版演进（App 完整版） | 选型理由 |
-| :--- | :--- | :--- | :--- |
-| **前端应用** | **Next.js / React + TypeScript + Tailwind CSS (Mobile-First PWA)** | **Turborepo Monorepo**：保留 Web 轻量化引流版 + 新增 **Expo (React Native)** iOS/Android 原生壳 | 共享 API SDK、状态管理与评分协议；Web 端免下载秒开试练，App 端独享端侧降噪/AEC 与本地提醒 |
-| **音频采集与 DSP** | 浏览器 `MediaRecorder` + `Web Audio API (AudioWorklet)` | `expo-audio` / 原生 AudioEngine + 硬件回声消除（AEC） | 端侧 0 成本完成 VAD 静音检测、首字延迟与基频 `F0` 提取 |
-| **托管与 Serverless** | **腾讯云 EdgeOne Pages (Makers)**（静态托管 + Cloud Functions） | 同上（或独立网关容器服务） | 自带全球加速、免费 HTTPS（麦克风强依赖）、Python/Node Cloud Functions、KV/Blob |
-| **数据库与鉴权** | **Supabase**（PostgreSQL + Auth + RLS） | 同上 | 免费额度充足，内置微信/邮箱/匿名试用升级登录，EdgeOne 官方有成熟集成方案 |
-| **音频切片存储** | **EdgeOne Blob / Supabase Storage / 腾讯云 COS** | 腾讯云 COS（CDN 加速回放） | 仅存 2 段 5~10s 切片（~50KB/次），90s 原音频分析后自动清理 |
-| **ASR 语音识别** | **阿里云百炼 `Fun-ASR` / `qwen3-asr-flash`**（或火山引擎 `Doubao-ASR`） | 同上（高并发后可切私有化 `FunASR` / `SenseVoice`） | 中文及中英混杂口语精度高，支持词级时间戳与保留填充词，约 `¥0.00022/秒` |
-| **文本评估 LLM** | **DeepSeek-V3.2**（主评估）+ **Qwen-Flash**（极速兜底/破冰） | 混合引入 **`qwen3.8-omni-flash`** / **`gemini-3.8-flash`** 做高阶语气魅力诊断 | 逻辑结构（WSN/BLUF）拆解锐利，成本极低（单次 ~¥0.005） |
-| **TTS 语音提示** | 预生成静态音频文件（M10/M19 打断提示音）+ 轻量按需 TTS | 端侧/流式 TTS 实时语音合成 | MVP 阶段避免全双工 Realtime API 的高额账单与回声自激问题 |
+> 以下状态基于当前工作区 `.env`、`model_selection.py` 配置及本地接口连通性实测结果更新：
 
-### 2.2 仓库目录规划（Monorepo 预留架构）
+| 配置段 | 模型名称 | 接口地址与形态 | 当前密钥状态 | 实测可用性与工程适配要点 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`[ASR]`** | **`stepaudio-2.5-asr`**（StepFun） | `POST https://api.stepfun.com/v1/audio/transcriptions`<br>（multipart 上传音频，非流式一次性返回完整结果） | ⏳ **未配置**<br>（`.env` 中 `ASR_API_KEY` 为空） | 作为首选专用语音转写通道预留；一旦填入 `ASR_API_KEY`，后端 `ASRAdapter` 自动切换至 StepFun 专用转写接口。 |
+| **`[OMNI]`** | **`qwen3.8-omni-flash`** | `POST https://openclaw.sany.com.cn/v1/chat/completions`<br>（OpenAI 兼容多模态 Chat Completions） | ✅ **已配置并实测可用** | ① **实测关键约束**：`input_audio.data` 必须传入 Data URI 格式（`data:audio/wav;base64,<b64>`，`format: "wav"`），裸 base64 会返回 `404`；<br>② 属于推理增强模型，响应包含 `reasoning_content` 与 `content`，需预留充足 `max_tokens`（≥ 1500）；<br>③ **双重职责**：当 `ASR_API_KEY` 为空时，自动承担**逐字保真转写（保留填充词）+ 原生语气/真诚度/声音感染力诊断**；`ASR_API_KEY` 就绪后，专注 M09/M19/M20 等高阶关卡的原生听觉评估。 |
+| **`[TEXT]`** | **`deepseek-v4.1-flash`** | `POST https://openclaw.sany.com.cn/v1/chat/completions`<br>（OpenAI 兼容文本 Chat Completions） | ✅ **已配置并实测可用** | ① 支持 `response_format: {"type": "json_object"}` 严格 JSON 输出；<br>② **实测关键约束**：模型默认输出 `reasoning_content` 再输出 `content`，若 `max_tokens` 过小（如 50）会导致 `content` 为空，业务调用统一设置 `max_tokens ≥ 1500`；<br>③ 负责 WSN/PSB/PPF 结构拆解、BLUF 前 10 秒切题检查、预先道歉复核、4 维评分、切片句号选择、精简改写示范与周报总结。 |
 
-为确保 Web MVP 代码可直接复用于未来的 iOS/Android App，推荐从 Day 1 采用 **Monorepo** 组织代码（MVP 阶段先启用 `apps/web` 与 `packages/core`，预留 `apps/mobile`）：
+#### 双通道 ASR 弹性路由策略（`ASRAdapter`）
+
+```text
+用户上传音频 (WebM / MP4 / WAV)
+   │
+   ├─► 本地 ffmpeg 统一转为 16kHz / 16bit / Mono WAV（供 DSP 与模型复用）
+   ├─► 本地声学 DSP 计算：VAD 语音/静音段、首字延迟、有效说话时长、YIN 基频 F0、RMS 动态方差
+   │
+   ├── 若 ASR_API_KEY 已配置 ──► 调用 StepFun `stepaudio-2.5-asr` (/audio/transcriptions) 获取完整转写
+   │                              + 可选并行调用 `qwen3.8-omni-flash` 做原生语气/感染力诊断
+   │
+   └── 若 ASR_API_KEY 未配置 ──► 自动降级/直通 `qwen3.8-omni-flash` (data:audio/wav;base64,...)
+                                  单次多模态调用同时产出：逐字保真转写（强制保留填充词）+ 语音段落文本 + 原生语气活力诊断
+                                  再结合本地 VAD 语音段对齐时间戳，保证切片截取无阻断
+```
+
+### 2.2 MVP 及未来演进技术栈总览
+
+| 层级 | 阶段一：本地原型验证（当前） | 阶段二：Web 轻量化线上版 | 未来完整版演进（App 完整版） | 选型理由 |
+| :--- | :--- | :--- | :--- | :--- |
+| **前端应用** | **Mobile-First Web PWA**（单页移动端原型，由本地 FastAPI 静态托管，支持 390px 移动视口与桌面手机预览框） | **React / Next.js + TypeScript + Tailwind CSS (PWA)** | **Turborepo Monorepo**：Web 轻量化版 + **Expo (React Native)** iOS/Android 原生壳 | 第一阶段零构建依赖快速验证 3 分钟完整交互；样式令牌统一沉淀于 `design.md`，平滑迁移至 React/RN |
+| **音频采集与 DSP** | 浏览器 `MediaRecorder` + `Web Audio API`（实时波形/音量/计时）+ 后端 Python `numpy` + `ffmpeg` 精确声学基准线（VAD + YIN F0 + 裁剪） | 端侧 `AudioWorklet` 轻量 VAD/F0 + 后端对齐 | `expo-audio` / 原生 AudioEngine + 硬件回声消除（AEC） | 阶段一先用后端 Python DSP 建立精确 Ground Truth，确保跨浏览器录音格式（WebM/MP4/WAV）100% 兼容 |
+| **后端服务** | **本地 Python 3.11 + FastAPI + Uvicorn**（`prototype-py/`，通过 `uv` 管理环境） | **腾讯云 EdgeOne Pages (Makers)** Cloud Functions（或轻量容器 FastAPI） | 独立容器网关 / Serverless | 阶段一本地毫秒级调试 Prompt、DSP 与真实录音；API 契约完全 REST 化，零成本切换托管层 |
+| **数据持久化** | **本地 SQLite（`prototype-py/data/italk.db`）** + 本地切片文件目录 | **Supabase**（PostgreSQL + Auth + RLS）+ EdgeOne Blob / COS | 同上 + CDN 加速 | 阶段一 SQLite 表结构严格对齐 Supabase Schema，支持打卡连胜、三维雷达、微自省与周报真落库 |
+| **语音识别 (ASR)** | `ASRAdapter`：优先 **`stepaudio-2.5-asr`**，当前自动直通 **`qwen3.8-omni-flash`** | **`stepaudio-2.5-asr`**（填入密钥即生效） | 同上（高并发可切私有化 `FunASR`） | 不因单一密钥缺位阻塞开发，同时保留专用 ASR 扩展位 |
+| **多模态音频诊断 (OMNI)** | **`qwen3.8-omni-flash`**（`OMNI_BASE_URL`） | **`qwen3.8-omni-flash`** | 同上 | 已实测可用，在阶段一即解锁原生听觉语气/真诚度评估能力 |
+| **文本评估 LLM (TEXT)** | **`deepseek-v4.1-flash`**（`TEXT_BASE_URL`） | **`deepseek-v4.1-flash`** | 同上 | 已实测可用，支持严格 JSON 输出，逻辑结构拆解锐利、成本低 |
+| **打断语音提示 (TTS)** | 浏览器原生 `Web Speech API`（`speechSynthesis`）+ 视觉震动/高亮卡片（零额外 API 依赖） | 预生成静态音频文件（M19 插话音频） | 流式 TTS 实时语音合成 | 阶段一零额外密钥即实现 M19 真实听觉插话打断体验 |
+
+### 2.3 仓库目录规划
 
 ```text
 iTALK_app/
-├── apps/
-│   ├── web/                      # [MVP] React/Next.js PWA（部署至 EdgeOne Pages）
-│   │   ├── src/audio/            # Web Audio DSP（VAD + Pitch F0 + 格式兼容录音）
-│   │   └── ...
-│   └── mobile/                   # [V1.0 预留] Expo (React Native) iOS & Android 完整版
-├── cloud-functions/              # EdgeOne Pages Cloud Functions（Python 3.10 / Node.js 20）
-│   └── api/
-│       ├── practice/             # 题目下发、实战分析提交、切片对齐
-│       ├── warmup/               # 破冰快速评估
-│       ├── reflect/              # 微自省归档 & 周复盘生成
-│       └── health.py
-├── edge-functions/               # EdgeOne 边缘节点轻量路由 / 鉴权 / 限流
-├── packages/
-│   └── core/                     # 跨端共享 TS 包：类型定义、训练题库 Schema、得分计算器、API SDK
-├── prototype-py/                 # [Week 1] 本地 Python 验证脚本（FastAPI + librosa + Prompt 调优）
-├── supabase/
-│   └── migrations/               # PostgreSQL 表结构与 RLS 策略
-└── edgeone.json                  # EdgeOne Pages 路由、函数超时与地域配置
+├── .env                          # 本地模型密钥配置（已 gitignore）
+├── .env.example                  # 环境变量模板（[ASR] / [OMNI] / [TEXT]）
+├── model_selection.py            # 统一模型配置加载器（唯一配置源）
+├── iTALK_MVP.md                  # MVP 产品文档
+├── iTALK_MVP_Tech_Architecture.md# 本文档（技术架构与实测 API 契约）
+├── iTALK_Training_Methods_DB.md  # 32 项训练方法原子库
+├── design.md                     # 移动端 UI/UX 设计系统规范（同步 Figma 设计稿）
+├── prototype-py/                 # [阶段一] 本地全功能原型（FastAPI + DSP + Mobile Web UI）
+│   ├── pyproject.toml            # Python 依赖定义（fastapi, uvicorn, httpx, numpy, python-multipart）
+│   ├── app/
+│   │   ├── main.py               # FastAPI 入口、路由挂载、静态前端与切片访问
+│   │   ├── db.py                 # SQLite 持久化（profiles, practice_sessions, weekly_reports）
+│   │   ├── curriculum.py         # 每日 3 分钟预设组合与 M01/M02/M24/M06/M07/M09/M10/M19 题库
+│   │   ├── audio_dsp.py          # ffmpeg 转码、VAD 静音检测、YIN 基频 F0、RMS 能量与静音谷底切片裁剪
+│   │   ├── ai_clients.py         # 对接 model_selection.py：ASRAdapter / OMNI / TEXT 调用与兜底容错
+│   │   ├── evaluator.py          # 规则初筛（填充词/预先道歉/绕口令拼音）+ 声文融合评估管线
+│   │   └── static/               # 移动端 MVP Web 界面（严格遵循 design.md 与 Figma 设计）
+│   ├── tests/                    # 端到端与模块验证测试（音频合成、DSP、API、完整闭环）
+│   └── data/                     # 运行时 SQLite 数据库与 5~10s 音频切片（已忽略不提交）
+├── apps/                         # [阶段二预留] Next.js PWA / Expo RN
+└── supabase/                     # [阶段二预留] PostgreSQL Migrations
 ```
 
 ---
@@ -66,15 +93,16 @@ iTALK_app/
 
 ```mermaid
 flowchart TD
-    User["用户端 (Mobile-First Web PWA / 未来 RN App)"] -->|"1. 采集 16kHz 音频 + 端侧 VAD/Pitch DSP"| AudioPkg["压缩音频 Opus/MP4 (< 1MB) + 声学特征 JSON"]
-    User -->|"HTTPS / CDN 静态资源"| EOEdge["腾讯云 EdgeOne 边缘节点 (WAF + 速率限制 + 静态托管)"]
-    EOEdge -->|"/api/* 动态请求"| EOCloud["EdgeOne Cloud Functions (Python 3.10 / Node 20, 超时 60s)"]
-
-    EOCloud -->|"2. 带词时间戳 & 保留填充词识别"| ASR["阿里云百炼 Fun-ASR / qwen3-asr-flash"]
-    EOCloud -->|"3. 规则初筛 (填充词/预先道歉) + 声文融合评估"| LLM["DeepSeek-V3.2 / Qwen-Flash"]
-    EOCloud -->|"4. 读写训练记录 / 用户打卡 / 周报"| DB["Supabase (PostgreSQL + Auth)"]
-    EOCloud <-->|"5. 暂存原音 & 持久化 5~10s 切片"| Storage["EdgeOne Blob / 腾讯云 COS"]
-    EOEdge <-->|"会话状态 / 每日挑战缓存"| KV["EdgeOne Pages KV"]
+    User["移动端 Web MVP (390px Mobile-First PWA)"] -->|"1. 录音 WebM/MP4/WAV + 交互事件时间戳"| API["本地 FastAPI / 未来 EdgeOne Cloud Functions"]
+    API -->|"2. ffmpeg 转 16kHz WAV + VAD/F0/RMS 声学分析"| DSP["Python 声学 DSP 引擎 (Ground Truth)"]
+    API -->|"3a. ASR_API_KEY 已配置"| ASR["StepFun stepaudio-2.5-asr (/audio/transcriptions)"]
+    API -->|"3b. 原生音频直通 / 语气感染力诊断"| OMNI["qwen3.8-omni-flash (data:audio/wav;base64)"]
+    DSP -->|"句段对齐 + 静音谷底吸附 (±350ms)"| Eval["规则初筛 + 声文融合评估器"]
+    ASR --> Eval
+    OMNI --> Eval
+    Eval -->|"4. 结构/气场/4维评分 + 句号索引 + 改写示范"| TEXT["deepseek-v4.1-flash (JSON Mode)"]
+    TEXT -->|"5. 查表裁剪 2 段 5~10s 切片 (ffmpeg)"| Clip["本地切片目录 / 未来 COS & Blob"]
+    Eval -->|"6. 写入练习记录 / 打卡连胜 / 能力雷达 / 周报"| DB["本地 SQLite / 未来 Supabase PostgreSQL"]
 ```
 
 ### 3.2 “90 秒即兴实战 + 60 秒 AI 切片反馈”核心时序图
@@ -82,245 +110,216 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as 客户端 (Web Audio DSP)
-    participant F as EdgeOne Cloud Function
-    participant A as ASR (Fun-ASR)
-    participant L as LLM (DeepSeek-V3.2)
-    participant S as 存储与数据库 (COS/Supabase)
+    participant U as 移动端前端 (MediaRecorder + Web Audio)
+    participant B as FastAPI 后端 (prototype-py)
+    participant D as 声学 DSP + ffmpeg
+    participant O as ASRAdapter (StepFun / qwen3.8-omni-flash)
+    participant T as TEXT LLM (deepseek-v4.1-flash)
+    participant S as 存储 (SQLite + 切片文件)
 
-    U->>U: 90秒录音 + 实时提取 VAD 静音段 & 基频 F0 曲线
-    U->>U: 压缩为 Opus/AAC (< 800KB)，校验有效语音 ≥ 8s
-    U->>F: POST /api/practice/analyze (音频 + 声学摘要 + 题型ID)
-    F->>A: 提交音频（关闭口语顺滑，开启词级时间戳）
-    A-->>F: 返回逐词时间戳序列（含 um/uh/那个 等填充词）
-    F->>F: 代码计算净语速(字/分)、填充词数、按句切分并编号
-    F->>F: 规则检测前15s“预先道歉”候选句
-    F->>L: 发送 [编号句子 + 声学特征摘要 + 框架卡 Rubric]
-    L-->>F: 返回 JSON（4维评分 + highlight_id + improve_id + 精简改写）
-    F->>F: 查表还原时间戳 + 向最近 VAD 静音谷底吸附（±300ms）
-    F->>S: 写入评估报告 & 裁剪保存 2 段 5~10s 切片（丢弃 90s 原音）
-    F-->>U: 返回仪表盘数据 + 2 段切片 URL/时间戳 + 改写文本（总耗时 3~6s）
+    U->>U: 5秒读题 + 90秒录音（M10 40s 弹窗注词 / M19 38s 语音插话）
+    U->>B: POST /api/practice/analyze (音频文件 + mode + topic + event_meta)
+    B->>D: ffmpeg 转 16kHz Mono WAV + 提取 VAD 语音/静音段、F0 IQR、RMS 动态
+    D-->>B: 返回有效时长、静音谷底表、基频起伏评级
+    B->>O: 发送 WAV（优先 StepFun ASR；未配密钥时直通 qwen3.8-omni-flash）
+    O-->>B: 返回保留填充词的逐字转写 + 句段（+ 原生语气活力评语）
+    B->>B: 规则计算填充词计数、净语速、前15s预先道歉候选、句段与 VAD 时间戳对齐
+    B->>T: 发送 [编号句子 + 声学指标 + 规则初筛 + 题型 Rubric] (max_tokens>=1800)
+    T-->>B: 返回严格 JSON（4维评分 + 预先道歉复核 + highlight_ids + improve_ids + 改写示范）
+    B->>D: 查表映射时间边界 + 向 ±350ms 静音谷底吸附 + ffmpeg 裁剪 2 段 5~10s 切片
+    B->>S: 持久化 session、更新连胜 Streak 与三维雷达 XP、丢弃 90s 原音
+    B-->>U: 返回 4 维仪表盘 + 2 段切片音频 URL + 改写示范（端到端闭环）
 ```
 
 ---
 
-## 4. 双阶段开发与腾讯云 EdgeOne Pages 部署方案
+## 4. 双阶段开发与部署演进方案
 
-### 4.1 阶段一（Week 1）：本地 Python 算法与 Prompt 验证
+### 4.1 阶段一（当前）：本地全功能原型开发与验证
 
-在接入任何前端和云平台前，先在本地 `prototype-py/` 下使用 **Python 3.10 + FastAPI** 跑通离线评估闭环：
-- 使用 `librosa` / `parselmouth` 提取真实的 Pitch F0 与停顿分布作为**声学基准线（Ground Truth）**，用来校准后续浏览器 JS 端侧简化版算法的精度。
-- 对比测试不同 ASR 参数是否完整保留了 `"嗯 / 那个 / 然后 / um"`，验证词级时间戳对切片裁剪的准确率。
-- 迭代固化“绝不背稿打分”的评分 Prompt 与 JSON Schema。
+在 `prototype-py/` 下使用 **Python 3.11 (`uv`) + FastAPI + SQLite + 移动端 Web UI** 完整跑通全部 MVP 业务闭环：
+- **真模型接入**：直接复用根目录 `model_selection.py` 读取 `.env`，调用实测可用的 `qwen3.8-omni-flash`（多模态音频转写 + 语气诊断）与 `deepseek-v4.1-flash`（JSON 结构化评估），并在填入 `ASR_API_KEY` 后无缝启用 StepFun `stepaudio-2.5-asr`。
+- **真声学 DSP 基准**：通过 `ffmpeg` + `numpy` 实现 16kHz 单声道标准解码、自适应噪声门限 VAD、简化自相关/YIN 基频 `F0` 估计、RMS 能量动态方差与静音谷底吸附切片裁剪（输出真实可播放的 `.wav`/`.mp3` 切片）。
+- **真全流程移动端 UI**：依据 `design.md` 与 Figma 设计稿实现完整移动端交互闭环：首页每日 3 分钟能量环 & 连胜 & 三维雷达 → 30 秒破冰（M01/M02/M24 三种均可练）→ 瞬时正反馈勋章 → 90 秒即兴实战（M06/M07/M09/M10/M19 五种模式全支持）→ 60 秒 AI 切片反馈（4 项指标 + 红牌检测 + 2 段原声切片播放器 + 改写示范）→ 20 秒微自省归档 → 周度 5 分钟成长对比卡。
 
-### 4.2 阶段二（Week 2+）：EdgeOne Pages（Makers）全栈部署与约束规避
+### 4.2 阶段二（后续）：EdgeOne Pages（Makers）全栈部署与约束规避
 
-充分利用 EdgeOne Makers 的免费配额承接 MVP 上线，但需严格遵循平台边界：
+当阶段一本地验证通过、准备对外灰度种子用户时，将前端与后端平滑迁移至 **EdgeOne Pages + Supabase**：
 
 | EdgeOne Makers 能力项 | 免费版官方配额与限制 | 本项目架构规避与适配策略 |
 | :--- | :--- | :--- |
-| **Cloud Functions** | 支持 Python 3.10 / Node 20；代码包 `≤ 128MB`；请求体 `≤ 6MB`；默认超时 30s（可配至 `120s`）；100 万次/月 | ① 禁止打入 `PyTorch/librosa` 等重型包，纯请求外部 ASR/LLM API；<br>② 前端音频必须压缩至 `< 1MB` 再上传；<br>③ 在 `edgeone.json` 将 `maxDuration` 设为 `60s` |
-| **Edge Functions** | JS 运行时；代码包 `≤ 5MB`；请求体 `≤ 1MB`；CPU `≤ 200ms`；300 万次/月 | 仅用于 JWT 校验、每日题库下发（读 KV）、限流拦截，不处理音频文件 |
-| **自定义域名与备案** | 免费绑定域名 + 自动免费 SSL（HTTPS） | **重要**：若域名**未完成工信部 ICP 备案**，加速区域必须选 **`全球可用区（不含中国大陆）`**（国内访问偏慢）；备案完成后立即切回 **`中国大陆可用区`** |
-| **函数部署地域** | 免费版中国大陆区默认 `ap-guangzhou`，海外区默认 `ap-singapore`（不可改） | 部署在广州节点时，**后端只调用国内合规大模型（百炼/火山/DeepSeek）**，不直连海外 Gemini/OpenAI |
-| **KV & Blob 存储** | KV `1GB`（单值 1MB）；Blob `1GB`（单值 25MB） | KV 缓存每日挑战题库与限流计数；Blob 仅存 5~10s 切片（可支撑约 15,000+ 条切片） |
+| **Cloud Functions** | 支持 Python 3.10 / Node 20；代码包 `≤ 128MB`；请求体 `≤ 6MB`；超时可配至 `120s` | ① 线上函数不打入重型科学计算包，将端侧 VAD/F0 下沉至浏览器 `AudioWorklet`；<br>② 前端音频压缩至 `< 1MB` 上传；<br>③ `edgeone.json` 设置 `maxDuration: 60` |
+| **Edge Functions** | JS 运行时；代码包 `≤ 5MB`；CPU `≤ 200ms` | 仅用于 JWT 鉴权、每日题库下发（KV 缓存）、单 IP 限流 |
+| **自定义域名与地域** | 免费 HTTPS（浏览器麦克风强依赖） | 后端直连 `openclaw.sany.com.cn` / `api.stepfun.com` 均为国内可访问端点，无需海外代理 |
+| **KV & Blob 存储** | KV `1GB`；Blob `1GB` | KV 存每日挑战与限流；Blob/Supabase Storage 仅存 5~10s 切片（~50KB/段） |
 
-#### `edgeone.json` 关键配置示例
-
-```json
-{
-  "cloudFunctions": {
-    "maxDuration": 60
-  },
-  "rewrites": [
-    {
-      "source": "/api/:path*",
-      "destination": "/cloud-functions/api/:path*"
-    }
-  ]
-}
-```
-
-> **备选逃生通道**：如果后期需要运行无法放入 128MB Cloud Function 的重型 Python 声学模型（如自建 `SenseVoice` 或 `parselmouth`），只需保留 EdgeOne Pages 托管静态前端，将 `/api/*` 反向代理至一台轻量应用服务器（FastAPI），前端与 Supabase 数据层零改动。
+> **备选部署通道**：若线上也希望保留服务端 `ffmpeg` 精准切片与 Python 声学分析，可用 EdgeOne Pages 托管静态前端，将 `/api/*` 反向代理至轻量应用服务器运行当前 `prototype-py/` FastAPI 容器，前后端代码零重写。
 
 ---
 
 ## 5. 核心业务模块技术实现拆解
 
-### 5.1 浏览器录音跨端兼容性方案
-
-Web MVP 最大的端侧坑点在于桌面 Chrome、Android 与 iOS Safari 对音频编码支持的碎片化：
+### 5.1 浏览器录音跨端兼容性与本地验证支持
 
 1. **MIME Type 运行时探测优先级**：
-   - 优先检测 `audio/webm;codecs=opus`（Chrome / Edge / Android，压缩率极高，90s 约 `350KB`）。
-   - 降级检测 `audio/mp4;codecs=mp4a.40.2` 或 `audio/mp4`（iOS Safari / 微信内置浏览器原生支持，90s 约 `700KB`）。
-   - 若均不支持，使用 `AudioWorklet` 采集 PCM 并在端侧编码为 16kHz 单声道压缩 WAV/MP3（16kHz 16bit mono 90s 约 `2.88MB`，仍在 Cloud Function 6MB 限制内）。
-2. **权限与生命周期保护**：进入“每日 3 分钟”页面前先通过“试音/麦克风授权引导”激活 `AudioContext`（满足 iOS Safari 必须由用户点击手势解锁音频上下文的限制），并锁定屏幕唤醒（Screen Wake Lock API）防止 90 秒发言中途手机息屏中断录音。
+   - 优先 `audio/webm;codecs=opus`（Chrome / Edge / Android），降级 `audio/mp4`（iOS Safari / 微信浏览器），最终兜底 `Web Audio API` 直录 16kHz PCM WAV。
+2. **后端统一转码兜底**：
+   - 阶段一后端通过本地 `ffmpeg` 将任意浏览器上传格式（`.webm` / `.m4a` / `.mp4` / `.ogg` / `.wav`）统一转为 `16kHz / 16bit / Mono WAV`，彻底抹平各端编码差异并满足 `qwen3.8-omni-flash` `data:audio/wav;base64,...` 要求。
+3. **无麦克风测试友好降级**：
+   - 正常支持真实麦克风录音；同时提供“上传本地音频文件”测试入口，方便自动化与离线样本回归验证。
 
-### 5.2 端侧轻量声学 DSP 引擎（零后端算力成本）
+### 5.2 声学 DSP 引擎指标定义
 
-在录音的同时，前端通过 `AudioWorklet` 以 `20ms` 为一帧滑动计算以下声学特征，随音频一同打包提交给后端：
+针对 16kHz 单声道音频以 `20ms` 帧长（`10ms` 步长）滑动计算：
 
-- **VAD 静音段序列 `silence_segments`**：基于短时能量（RMS）+ 过零率动态噪声阈值（练前 1 秒采样环境底噪），记录所有 `≥ 300ms` 的静音起止 `[start_ms, end_ms]`。
-  - 直接产出：**句间有效停顿比例**（`0.5s~1.5s` 的自然停顿占比）、**首字反应延迟（ms）**、**有效说话总时长**（`< 8s` 直接前端拦截提示重录）。
-- **基频 `F0`（Pitch）统计特征**：使用简化版 **YIN 算法**在人声有效帧（`80Hz~400Hz`）上计算基频，仅上传聚合统计量：
-  - `f0_median`（基频中位数）、`f0_iqr`（四分位距，衡量**音调起伏度**是否平直）、`f0_first_15s_vs_rest`（对比开场与后半段音高，辅助识别紧张导致的嗓音飙高）。
-- **能量动态方差 `rms_std`**：衡量重音抑扬顿挫，与 `f0_iqr` 共同构成仪表盘第 4 项 **“声音活力”** 的客观依据。
+- **动态底噪估计与 VAD**：取音频能量下 15% 分位作为底噪基线，自适应阈值分割出语音活动段 `speech_segments` 与静音段 `silence_segments`（`≥ 300ms`）。
+  - 产出：`duration_ms`、`effective_speech_ms`、`first_speech_latency_ms`、`valid_pause_ratio`（`0.5s~1.5s` 自然句间停顿占比）。
+- **基频 `F0`（Pitch）估计**：在人声有效帧（`80Hz~400Hz`）上使用自相关/归一化差分（YIN 简化）计算帧级 `F0`，输出聚合特征：
+  - `f0_median_hz`、`f0_iqr_hz`（四分位距，衡量语调起伏度：`flat` / `balanced` / `high_tense`）、`f0_first_15s_ratio`（开场前 15 秒相对后段音高比值）。
+- **能量动态 `rms_cv`**：人声帧 RMS 变异系数，与 `f0_iqr_hz` 及净语速共同量化 **“声音活力”**。
 
-### 5.3 模块一：30 秒破冰（3 个训练）低延迟实现
+### 5.3 模块一：30 秒破冰（3 个训练）实现
 
-| 训练项目 | 交互与采集机制 | AI / 算法判定方案 | 单次成本 |
-| :--- | :--- | :--- | :--- |
-| **1. 指物乱叫** *(M01)* | 每 2.5s 闪现一张物品图（共 10~12 词），持续录音 | 端侧 VAD 根据闪卡时间戳精准算出每张卡的**平均反应延迟（ms）**；30s 结束后送 1 次短 ASR 转写词汇列表，后端轻量规则/Qwen-Flash 判定是否出现原物品词或连续同类定式 | ~¥0.007 |
-| **2. “落地收尾”朗读** *(M24)* | 展示 3~4 句极简日程短句，用户逐句朗读并在句尾吐气停顿 1s | **纯端侧 0 延迟模式（默认）**：端侧 VAD 校验识别到 3~4 个独立发声段且每段末尾停顿 `≥ 0.8s`，即刻触发正反馈；可选用短 ASR 二次确认零填充词 | **¥0**（或 ¥0.007） |
-| **3. 绕口令开嗓聚焦** *(M02)* | 1 句中等难度绕口令，30s 内连读 3 遍 | 30s 音频送入 ASR，后端将识别文本转拼音序列，与标准绕口令拼音做 **Levenshtein 编辑距离**，直接算出**咬字清晰度百分比** | ~¥0.007 |
+| 训练项目 | 交互与采集机制 | AI / 算法判定方案 |
+| :--- | :--- | :--- |
+| **1. 指物乱叫** *(M01)* | 每 2.5s 闪现 1 张日常物品卡（共 10~12 词），记录每张卡出现时间戳，持续录音 | 本地 VAD 根据闪卡时间戳精准计算**平均反应延迟（ms）**；音频经 `ASRAdapter` 转写后，规则 + `deepseek-v4.1-flash` 判定无关度与是否陷入同类词定式，触发瞬时正反馈勋章 |
+| **2. “落地收尾”朗读** *(M24)* | 展示 3~4 句极简日程/生活短句，用户逐句朗读并在句尾吐气停顿 ≥ 0.8s | **主判定由声学 VAD 即刻完成**：识别独立发声段数与句尾停顿时长；同步经 `ASRAdapter` 检测零填充词达成情况 |
+| **3. 绕口令开嗓聚焦** *(M02)* | 1 句中等难度绕口令，30s 内连读 3 遍 | 音频经 `ASRAdapter` 转写后，与标准文本做字符/编辑距离相似度计算，直接给出**咬字清晰度百分比**与完成遍数 |
 
 ### 5.4 模块二：90 秒即兴实战与“伪实时”追问控场
 
-- **1. 随机词盲盒演讲（M06） & 2. 结构框架卡快答（M07）**：
-  - 5 秒倒计时读题后自动开启 90 秒录音；界面随时间推进轻量高亮结构路标（如 `What -> So what -> Now what`），但不强制打断用户。
-  - 评估重点：前 10 秒文本是否直接切题（降落伞切入 / BLUF）、三要素时间分配比例是否失衡。
-- **3. AI 追问与控场对练（M09 / M10 / M19）——低成本“伪实时”设计**：
-  - **子模式 A（先热爱后姓名 M09）**：纯 90s 录音，LLM 识别“热爱表达段”与“报姓名句”各自所在的句子编号，对比两段间的 `f0_iqr` 语调变化与钩子位置。
-  - **子模式 B（突发词接入 M10）**：第 40 秒前端触发震动+弹窗注入随机词（如`“咖啡杯”`），前端记录精确事件时间戳 `inject_at_ms = 40000`；后端检查 `40s~52s` 窗口内是否出现该词及语义过渡是否自然。
-  - **子模式 C（AI 打断控场 M19）**：MVP 阶段**不接入昂贵的全双工 Realtime API**，改为在客户端预先加载 1 段 3 秒的 TTS 模拟插话音频（如*“等一下，我打断一下，你说的这个方案预算怎么解决？”*）。第 35~45 秒时前端暂停录音（或静音麦克风避免回声）、播放插话音频、同时记录 `interrupt_end_ms`，随即恢复录音；后端重点分析插话之后 15 秒内用户是否使用了**“肯定 + 提炼复述（Paraphrase）+ 拉回主线”**策略。
+- **M06 随机词盲盒演讲** & **M07 结构框架卡快答**（`WSN` / `PSB` / `PPF`）：
+  - 5 秒读题倒计时后进入 90 秒录音（允许满 15 秒后提前提交便于快速练习与测试）；界面随进度轻量高亮 3 段结构路标，不强行打断。
+- **M09 先热爱后姓名**（子模式 A）：
+  - 90 秒内先讲热爱/现场观察再报姓名；结合 `qwen3.8-omni-flash` 原生听觉评估“热爱段”与“姓名段”的感染力变化。
+- **M10 突发词接入**（子模式 B）：
+  - 录音进行至设定时间点（默认第 40 秒，短测模式下支持按进度触发）前端弹出震动/高亮随机词（如`“咖啡杯”`），回传精确 `inject_at_ms`；后端重点评估注入窗口内是否自然融入该词。
+- **M19 AI 打断控场**（子模式 C）：
+  - 录音进行至第 38 秒时，前端暂停麦克风采集（避免回声）、通过 `Web Speech API` 朗读并大字展示挑剔插话（如*“等一下，我打断一下，你说的这个方案预算怎么解决？”*），记录 `interrupt_end_ms` 后自动恢复录音；后端评估插话后 15 秒内是否完成 **“肯定 + 提炼复述（Paraphrase）+ 拉回主线”**。
 
-### 5.5 模块三：60 秒 AI 切片反馈与切片对齐算法
+### 5.5 模块三：60 秒 AI 切片反馈与静音谷底吸附算法
 
 #### 1. 四项量化指标的双维计算分工
 
 | 指标 | 计算主体 | 算法 / Prompt 实现逻辑 |
 | :--- | :--- | :--- |
-| **1. 流畅度** | 规则 + DSP（100% 确定性） | 填充词词典统计 ASR 原始输出中的 `um/uh/那个/然后/就是/其实` 频次；结合端侧 VAD 统计有效句间停顿（`0.5s~1.5s`）占比 |
-| **2. 结构分** | LLM（语义理解） | 基于题目/框架卡，检查前 15 秒切题度、结构路标完整性、是否冗长铺垫（“造钟式啰嗦”） |
-| **3. 气场检测** | 规则初筛 + LLM 复核 | 规则扫描前 15 秒文本是否命中“预先道歉”模式（`没准备好/有点紧张/不好意思/瞎说`），交由 LLM 结合语境确认是否触发**红牌提醒** |
-| **4. 声音活力** | 端侧 DSP + ASR 时间戳 | **净语速** = 总字数 / 有效发声分钟（理想区 `180~240 字/分`）；**音调起伏** = 端侧 `f0_iqr` 与 `rms_std` 归一化评级（偏平 / 适中 / 紧张飙高） |
+| **1. 流畅度** | 规则 + DSP（确定性） | 词典统计原始转写中的填充词（`um/uh/那个/然后/就是/其实/嗯/呃/怎么说`）频次与密度；结合 VAD 有效停顿比例（`0.5s~1.5s`）加权计分 |
+| **2. 结构分** | `deepseek-v4.1-flash` | 依据题型与框架卡，检查前 10~15 秒切题度（BLUF/降落伞切入）、三要素完整度与时间均衡度 |
+| **3. 气场检测** | 规则初筛 + `deepseek-v4.1-flash` 复核 | 规则扫描前 15 秒是否命中“预先道歉”模式（`没准备好/有点紧张/不好意思/瞎说/可能讲不好/没睡好`），由 LLM 结合语境确认是否出示**红牌警告** |
+| **4. 声音活力** | 本地 DSP + `qwen3.8-omni-flash` | 物理指标（净语速 `180~240 字/分`、`f0_iqr_hz`、`rms_cv`）结合多模态原生听觉评价（语调起伏、真诚度、重音感染力） |
 
-#### 2. 精确音频切片截取算法（句子编号映射 + 静音谷底吸附）
+#### 2. 精确音频切片截取算法（句号间接索引 + VAD 静音谷底吸附）
 
-为解决大模型直接输出秒数飘移的问题，采用**间接索引法**：
-1. 后端按标点与 `> 400ms` 停顿将 ASR 结果切分为带编号和精确起止毫秒的句子表：`S[1] (0.5s~4.2s)`, `S[2] (4.8s~9.1s)`……
-2. LLM 只被要求返回 **高光句编号（`highlight_ids: [3, 4]`）** 和 **待优化句编号（`improve_ids: [7]`）**，合并长度控制在 `5~10 秒`。
-3. 后端查表得出原始边界 `[raw_start_ms, raw_end_ms]`，随后在端侧上传的 `silence_segments` 中搜索距 `raw_start_ms` 和 `raw_end_ms` `±350ms` 内最近的静音谷底作为最终裁剪边界 `[clip_start_ms, clip_end_ms]`，确保起止干净利落、绝不切字。
+1. 将转写结果按标点与停顿切分为带编号和起止毫秒的句子表：`S[1] (0.4s~4.1s)`, `S[2] (4.5s~9.2s)`……（当使用 `qwen3.8-omni-flash` 兜底转写时，结合 VAD 语音活动段与字数占比做边界锚定，确保时间戳严格落在真实语音段内）。
+2. `deepseek-v4.1-flash` 只返回 **`highlight_sentence_ids`** 与 **`improve_sentence_ids`**，禁止自由捏造秒数。
+3. 后端查表得出原始区间 `[raw_start_ms, raw_end_ms]`，并在 `silence_segments` 中寻找距边界 `±350ms` 内最近的静音谷底作为最终裁剪点 `[clip_start_ms, clip_end_ms]`（保证单段时长在 `4~12s`），再调用 `ffmpeg` 裁剪输出高光与待优化 2 段独立音频文件。
 
 ---
 
-## 6. 数据模型与存储生命周期（Supabase）
+## 6. 数据模型与存储生命周期
 
-### 6.1 核心表结构（PostgreSQL）
+阶段一使用本地 SQLite（`prototype-py/data/italk.db`），表结构与阶段二 Supabase PostgreSQL 保持 1:1 字段语义对齐：
 
 ```sql
 -- 1. 用户档案与游戏化进度
 create table profiles (
-  id uuid primary key references auth.users(id),
-  nickname text,
+  id text primary key,
+  nickname text default '即席练习者',
   current_streak int default 0,
   longest_streak int default 0,
   streak_freeze_left int default 1,       -- 每周1次免断签卡
   xp_agility int default 0,               -- 临场敏捷度
   xp_structure int default 0,             -- 逻辑结构力
   xp_composure int default 0,             -- 控场稳健度
+  last_practice_date text,
   daily_quota_used int default 0,
-  quota_reset_date date default current_date,
-  created_at timestamptz default now()
+  quota_reset_date text,
+  created_at text default current_timestamp
 );
 
--- 2. 每日训练组合与练习记录
+-- 2. 每日训练记录
 create table practice_sessions (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid references profiles(id) not null,
-  session_date date default current_date,
-  warmup_type text not null,              -- M01 / M24 / M02
-  warmup_metrics jsonb,                   -- {"avg_latency_ms": 780, "accuracy": 0.94}
+  id text primary key,
+  user_id text not null,
+  session_date text not null,
+  warmup_type text,                       -- M01 / M24 / M02
+  warmup_metrics text,                    -- JSON
   practice_type text not null,            -- M06 / M07 / M09 / M10 / M19
-  prompt_payload jsonb not null,          -- 题目词、框架卡、突发词/打断时间点
-  transcript_segments jsonb not null,     -- 保留填充词的带时间戳句子列表
-  acoustic_summary jsonb not null,        -- 语速、停顿比、F0均值/IQR、RMS方差
-  ai_feedback jsonb not null,             -- 4维评分、预先道歉红牌、改写示范文本
-  highlight_clip_url text,                -- 高光切片(5~10s)存储路径
-  improve_clip_url text,                  -- 待优化切片(5~10s)存储路径
+  prompt_payload text not null,           -- JSON
+  transcript_segments text not null,      -- JSON（保留填充词与时间戳）
+  acoustic_summary text not null,         -- JSON（语速、停顿比、F0、RMS）
+  ai_feedback text not null,              -- JSON（4维评分、红牌、改写示范、OMNI评语）
+  highlight_clip_url text,                -- 高光切片路径
+  improve_clip_url text,                  -- 待优化切片路径
   reflection_good text,                   -- 微自省：今天做得最好的1点
   reflection_next_focus text,             -- 微自省：明天想改进的1个词/维度
-  created_at timestamptz default now()
+  created_at text default current_timestamp
 );
 
 -- 3. 周度 5 分钟成长对比报告
 create table weekly_reports (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid references profiles(id) not null,
-  week_start date not null,
-  summary_metrics jsonb not null,         -- 周初 vs 周末 4项指标变化
-  highlight_compare jsonb not null,       -- 周初 vs 周末切片对比引用
+  id text primary key,
+  user_id text not null,
+  week_start text not null,
+  summary_metrics text not null,          -- JSON
+  highlight_compare text not null,        -- JSON
   ai_weekly_advice text not null,
-  created_at timestamptz default now(),
+  created_at text default current_timestamp,
   unique (user_id, week_start)
 );
 ```
 
-### 6.2 音频存储生命周期控制
-
-- **90 秒完整原始音频**：**不入持久化对象存储**。仅在内存中完成 ASR 与 2 段切片提取后立即释放（用户如需当场回放某一段，端侧本地保留临时 Blob 直至关闭页面）。
-- **5~10 秒双切片**：压缩为 MP3/Opus（每段约 `30~80KB`）存入 EdgeOne Blob / Supabase Storage，供用户周末“成长对比卡”回听；单用户练满一年（~730 条切片）总占用仅约 **40MB**，彻底消除存储成本焦虑。
+- **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段 5~10 秒切片（单段约 `30~120KB`）。
 
 ---
 
-## 7. AI 评估 Prompt 设计与工程护栏
+## 7. AI 评估 Prompt 设计与推理模型护栏
 
-### 7.1 评估输入结构（传给 DeepSeek-V3.2 的核心 User Payload）
+### 7.1 针对推理模型的工程护栏（实测总结）
 
-```json
-{
-  "mode": "Framework Challenge (What - So what - Now what)",
-  "topic": "临时被老板要求汇报项目进度",
-  "rules_check": {
-    "filler_words_count": 6,
-    "filler_details": ["那个(3)", "然后(2)", "um(1)"],
-    "pre_apology_candidates": [{"sentence_id": 1, "phrase": "不好意思我刚看到消息有点紧张"}]
-  },
-  "acoustic_metrics": {
-    "speech_rate_cpm": 268,
-    "valid_pause_ratio": 0.06,
-    "pitch_variation_level": "high_tense",
-    "first_10s_word_count": 42
-  },
-  "sentences": [
-    {"id": 1, "start_s": 0.4, "end_s": 4.1, "text": "不好意思我刚看到消息有点紧张，然后我们这个项目吧……"},
-    {"id": 2, "start_s": 4.3, "end_s": 11.2, "text": "那个其实上周进度还行，就是接口联调出了点小问题……"}
-  ]
-}
-```
+基于当前 `deepseek-v4.1-flash` 与 `qwen3.8-omni-flash` 的实测特性，后端 `ai_clients.py` 强制实施以下护栏：
+1. **充足 Token 预算**：两款模型均会先生成 `reasoning_content` 再输出最终 `content`，所有 JSON 评估调用统一设置 `max_tokens = 2048`（破冰轻量评估 `max_tokens = 1024`），防止思维链耗尽额度导致 `content` 为空。
+2. **多模态音频编码规范**：调用 `qwen3.8-omni-flash` 时，强制先转码为 16kHz Mono WAV，再以 `{"type": "input_audio", "input_audio": {"data": "data:audio/wav;base64,...", "format": "wav"}}` 提交。
+3. **严格 JSON 解析与安全回退**：开启 `response_format: {"type": "json_object"}`，并对 Markdown 代码块包裹进行自动清洗提取；极端网络超时或模型异常时降级至规则+DSP 基础评估报告，确保 3 分钟体验永不白屏崩溃。
 
-### 7.2 强制 JSON 输出 Schema 与红线约束
+### 7.2 强制输出 Schema 与产品红线
 
-在 System Prompt 中明确注入产品红线（**绝不做背稿打分，奖励结构清晰度、临场自然度与有效停顿；输出禁止复写原文，仅引用 `sentence_id`**）：
+System Prompt 硬性约束：**绝不做“背稿打分”，奖励结构清晰度、临场自然度与有效停顿；严禁复写原文时间戳，仅引用 `sentence_id`**。输出字段与 4 维仪表盘一一映射：
 
 ```json
 {
   "scores": {
-    "fluency": 72,
-    "structure": 65,
-    "presence": 55,
-    "vocal_energy": 78
+    "fluency": 78,
+    "structure": 74,
+    "presence": 85,
+    "vocal_energy": 80
   },
+  "overall_summary": "一句正向且具体的总结反馈",
   "pre_apology_alert": {
-    "triggered": true,
-    "sentence_id": 1,
-    "feedback": "开场先说“有点紧张”会引导听众放大你的失误，建议直接用结论开局。"
+    "triggered": false,
+    "sentence_id": null,
+    "phrase": "",
+    "feedback": ""
   },
   "structure_check": {
-    "bluf_first_10s": false,
-    "missing_parts": ["Now what（下一步行动请求）"],
-    "comment": "前10秒在铺垫背景，建议第一句直接给出当前整体状态与卡点。"
+    "bluf_first_10s": true,
+    "covered_parts": ["What", "So what"],
+    "missing_parts": ["Now what"],
+    "comment": "前10秒切题干脆，收尾若能明确一个行动请求会更有力。"
+  },
+  "special_mode_check": {
+    "passed": true,
+    "note": "第40秒突发词在6秒内通过类比自然融入。"
   },
   "clips": {
     "highlight": {
-      "sentence_ids": [5],
-      "reason": "这一句用“因此我们需要……”清晰给出了方案对比，节奏稳健。"
+      "sentence_ids": [2, 3],
+      "reason": "用具体场景举例，节奏稳健且没有多余填充词。"
     },
     "improve": {
-      "sentence_ids": [1, 2],
-      "issue": "开场预先道歉叠加连续填充词，前10秒未进入主题。",
-      "rewrite_demo": "目前项目整体进度80%，核心卡点在支付接口联调，今天需要研发团队协助确认联调排期。"
+      "sentence_ids": [5],
+      "issue": "结尾连续出现两个“然后”，收束偏散。",
+      "rewrite_demo": "因此我建议本周三前先把核心接口对齐，确保周五如期上线。"
     }
   }
 }
@@ -330,44 +329,25 @@ create table weekly_reports (
 
 ## 8. 成本测算、安全防刷与 4 周落地排期
 
-### 8.1 MVP 成本模型测算（国内 Serverless + API 路线）
+### 8.1 模型调用规划与单次闭环成本估算
 
-以 **100 名日活种子用户、每人每天完成 1 次完整 3 分钟闭环（月均 3,000 次）** 测算：
+| 阶段/链路 | 当前阶段一实际调用 | 接入 StepFun ASR 后（线上推荐） | 成本特征 |
+| :--- | :--- | :--- | :--- |
+| **30s 破冰（M01/M02/M24）** | M24 纯 VAD 优先；M01/M02 调 `qwen3.8-omni-flash` 音频转写 + 规则判定 | `stepaudio-2.5-asr` 转写 + 规则判定（M24 可 0 成本） | 低单价 Flash 模型 / 短音频 |
+| **90s 实战语音转写 + 声音活力** | `qwen3.8-omni-flash`（一次多模态调用完成保真转写 + 原生语气评估） | `stepaudio-2.5-asr`（专职转写）+ 按关卡抽调 `qwen3.8-omni-flash` | 兼顾精度与原生听觉诊断 |
+| **90s 实战结构化评分 + 改写** | `deepseek-v4.1-flash`（JSON 模式） | `deepseek-v4.1-flash` | Flash 级极低 Token 成本 |
+| **周度成长报告** | `deepseek-v4.1-flash`（按需懒生成并缓存） | `deepseek-v4.1-flash` | 每周每用户最多 1 次 |
 
-| 成本项 | 单次用量 | 单价参考 | 单次成本 | 100 DAU 月成本 |
-| :--- | :--- | :--- | :--- | :--- |
-| **30s 破冰 ASR**（按 M01/M02 触发 66% 计，M24 走纯端侧 ¥0） | ~20 秒 | ¥0.00022 / 秒（百炼 Fun-ASR） | ¥0.0044 | ¥13.2 |
-| **90s 实战 ASR**（保留填充词+词时间戳） | 90 秒 | ¥0.00022 / 秒 | ¥0.0198 | ¥59.4 |
-| **20s 微自省 ASR**（语音输入） | 20 秒 | ¥0.00022 / 秒 | ¥0.0044 | ¥13.2 |
-| **Text LLM 结构化评估**（DeepSeek-V3.2 / Qwen-Flash） | In 1.5K / Out 450 tokens | 约 ¥2~4 / ¥3~6 每百万 tokens | ~¥0.005 | ¥15.0 |
-| **周度成长报告**（每周日 1 次） | In 3K / Out 800 tokens | ~¥0.01 / 次（每月 400 次） | — | ¥4.0 |
-| **EdgeOne Pages + Cloud Functions + Supabase** | 静态 + 函数 + 1GB 存储 | 免费版配额全覆盖 | ¥0 | **¥0** |
-| **合计** | — | — | **~¥0.034 / 次** | **约 ¥105 / 月** |
+### 8.2 安全与稳定性保障
 
-> **实测补充**：叠加阿里云百炼 / 火山引擎新用户免费语音时长包与大模型免费 Token 额度，**MVP 上线前 1~2 个月的实际现金支出可控制在 0~50 元之间**。
+1. **音频合法性校验**：前后端均校验文件大小（`≤ 10MB` 本地原型 / `≤ 2MB` 线上压缩）与有效语音时长（默认 `≥ 5s`，过短直接提示重录，避免无效消耗模型额度）。
+2. **密钥零泄露**：所有模型密钥仅通过 `model_selection.py` 从 `.env` 读取，绝不暴露至前端代码、日志或版本库。
+3. **每日限额与防刷**：线上版通过 EdgeOne 边缘频控 + `profiles.daily_quota_used` 限制单用户免费额度。
 
-### 8.2 防刷与稳定性保障
+### 8.3 落地里程碑
 
-1. **三层限流防护**：
-   - EdgeOne 边缘层配置单 IP 频控；
-   - Supabase Auth 鉴权，Cloud Functions 校验 JWT；
-   - `profiles.daily_quota_used` 限制 MVP 免费用户每日最多发起 3 次完整实战分析。
-2. **音频合法性门槛**：前端及 Cloud Function 入口均校验文件大小（`10KB < size < 2MB`）及有效语音时长（`≥ 8s`），阻断空音频与恶意大包。
-3. **周报按需懒生成**：仅在周日用户打开“本周复盘”页面时按需触发生成并落库缓存，不为沉默用户产生无效推理费用。
-
-### 8.3 4 周 MVP 落地里程碑
-
-| 周期 | 核心交付物 | 关键验证指标 |
+| 阶段 | 核心交付物 | 关键验证指标 |
 | :--- | :--- | :--- |
-| **Week 1：本地 Python 管线验证** | `prototype-py/` 跑通“端侧参考特征 + Fun-ASR 保留填充词 + 切片谷底吸附 + DeepSeek JSON 评估” | 内部 10 条样本实测：填充词召回率 > 90%，切片边界无截字 |
-| **Week 2：EdgeOne 骨架 + 破冰上线** | 绑定个人域名部署 Next.js PWA + Supabase Auth + Cloud Functions；上线 30s 破冰 3 个训练与能量环 UI | iOS Safari / Android Chrome / 微信浏览器录音全兼容通过 |
-| **Week 3：90s 实战与 60s 切片反馈** | 接入 M06/M07/M09/M10/M19 五种实战交互 + 4 维仪表盘 + 2 段原声切片播放器 + 20s 微自省 | 提交至反馈生成端到端耗时 `< 6 秒` |
-| **Week 4：周报与种子用户灰度** | 上线连胜 Streak / 免断签卡 / 三维能力雷达 + 周日 5 分钟对比卡；邀请 20~50 名种子用户内测 | 观测核心假设：**第 7 日留存率**与**切片回听完成率** |
-
----
-
-## 9. V1.1 演进预留接口（混合接入原生音频模型）
-
-当 MVP 留存得到验证后，架构无需推翻即可平滑升级：
-1. **端侧 App 迁移**：新建 `apps/mobile`（Expo React Native），直接复用 `packages/core` 与现有 Cloud Functions / Supabase 后端，接入原生端侧回声消除（AEC）。
-2. **混合多模态升级**：在 `practice/analyze` 管线中新增并行旁路，对特定关卡（如 `M09 先热爱后姓名`、`M20 高压角色扮演`）抽样调用 **`qwen3.8-omni-flash`** 或 **`gemini-3.8-flash`**，在不牺牲 ASR 切片精确度的前提下，补足对“真诚度、微颤抖、情绪感染力”的原生听觉评估。
+| **阶段一（当前）：本地全功能原型** | ① 基于实测模型更新技术架构；② Figma 移动端 UI 设计 + `design.md`；③ `prototype-py/` 全功能后端（DSP + `qwen3.8-omni-flash` + `deepseek-v4.1-flash` + SQLite）+ 移动端 Web 界面完整闭环 | 真实音频闭环端到端跑通；填充词检测、预先道歉红牌、静音谷底 2 段切片可播放、微自省与周报落库 |
+| **阶段二：EdgeOne + Supabase 上线** | 填入 `ASR_API_KEY` 启用 StepFun 专用 ASR；迁移前端至 EdgeOne Pages PWA + Supabase Auth/Storage | iOS Safari / Android Chrome / 微信浏览器全兼容；端到端响应 `< 6s` |
+| **阶段三：种子用户灰度验证** | 邀请 20~50 名种子用户连续打卡 7 天 | 验证第 7 日留存率、切片回听完成率与开口自信度变化 |

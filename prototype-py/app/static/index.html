@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
   <title>即席 iTALK · 每天 3 分钟即兴表达</title>
   <script>
     (function () {
@@ -22,11 +23,11 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.0" />
 </head>
 <body>
   <div class="app-viewport">
-    <div class="phone-shell" id="app-shell">
+    <div class="phone-shell" id="app-shell" data-view="home">
       <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
       <!-- Main Screen Container -->
@@ -36,8 +37,8 @@
       <div id="analyzing-overlay" class="overlay hidden" role="status" aria-live="polite">
         <div class="analyzing-ring-wrap">
           <svg class="analyzing-ring-svg" viewBox="0 0 78 78" aria-hidden="true">
-            <circle cx="39" cy="39" r="32" fill="none" stroke="var(--line-strong)" stroke-width="5"></circle>
-            <circle cx="39" cy="39" r="32" fill="none" stroke="var(--accent)" stroke-width="5"
+            <circle cx="39" cy="39" r="32" fill="none" stroke="var(--bg-track)" stroke-width="5.5"></circle>
+            <circle cx="39" cy="39" r="32" fill="none" stroke="var(--page-accent)" stroke-width="5.5"
               stroke-linecap="round" stroke-dasharray="68 201"></circle>
           </svg>
           <span id="analyzing-countdown" class="analyzing-countdown tabular">10s</span>
@@ -51,21 +52,21 @@
 
       <!-- Bottom Tab Navigation (2 focused tabs: 今日 / 周复盘) -->
       <nav id="bottom-nav" class="bottom-nav" aria-label="主导航">
-        <button class="nav-btn active" data-tab="home" type="button">
+        <button class="nav-btn active" data-tab="home" type="button" aria-current="page">
           <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="8.5" />
-              <path d="M12 7.5v4.5l3 2" />
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8.2" />
+              <path d="M12 7.6v4.4l3 1.9" />
             </svg>
           </span>
           <span>今日</span>
         </button>
         <button class="nav-btn" data-tab="weekly" type="button">
           <span class="nav-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 18.5h16" />
-              <path d="M6.5 14l4-4 3.5 3 4.5-6" />
-              <circle cx="18.5" cy="7" r="1.5" fill="currentColor" stroke="none" />
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4.5 18.5h15" />
+              <path d="M6.5 14l4-4 3.4 2.8 4.6-6.2" />
+              <circle cx="18.5" cy="6.6" r="1.6" fill="currentColor" stroke="none" />
             </svg>
           </span>
           <span>周复盘</span>
@@ -74,6 +75,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=3.0"></script>
 </body>
 </html>

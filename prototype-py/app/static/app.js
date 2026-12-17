@@ -1,6 +1,6 @@
 /* ==========================================================================
-   即席 iTALK — Mobile-First MVP Frontend Logic (Design System v2.0)
-   Icon-driven, zero technical clutter, unified light/dark tokens.
+   即席 iTALK — Mobile-First MVP Frontend Logic (Design System v3.0)
+   Single-primary-per-screen, borderless chrome, open-canvas rhythm.
    ========================================================================== */
 
 const state = {
@@ -39,6 +39,7 @@ const state = {
   micError: null,
 };
 
+const $shell = document.getElementById("app-shell");
 const $root = document.getElementById("screen-root");
 const $nav = document.getElementById("bottom-nav");
 const $overlay = document.getElementById("analyzing-overlay");
@@ -57,8 +58,26 @@ const ICONS = {
     '<path d="M5 12v0"/><path d="M9 8v8"/><path d="M13 5v14"/><path d="M17 9v6"/><path d="M21 12v0"/>',
   flame:
     '<path d="M12 2.5c2.2 2.8 5 5.4 5 9.5a5 5 0 1 1-10 0c0-2.4 1.1-4.2 2.4-5.7.2 1.7 1.1 2.7 2.2 3.1-.5-2.1-.3-4.3.4-6.9z"/>',
+  flameFill:
+    '<path fill="currentColor" stroke="none" d="M12.7 2.1a.6.6 0 0 0-1 .3c-.9 2.5-1.1 4.4-.7 6.1-.8-.4-1.3-1.2-1.4-2.3a.6.6 0 0 0-1-.3C6.8 7.6 5.8 9.8 5.8 12.2a6.2 6.2 0 1 0 12.4 0c0-4.2-2.6-7.1-5.5-10.1z"/>',
   shield:
     '<path d="M12 3l7 3v5c0 4.8-3 8.5-7 10-4-1.5-7-5.2-7-10V6l7-3z"/>',
+  shieldFill:
+    '<path fill="currentColor" stroke="none" d="M12 2.4l7.4 3.1a.8.8 0 0 1 .5.7v4.9c0 5.1-3.2 9.1-7.6 10.6a.9.9 0 0 1-.6 0C7.3 20.2 4.1 16.2 4.1 11.1V6.2a.8.8 0 0 1 .5-.7L12 2.4z"/>',
+  boltFill:
+    '<path fill="currentColor" stroke="none" d="M13.5 2L5 13.2h5.5L9.4 22 19 10.6h-5.6L13.5 2z"/>',
+  sparklesFill:
+    '<path fill="currentColor" stroke="none" d="M12 2.2l2 5.6 5.8 2-5.8 2-2 5.8-2-5.8-5.8-2 5.8-2 2-5.6zm7 13.5l1 2.5 2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5z"/>',
+  lockFill:
+    '<path fill="currentColor" stroke="none" d="M7 10V8a5 5 0 0 1 10 0v2h1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h1zm2 0h6V8a3 3 0 0 0-6 0v2z"/>',
+  trophyFill:
+    '<path fill="currentColor" stroke="none" d="M7 3h10v2h3a1 1 0 0 1 1 1v2a5 5 0 0 1-4.3 4.95A5.02 5.02 0 0 1 13 15.9V18h3a1 1 0 0 1 1 1v2H7v-2a1 1 0 0 1 1-1h3v-2.1a5.02 5.02 0 0 1-3.7-2.95A5 5 0 0 1 3 8V6a1 1 0 0 1 1-1h3V3zm-2 4v1a3 3 0 0 0 2 2.83V7H5zm14 0h-2v3.83A3 3 0 0 0 19 8V7z"/>',
+  trendChart:
+    '<path d="M4 19h16"/><path d="M6 14.5l4.2-4.2 3.3 2.8L18.5 7"/><path d="M14.5 7h4v4"/>',
+  chevronDown:
+    '<path d="M6 9l6 6 6-6"/>',
+  x:
+    '<path d="M6 6l12 12M18 6L6 18"/>',
   sun:
     '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/>',
   moon:
@@ -74,7 +93,7 @@ const ICONS = {
   wind:
     '<path d="M3 9.5h11.5a2.5 2.5 0 1 0-2.5-2.5"/><path d="M3 13.5h15a2.5 2.5 0 1 1-2.5 2.5"/><path d="M3 17.5h7.5"/>',
   mouth:
-    '<path d="M4 12c2.2-3 4.5-4 8-4s5.8 1 8 4c-2.2 3-4.5 4-8 4s-5.8-1-8-4z"/><path d="M7.5 12h9"/>',
+    '<path d="M20 11.5a7.5 7.5 0 0 1-11.2 6.5L4 19.5l1.5-4.3A7.5 7.5 0 1 1 20 11.5z"/><path d="M9 11.5v.01"/><path d="M12 9.5v4"/><path d="M15 11.5v.01"/>',
   cube:
     '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
   layers:
@@ -118,22 +137,33 @@ const ICONS = {
 function icon(name, size = 18, cls = "") {
   const path = ICONS[name] || ICONS.sparkles;
   const c = cls ? ` class="${cls}"` : "";
-  return `<svg${c} viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+  return `<svg${c} viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 }
 
 const MODE_META_UI = {
-  M01: { name: "指物乱叫", shortName: "指物乱叫", icon: "bolt", tone: "ochre" },
-  M24: { name: "落地收尾", shortName: "落地收尾", icon: "wind", tone: "sage" },
-  M02: { name: "绕口令聚焦", shortName: "绕口令", icon: "mouth", tone: "slate" },
-  M06: { name: "随机词盲盒", shortName: "随机词盲盒", icon: "cube", tone: "ochre" },
-  M07: { name: "结构框架快答", shortName: "结构框架", icon: "layers", tone: "slate" },
-  M09: { name: "先热爱后姓名", shortName: "先热爱后姓名", icon: "heart", tone: "accent" },
-  M10: { name: "突发词融入", shortName: "突发词融入", icon: "bolt", tone: "ochre" },
-  M19: { name: "打断控场对练", shortName: "打断控场", icon: "messageAlert", tone: "accent" },
+  M01: { name: "指物乱叫", shortName: "指物乱叫", icon: "bolt" },
+  M24: { name: "落地收尾", shortName: "落地收尾", icon: "wind" },
+  M02: { name: "绕口令聚焦", shortName: "绕口令", icon: "mouth" },
+  M06: { name: "随机词盲盒", shortName: "随机词盲盒", icon: "cube" },
+  M07: { name: "结构框架快答", shortName: "结构框架", icon: "layers" },
+  M09: { name: "先热爱后姓名", shortName: "先热爱后姓名", icon: "heart" },
+  M10: { name: "突发词融入", shortName: "突发词融入", icon: "bolt" },
+  M19: { name: "打断控场对练", shortName: "打断控场", icon: "messageAlert" },
 };
 
+const MEDAL_ICON_MAP = {
+  sparkles: "sparklesFill",
+  shield: "shieldFill",
+  flame: "flameFill",
+  bolt: "boltFill",
+};
+
+function medalIconName(name) {
+  return MEDAL_ICON_MAP[name] || name || "sparklesFill";
+}
+
 function modeUi(code, fallbackName = "即兴练习") {
-  return MODE_META_UI[code] || { name: fallbackName, shortName: fallbackName, icon: "sparkles", tone: "accent" };
+  return MODE_META_UI[code] || { name: fallbackName, shortName: fallbackName, icon: "sparkles" };
 }
 
 function cleanTipText(tip) {
@@ -327,7 +357,7 @@ function getMicErrorGuidance(error) {
     return {
       title: "麦克风权限未开启",
       description: "浏览器拒绝了麦克风访问。请点击地址栏左侧的权限图标，将「麦克风」设为允许，再点击下方重试。",
-      systemHint: "若没有权限弹窗，请检查 Windows「设置 → 隐私和安全性 → 麦克风」，开启桌面应用访问权限。",
+      systemHint: "若没有权限弹窗，请检查系统「设置 → 隐私与安全性 → 麦克风」，开启浏览器访问权限。",
     };
   }
   if (name === "NotFoundError" || name === "DevicesNotFoundError") {
@@ -475,14 +505,19 @@ function setAnalyzing(show, title = "", steps = [], estimatedSec = 10) {
 function closeRewardModal() {
   if (!$modalRoot) return;
   $modalRoot.classList.add("hidden");
+  $modalRoot.removeAttribute("aria-labelledby");
   $modalRoot.innerHTML = "";
 }
 
-function showRewardModal(html, bindFn) {
+function showRewardModal(html, bindFn, tone = "") {
   if (!$modalRoot) return;
-  $modalRoot.innerHTML = `<div class="reward-modal">${html}</div>`;
+  const toneAttr = tone ? ` data-modal-tone="${escapeHtml(tone)}"` : "";
+  $modalRoot.innerHTML = `<div class="reward-modal" tabindex="-1"${toneAttr}>${html}</div>`;
+  $modalRoot.setAttribute("aria-labelledby", "reward-modal-title");
   $modalRoot.classList.remove("hidden");
   if (typeof bindFn === "function") bindFn();
+  const dialog = $modalRoot.querySelector(".reward-modal");
+  if (dialog) requestAnimationFrame(() => dialog.focus({ preventScroll: true }));
 }
 
 function showWarmupRewardModal(res) {
@@ -490,17 +525,15 @@ function showWarmupRewardModal(res) {
   const dimLabel = res.dimension_label || "临场敏捷";
   showRewardModal(
     `
-      <div class="reward-badge-circle sage">${icon("sparkles", 30)}</div>
-      <span class="pill pill-sage">${icon("check", 13)} 30 秒热身完成</span>
+      <div class="reward-medallion">${icon("sparklesFill", 30)}</div>
+      <span class="inline-kicker">${icon("check", 14)} 30 秒热身完成</span>
       <div class="reward-score-big tabular">${res.score ?? 88}<small>分</small></div>
-      <span class="pill pill-ochre tabular">+${gain} ${escapeHtml(dimLabel)} XP</span>
-      <div style="font-size:15.5px;font-weight:700;color:var(--ink);line-height:1.4;">
-        ${escapeHtml(res.badge_title)}
-      </div>
-      <p class="secondary" style="margin:0;font-size:12.5px;">
+      <span class="reward-xp-highlight tabular">+${gain} ${escapeHtml(dimLabel)} XP</span>
+      <h3 id="reward-modal-title" class="reward-heading">${escapeHtml(res.badge_title)}</h3>
+      <p class="secondary" style="margin:0;">
         ${escapeHtml(res.highlight_metric || "状态已激活，趁热进入 90 秒即兴实战！")}
       </p>
-      <button id="btn-modal-go-practice" class="btn-sage" type="button" style="margin-top:4px;">
+      <button id="btn-modal-go-practice" class="btn-primary" type="button" style="margin-top:6px;">
         继续 · 进入 90 秒实战 ${icon("arrowRight", 17)}
       </button>
     `,
@@ -523,16 +556,17 @@ function showLoopXpModal(reflectRes, xpGains, newlyUnlocked) {
   const gains = xpGains || { agility: 10, structure: 10, composure: 10 };
   const streak = (p && p.current_streak) || 1;
 
-  const rowHtml = (label, obj, gain, color) => {
-    const pct = Math.max(8, Math.round((obj.progress || 0) * 100));
+  const rowHtml = (label, obj, gain) => {
+    const rawPct = Math.round((obj.progress || 0) * 100);
+    const pct = obj.xp > 0 ? Math.max(8, rawPct) : 0;
     return `
       <div class="reward-xp-row">
         <div class="reward-xp-head">
           <span>${label} · Lv.${obj.level}</span>
-          <span class="tabular" style="color:${color};">+${gain || 0} XP</span>
+          <span class="reward-xp-gain tabular">+${gain || 0} XP</span>
         </div>
-        <div class="bar-track" style="height:8px;">
-          <div class="bar-fill" style="width:${pct}%;background:${color};"></div>
+        <div class="bar-track is-sm">
+          <div class="bar-fill" style="width:${pct}%;"></div>
         </div>
       </div>
     `;
@@ -540,15 +574,15 @@ function showLoopXpModal(reflectRes, xpGains, newlyUnlocked) {
 
   showRewardModal(
     `
-      <div class="reward-badge-circle accent">${icon("flame", 30)}</div>
-      <span class="pill pill-accent">${icon("check", 13)} 今日 3 分钟闭环达成</span>
-      <h3 style="margin:0;font-size:18px;font-weight:700;">连续打卡第 ${streak} 天</h3>
+      <div class="reward-medallion">${icon("flameFill", 30)}</div>
+      <span class="inline-kicker">${icon("check", 14)} 今日 3 分钟闭环达成</span>
+      <h3 id="reward-modal-title" class="reward-heading">连续打卡第 ${streak} 天</h3>
       <div class="reward-xp-list">
-        ${rowHtml("临场敏捷", lv.agility, gains.agility, "var(--ochre)")}
-        ${rowHtml("逻辑结构", lv.structure, gains.structure, "var(--slate)")}
-        ${rowHtml("控场稳健", lv.composure, gains.composure, "var(--sage)")}
+        ${rowHtml("临场敏捷", lv.agility, gains.agility)}
+        ${rowHtml("逻辑结构", lv.structure, gains.structure)}
+        ${rowHtml("控场稳健", lv.composure, gains.composure)}
       </div>
-      <button id="btn-modal-confirm-xp" class="btn-primary" type="button">
+      <button id="btn-modal-confirm-xp" class="btn-primary" type="button" style="margin-top:4px;">
         ${icon("check", 18)} 确认收下
       </button>
     `,
@@ -573,17 +607,17 @@ function showLoopXpModal(reflectRes, xpGains, newlyUnlocked) {
 function showAchievementModal(achievements, onDone) {
   showRewardModal(
     `
-      <div class="reward-badge-circle ochre">${icon("sparkles", 30)}</div>
-      <span class="pill pill-ochre">${icon("sparkles", 13)} 新里程碑解锁</span>
-      <h3 style="margin:0;font-size:18px;font-weight:700;">解锁 ${achievements.length} 项成长徽章</h3>
-      <div style="width:100%;display:flex;flex-direction:column;gap:8px;">
+      <div class="reward-medallion">${icon("trophyFill", 30)}</div>
+      <span class="inline-kicker">${icon("sparklesFill", 14)} 新里程碑解锁</span>
+      <h3 id="reward-modal-title" class="reward-heading">解锁 ${achievements.length} 项成长徽章</h3>
+      <div class="stack-sm" style="width:100%;margin:2px 0;">
         ${achievements
           .map(
             (a) => `
           <div class="milestone-item">
-            <span class="skill-icon ${a.tone || "ochre"}">${icon(a.icon || "sparkles", 18)}</span>
+            <span class="milestone-item-icon">${icon(medalIconName(a.icon), 20)}</span>
             <div>
-              <div style="font-size:14px;font-weight:700;color:var(--ink);">${escapeHtml(a.title)}</div>
+              <div style="font-size:14px;font-weight:800;color:var(--ink);">${escapeHtml(a.title)}</div>
               <div style="font-size:12px;color:var(--ink-2);">${escapeHtml(a.desc)}</div>
             </div>
           </div>
@@ -591,13 +625,14 @@ function showAchievementModal(achievements, onDone) {
           )
           .join("")}
       </div>
-      <button id="btn-modal-confirm-ach" class="btn-primary" type="button">
+      <button id="btn-modal-confirm-ach" class="btn-primary" type="button" style="margin-top:4px;">
         ${icon("check", 18)} 收下勋章 · 返回首页
       </button>
     `,
     () => {
       document.getElementById("btn-modal-confirm-ach").onclick = onDone;
-    }
+    },
+    "gold"
   );
 }
 
@@ -615,18 +650,26 @@ async function loadBootstrap() {
   }
 }
 
+function syncShellView(view) {
+  if ($shell) $shell.dataset.view = view;
+}
+
 async function switchTab(tab) {
   abortActiveTimers();
   state.tab = tab;
   state.view = tab;
+  syncShellView(tab);
   document.querySelectorAll(".nav-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.tab === tab);
+    const isActive = b.dataset.tab === tab;
+    b.classList.toggle("active", isActive);
+    if (isActive) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
   });
   $nav.classList.remove("hidden");
   $root.classList.remove("no-nav");
 
   if (tab === "weekly") {
-    $root.innerHTML = `<div class="card" style="text-align:center;padding:36px 20px;"><div class="spinner" style="margin:0 auto 12px;"></div><div class="muted">汇总本周练习进步…</div></div>`;
+    $root.innerHTML = `<div class="empty-state"><div class="spinner"></div><div class="muted">汇总本周练习进步…</div></div>`;
     try {
       state.weekly = await apiGet("/api/weekly-report");
     } catch (e) {
@@ -639,6 +682,7 @@ async function switchTab(tab) {
 function openFlowView(view) {
   abortActiveTimers();
   state.view = view;
+  syncShellView(view);
   $nav.classList.add("hidden");
   $root.classList.add("no-nav");
   render();
@@ -649,6 +693,7 @@ function openFlowView(view) {
    ========================================================================== */
 
 function render() {
+  syncShellView(state.view);
   switch (state.view) {
     case "home":
       renderHome();
@@ -689,10 +734,13 @@ function renderHome() {
   const p = b.profile;
   const combo = b.daily_combo;
   const doneToday = p.completed_today;
-  const ringDash = doneToday ? 201 : 136;
+  const ringCircumference = 138.2;
+  const ringDash = doneToday ? ringCircumference : 46;
   const lv = p.levels;
   const rerollLeft = typeof b.reroll_remaining === "number" ? b.reroll_remaining : 1;
   const tipHidden = isTipHidden();
+  const hasStreak = (p.current_streak || 0) > 0;
+  const hasShield = (p.streak_freeze_left || 0) > 0;
 
   const wMeta = modeUi(combo.warmup.code, combo.warmup.name);
   const pMeta = modeUi(combo.practice.code, combo.practice.name);
@@ -700,100 +748,110 @@ function renderHome() {
   $root.innerHTML = `
     <header class="top-bar">
       <div class="brand-lockup">
-        <span class="brand-seal" aria-hidden="true">${icon("brandWave", 17)}</span>
-        <div>
-          <h1 class="brand-title">即席 iTALK</h1>
-          <p class="brand-sub">每天 3 分钟 · 开口即兴健身房</p>
-        </div>
+        <span class="brand-mark" aria-hidden="true">${icon("brandWave", 23)}</span>
+        <h1 class="brand-title">即席<span>iTALK</span></h1>
       </div>
       <div class="hud-row">
-        <span class="hud-stat is-streak tabular" title="连续打卡天数">
-          ${icon("flame", 15)} ${p.current_streak}
+        <span class="hud-stat ${doneToday && hasStreak ? "is-streak-active" : ""} tabular" title="连续打卡天数">
+          <span class="hud-icon-wrap">
+            ${icon("flameFill", 19)}
+            ${!doneToday ? '<span class="hud-dot" aria-hidden="true"></span>' : ""}
+          </span>
+          ${p.current_streak}
         </span>
-        <span class="hud-stat is-shield tabular" title="本周免断签卡">
-          ${icon("shield", 14)} ${p.streak_freeze_left}
+        <span class="hud-stat ${hasShield ? "is-shield-active" : ""} tabular" title="本周免断签卡">
+          <span class="hud-icon-wrap">${icon("shieldFill", 18)}</span>
+          ${p.streak_freeze_left}
         </span>
       </div>
     </header>
 
-    <section class="card">
-      <div class="hero-top">
-        <div class="ring-box" aria-label="今日 3 分钟进度环">
-          <svg class="ring-svg" viewBox="0 0 78 78" aria-hidden="true">
-            <circle cx="39" cy="39" r="32" fill="${doneToday ? "var(--sage-soft)" : "var(--bg-side)"}" stroke="var(--bg-side)" stroke-width="6.5"></circle>
-            <circle cx="39" cy="39" r="32" fill="none" stroke="${doneToday ? "var(--sage)" : "var(--accent)"}"
-              stroke-width="6.5" stroke-linecap="round"
-              stroke-dasharray="${ringDash} 201"></circle>
-          </svg>
-          <div class="ring-label ${doneToday ? "is-done" : ""} tabular">
-            ${doneToday ? `${icon("check", 22)}<small>已点亮</small>` : `<span class="ring-num">3</span><small>MIN</small>`}
-          </div>
-        </div>
-        <div>
-          <span class="pill ${doneToday ? "pill-sage" : "pill-accent"}" style="margin-bottom:6px;">
-            ${icon(doneToday ? "check" : "sparkles", 13)}
-            ${doneToday ? "今日已打卡 · 可再练一轮" : "今日练习路径"}
-          </span>
-          <h2 style="margin:0 0 3px;font-size:18px;font-weight:700;">3 分钟开口闭环</h2>
-          <p class="muted" style="margin:0;">不背稿 · 练结构 · 听高光片段</p>
+    <section class="unit-banner">
+      <div class="unit-banner-copy">
+        <span class="unit-banner-kicker">
+          ${doneToday ? `${icon("check", 13)} 今日已点亮 · 可再练` : "今日 3 分钟闭环"}
+        </span>
+        <h2 class="unit-banner-title"><span>${escapeHtml(wMeta.shortName)}</span>${icon("arrowRight", 17)}<span>${escapeHtml(pMeta.shortName)}</span></h2>
+        <p class="unit-banner-sub">不背稿 · 练结构 · 听高光片段</p>
+      </div>
+      <div class="unit-ring-box" aria-label="今日 3 分钟能量环">
+        <svg class="unit-ring-svg" viewBox="0 0 54 54" aria-hidden="true">
+          <circle cx="27" cy="27" r="22" fill="none" stroke="rgba(250,248,244,0.28)" stroke-width="5"></circle>
+          <circle cx="27" cy="27" r="22" fill="none" stroke="#FAF8F4"
+            stroke-width="5" stroke-linecap="round"
+            stroke-dasharray="${ringDash} ${ringCircumference}"></circle>
+        </svg>
+        <div class="unit-ring-label tabular">
+          ${doneToday ? icon("check", 20) : "3m"}
         </div>
       </div>
+    </section>
 
-      <div class="quest-header">
-        <span class="muted" style="font-weight:700;">今日路线</span>
-        <button id="btn-reroll-combo" class="reroll-btn" type="button" ${rerollLeft <= 0 ? "disabled" : ""} title="${rerollLeft > 0 ? "每天可随机切换 1 次今日科目" : "今日换一换次数已用完"}">
-          ${icon(rerollLeft > 0 ? "refresh" : "check", 12)}
+    <section class="section-block">
+      <div class="row-between">
+        <h3 class="section-kicker">今日路线</h3>
+        <button id="btn-reroll-combo" class="text-action" type="button" ${rerollLeft <= 0 ? "disabled" : ""} title="${rerollLeft > 0 ? "每天可随机切换 1 次今日科目" : "今日换一换次数已用完"}">
+          ${icon(rerollLeft > 0 ? "refresh" : "check", 14)}
           ${rerollLeft > 0 ? "换一换" : "今日已换"}
         </button>
       </div>
 
       <div class="quest-path" aria-label="今日三步练习">
-        <div class="quest-node">
-          <div class="quest-badge ochre">${icon(wMeta.icon, 20)}</div>
+        <div class="quest-node ${doneToday ? "is-done" : "is-current"}">
+          <div class="quest-slot">
+            ${!doneToday ? '<span class="quest-ring-halo" aria-hidden="true"></span>' : ""}
+            <div class="quest-disc">${icon(doneToday ? "check" : wMeta.icon, 23)}</div>
+          </div>
           <span class="quest-time tabular">30s 热身</span>
           <span class="quest-name">${escapeHtml(wMeta.shortName)}</span>
         </div>
-        <div class="quest-connector" aria-hidden="true">${icon("chevronRight", 14)}</div>
-        <div class="quest-node">
-          <div class="quest-badge accent">${icon(pMeta.icon, 20)}</div>
+        <div class="quest-connector ${doneToday ? "is-done" : ""}" aria-hidden="true">${icon("chevronRight", 16)}</div>
+        <div class="quest-node ${doneToday ? "is-done" : "is-locked"}">
+          <div class="quest-slot">
+            <div class="quest-disc">${icon(doneToday ? "check" : pMeta.icon, 23)}</div>
+          </div>
           <span class="quest-time tabular">90s 实战</span>
           <span class="quest-name">${escapeHtml(pMeta.shortName)}</span>
         </div>
-        <div class="quest-connector" aria-hidden="true">${icon("chevronRight", 14)}</div>
-        <div class="quest-node">
-          <div class="quest-badge sage">${icon("sparkles", 20)}</div>
+        <div class="quest-connector ${doneToday ? "is-done" : ""}" aria-hidden="true">${icon("chevronRight", 16)}</div>
+        <div class="quest-node ${doneToday ? "is-done" : "is-locked"}">
+          <div class="quest-slot">
+            <div class="quest-disc">${icon(doneToday ? "check" : "sparkles", 23)}</div>
+          </div>
           <span class="quest-time tabular">60s 复盘</span>
           <span class="quest-name">双片段自省</span>
         </div>
       </div>
 
-      <button id="btn-start-daily" class="${doneToday ? "btn-sage" : "btn-primary"}" type="button">
+      <button id="btn-start-daily" class="btn-primary" type="button">
         ${icon("mic", 18)}
         ${doneToday ? "再来一轮今日练习" : "开始今日 3 分钟"}
       </button>
     </section>
 
-    <section class="card">
-      <div class="top-bar">
-        <h3 class="section-title">表达能力成长</h3>
+    <hr class="section-divider" />
+
+    <section class="section-block">
+      <div class="row-between">
+        <h3 class="section-kicker">表达能力成长</h3>
         <span class="muted">随每次开口累积</span>
       </div>
       <div class="ability-list">
-        ${renderAbilityRow("临场敏捷", lv.agility, "bolt", "ochre", "var(--ochre)")}
-        ${renderAbilityRow("逻辑结构", lv.structure, "layers", "slate", "var(--slate)")}
-        ${renderAbilityRow("控场稳健", lv.composure, "shield", "sage", "var(--sage)")}
+        ${renderAbilityRow("临场敏捷", lv.agility, "bolt")}
+        ${renderAbilityRow("逻辑结构", lv.structure, "layers")}
+        ${renderAbilityRow("控场稳健", lv.composure, "shield")}
       </div>
     </section>
 
     ${
       tipHidden
         ? `<button id="btn-toggle-tip" class="tip-restore-btn" type="button">
-             ${icon("bulb", 14)} 显示每日表达贴士
+             ${icon("bulb", 15)} 显示每日表达贴士
            </button>`
-        : `<section class="tip-card">
-             <span class="tip-icon">${icon("bulb", 16)}</span>
-             <span class="secondary tip-text">${escapeHtml(cleanTipText(combo.tip))}</span>
-             <button id="btn-toggle-tip" class="tip-toggle-btn" type="button" aria-label="隐藏每日贴士" title="隐藏每日贴士">
+        : `<section class="tip-strip">
+             <span class="tip-strip-icon">${icon("bulb", 17)}</span>
+             <span class="tip-strip-text">${escapeHtml(cleanTipText(combo.tip))}</span>
+             <button id="btn-toggle-tip" class="text-action is-muted" type="button" aria-label="隐藏每日贴士" title="隐藏每日贴士" style="min-height:28px;padding:2px 6px;">
                ${icon("eyeOff", 14)} 隐藏
              </button>
            </section>`
@@ -833,18 +891,19 @@ function renderHome() {
   };
 }
 
-function renderAbilityRow(name, obj, iconName, tone, color) {
-  const pct = Math.max(8, Math.round(obj.progress * 100));
+function renderAbilityRow(name, obj, iconName) {
+  const rawPct = Math.round((obj.progress || 0) * 100);
+  const pct = obj.xp > 0 ? Math.max(8, rawPct) : 0;
   return `
     <div class="ability-row">
-      <span class="skill-icon ${tone}">${icon(iconName, 17)}</span>
+      <span class="ability-icon">${icon(iconName, 20)}</span>
       <div class="ability-body">
         <div class="ability-head">
-          <span style="font-weight:700;">${name}</span>
-          <span class="tabular muted" style="font-weight:700;color:var(--ink-2);">Lv.${obj.level} · ${obj.xp} XP</span>
+          <span class="ability-name">${name}</span>
+          <span class="ability-meta tabular">Lv.${obj.level} · ${obj.xp} XP</span>
         </div>
         <div class="bar-track">
-          <div class="bar-fill" style="width:${pct}%;background:${color};"></div>
+          <div class="bar-fill" style="width:${pct}%;"></div>
         </div>
       </div>
     </div>
@@ -867,32 +926,32 @@ function renderWarmup() {
   if (w.code === "M01") {
     const first = w.cards[0];
     stageHtml = `
-      <span id="m01-counter" class="pill pill-ochre tabular">第 1 / ${w.cards.length} 张 · 立刻喊出无关词</span>
+      <span id="m01-counter" class="inline-kicker is-muted tabular">第 1 / ${w.cards.length} 张 · 立刻喊出无关词</span>
       <div class="flash-medallion">
         <div id="m01-emoji" class="flash-emoji">${first.emoji}</div>
       </div>
       <h2 id="m01-word" class="flash-word">${escapeHtml(first.word)}</h2>
-      <p class="muted" style="margin:0;max-width:270px;">
+      <p class="muted" style="margin:0;max-width:260px;">
         避开原词，每 2.5 秒闪现一张，脱口说出任意无关词
       </p>
-      <div class="bar-track" style="max-width:240px;">
-        <div id="m01-cadence" class="bar-fill" style="width:10%;background:var(--accent);"></div>
+      <div class="bar-track is-sm" style="max-width:220px;margin-top:4px;">
+        <div id="m01-cadence" class="bar-fill" style="width:10%;"></div>
       </div>
     `;
   } else if (w.code === "M24") {
     stageHtml = `
-      <span class="pill pill-sage">${icon("wind", 14)} ${escapeHtml(w.title || "落地收尾朗读")}</span>
+      <span class="inline-kicker is-muted">${icon("wind", 15)} ${escapeHtml(w.title || "落地收尾朗读")}</span>
       <div class="sentence-list" id="m24-list">
         ${(w.sentences || [])
           .map((s, i) => `<div class="sentence-item ${i === 0 ? "active" : ""}" data-sidx="${i}">${i + 1}. ${escapeHtml(s)}</div>`)
           .join("")}
       </div>
-      <div id="m24-cue" class="breath-cue">${icon("wind", 14)} 每句末尾把气吐尽，停顿 1 秒再读下一句</div>
+      <div id="m24-cue" class="breath-cue">${icon("wind", 15)} 每句末尾把气吐尽，停顿 1 秒再读下一句</div>
     `;
   } else {
     stageHtml = `
-      <span class="pill pill-slate">${icon("mouth", 14)} ${escapeHtml(w.title || "绕口令聚焦")}</span>
-      <h2 style="margin:6px 0;font-size:23px;line-height:1.5;font-weight:700;">${escapeHtml(w.text)}</h2>
+      <span class="inline-kicker is-muted">${icon("mouth", 15)} ${escapeHtml(w.title || "绕口令聚焦")}</span>
+      <h2 class="twister-text">${escapeHtml(w.text)}</h2>
       <div class="rep-dots" aria-label="连读 3 遍提示">
         <span class="rep-dot tabular">1</span>
         <span class="rep-dot tabular">2</span>
@@ -904,36 +963,36 @@ function renderWarmup() {
 
   $root.innerHTML = `
     <header class="lesson-bar">
-      <button id="btn-w-back" class="icon-btn" type="button" aria-label="返回">${icon("arrowLeft", 18)}</button>
+      <button id="btn-w-back" class="icon-btn" type="button" aria-label="返回">${icon("arrowLeft", 21)}</button>
       <div class="lesson-progress-track" aria-label="练习进度 1/3">
-        <div class="lesson-progress-fill" style="width:33%;"></div>
+        <div class="lesson-progress-fill" style="width:${res ? 50 : 33}%;"></div>
       </div>
-      <span id="w-timer" class="timer-pill tabular">${icon("clock", 14)} 00:30</span>
+      <span id="w-timer" class="lesson-status tabular">${icon("clock", 16)} 00:30</span>
     </header>
 
-    <div class="pill-row">
-      <span class="pill pill-${wMeta.tone === "accent" ? "accent" : wMeta.tone}">
-        ${icon(wMeta.icon, 14)} 30 秒热身 · ${escapeHtml(wMeta.name)}
-      </span>
+    <div class="inline-kicker">
+      ${icon(wMeta.icon, 16)} 30 秒热身 · ${escapeHtml(wMeta.name)}
     </div>
 
-    <section class="stage-card">
-      ${stageHtml}
-    </section>
+    <div class="${res ? "" : "stage-center"}">
+      <section class="stage-card">
+        ${stageHtml}
+      </section>
+    </div>
 
     ${
       res
         ? `
-      <section class="card-sage-soft">
-        <div class="pill-row" style="margin-bottom:6px;">
-          <span class="pill pill-sage">${icon("sparkles", 13)} ${res.score ?? 88} 分 · ${escapeHtml(res.highlight_metric)}</span>
-          ${res.gain ? `<span class="pill pill-ochre tabular">+${res.gain} ${escapeHtml(res.dimension_label || "敏捷")} XP</span>` : ""}
+      <section class="surface-card is-accent stack-sm">
+        <div class="row-between">
+          <span class="inline-kicker">${icon("sparklesFill", 15)} ${res.score ?? 88} 分 · ${escapeHtml(res.highlight_metric)}</span>
+          ${res.gain ? `<span class="reward-xp-highlight tabular">+${res.gain} ${escapeHtml(res.dimension_label || "敏捷")} XP</span>` : ""}
         </div>
-        <div style="font-size:15.5px;font-weight:700;margin-bottom:4px;color:var(--ink);">
+        <div style="font-size:16px;font-weight:800;color:var(--ink);">
           ${escapeHtml(res.badge_title)}
         </div>
-        <p class="secondary" style="margin:0 0 12px;font-size:12.5px;">${escapeHtml(res.detail)}</p>
-        <button id="btn-go-practice" class="btn-sage" type="button">
+        <p class="secondary" style="margin:0;">${escapeHtml(res.detail)}</p>
+        <button id="btn-go-practice" class="btn-primary" type="button" style="margin-top:4px;">
           进入 90 秒实战 ${icon("arrowRight", 17)}
         </button>
       </section>
@@ -941,14 +1000,14 @@ function renderWarmup() {
         : `
       ${renderMicPermissionCard()}
 
-      <section class="card" style="padding:16px;text-align:center;">
+      <div class="stage-footer">
         <div class="waveform" id="w-wave">
-          ${Array.from({ length: 15 }, () => `<div class="wave-bar"></div>`).join("")}
+          ${Array.from({ length: 17 }, () => `<div class="wave-bar"></div>`).join("")}
         </div>
         <button id="btn-w-record" class="btn-primary" type="button">
           ${icon("mic", 18)} 开始 30 秒热身
         </button>
-      </section>
+      </div>
     `
     }
   `;
@@ -1031,7 +1090,7 @@ async function beginWarmupRecording(w) {
   state.timerId = setInterval(async () => {
     state.elapsedSec += 1;
     const left = Math.max(0, 30 - state.elapsedSec);
-    if (timerEl) timerEl.innerHTML = `${icon("clock", 14)} ${formatMMSS(left)}`;
+    if (timerEl) timerEl.innerHTML = `${icon("clock", 16)} ${formatMMSS(left)}`;
     if (left <= 0) {
       await finishWarmupRecording();
     }
@@ -1099,21 +1158,19 @@ function renderPractice() {
 
   $root.innerHTML = `
     <header class="lesson-bar">
-      <button id="btn-p-back" class="icon-btn" type="button" aria-label="返回">${icon("arrowLeft", 18)}</button>
+      <button id="btn-p-back" class="icon-btn" type="button" aria-label="返回">${icon("arrowLeft", 21)}</button>
       <div class="lesson-progress-track" aria-label="练习进度 2/3">
         <div class="lesson-progress-fill" style="width:66%;"></div>
       </div>
-      <span id="p-timer" class="timer-pill tabular">${icon("clock", 14)} 01:30</span>
+      <span id="p-timer" class="lesson-status tabular">${icon("clock", 16)} 01:30</span>
     </header>
 
-    <section class="card">
-      <div class="top-bar" style="margin-bottom:8px;">
-        <span class="pill pill-slate">${icon(pMeta.icon, 14)} ${escapeHtml(pMeta.name)}${pr.framework ? ` · ${escapeHtml(pr.framework)}` : ""}</span>
+    <section class="stack-sm">
+      <div class="inline-kicker">
+        ${icon(pMeta.icon, 16)} ${escapeHtml(pMeta.name)}${pr.framework ? ` · ${escapeHtml(pr.framework)}` : ""}
       </div>
-      <h2 style="margin:0 0 8px;font-size:17px;line-height:1.45;font-weight:700;">
-        ${escapeHtml(pr.title)}
-      </h2>
-      <p class="secondary" style="margin:0;font-size:13px;">${escapeHtml(pr.prompt)}</p>
+      <h2 class="prompt-title">${escapeHtml(pr.title)}</h2>
+      <p class="secondary" style="margin:0;">${escapeHtml(pr.prompt)}</p>
 
       <div class="roadsign-grid" id="p-roadsigns">
         ${(pr.roadsigns || [])
@@ -1132,17 +1189,17 @@ function renderPractice() {
     ${renderMicPermissionCard()}
 
     <!-- Dynamic Intervention Banner (M10 / M19) -->
-    <section id="p-dynamic-banner" class="card-ochre hidden"></section>
+    <section id="p-dynamic-banner" class="alert-card is-gold hidden"></section>
 
-    <section class="card mic-stage">
+    <section class="mic-stage">
       <button id="btn-mic-orb" class="mic-orb-btn" type="button" aria-label="开始或停止录音">
         <span id="mic-orb-ring" class="mic-orb-ring"></span>
-        <span id="mic-orb-core" class="mic-orb-core">${icon("mic", 24)}</span>
+        <span id="mic-orb-core" class="mic-orb-core">${icon("mic", 26)}</span>
       </button>
-      <div id="p-status-title" style="font-size:15px;font-weight:700;text-align:center;">
+      <div id="p-status-title" class="mic-status-title">
         点击麦克风开始即兴表达
       </div>
-      <p id="p-status-sub" class="muted" style="margin:0;text-align:center;">
+      <p id="p-status-sub" class="muted" style="margin:0;">
         自然开口即可，避免开场“不好意思 / 没准备好”
       </p>
 
@@ -1155,9 +1212,11 @@ function renderPractice() {
       }
     </section>
 
-    <button id="btn-p-primary" class="btn-primary" type="button">
-      ${icon("mic", 18)} 开始 90 秒实战
-    </button>
+    <div class="stage-footer">
+      <button id="btn-p-primary" class="btn-primary" type="button">
+        ${icon("mic", 18)} 开始 90 秒实战
+      </button>
+    </div>
   `;
 
   document.getElementById("btn-p-back").onclick = () => switchTab(state.tab);
@@ -1215,7 +1274,7 @@ async function beginPracticeRecording(pr) {
     if (state.pausedForInterrupt) return;
     state.elapsedSec += 1;
     const left = Math.max(0, 90 - state.elapsedSec);
-    if (timerEl) timerEl.innerHTML = `${icon("clock", 14)} ${formatMMSS(left)}`;
+    if (timerEl) timerEl.innerHTML = `${icon("clock", 16)} ${formatMMSS(left)}`;
     if (subEl) subEl.textContent = `已录制 ${state.elapsedSec} 秒 · 句尾吐气停顿更有力量`;
 
     const activeIdx = state.elapsedSec < 25 ? 0 : state.elapsedSec < 65 ? 1 : 2;
@@ -1244,13 +1303,13 @@ function fireM10Twist(pr) {
   if (!banner) return;
   banner.classList.remove("hidden");
   banner.innerHTML = `
-    <div style="font-size:12px;font-weight:700;color:var(--ochre);margin-bottom:4px;display:flex;align-items:center;gap:5px;">
-      ${icon("bolt", 14)} 突发词空降 · 请在 10 秒内自然融入
+    <div class="alert-card-head">
+      ${icon("boltFill", 15)} 突发词空降 · 请在 10 秒内自然融入
     </div>
-    <div style="font-size:17px;font-weight:700;color:var(--ink);">
+    <div style="font-size:18px;font-weight:800;color:var(--ink);">
       【${escapeHtml(pr.inject_word || "咖啡杯")}】
     </div>
-    <div class="secondary" style="font-size:12px;margin-top:3px;">
+    <div class="secondary" style="font-size:12.5px;">
       用比喻或具体例子把“${escapeHtml(pr.inject_word || "咖啡杯")}”编进你的观点里
     </div>
   `;
@@ -1276,10 +1335,10 @@ function fireM19Interrupt(pr) {
   if (banner) {
     banner.classList.remove("hidden");
     banner.innerHTML = `
-      <div style="font-size:12px;font-weight:700;color:var(--ochre);margin-bottom:4px;display:flex;align-items:center;gap:5px;">
-        ${icon("messageAlert", 14)} ${escapeHtml(pr.interrupt_speaker || "评审提问")} 突然插话
+      <div class="alert-card-head">
+        ${icon("messageAlert", 15)} ${escapeHtml(pr.interrupt_speaker || "评审提问")} 突然插话
       </div>
-      <div style="font-size:14px;font-weight:700;line-height:1.45;margin-bottom:5px;color:var(--ink);">
+      <div style="font-size:14.5px;font-weight:800;line-height:1.45;color:var(--ink);">
         “${escapeHtml(text)}”
       </div>
       <div class="muted">接招策略：先肯定 → 提炼复述 → 拉回主线</div>
@@ -1404,26 +1463,26 @@ function renderFeedback() {
 
   $root.innerHTML = `
     <header class="lesson-bar">
-      <button id="btn-fb-top-home" class="icon-btn" type="button" aria-label="返回首页">${icon("arrowLeft", 18)}</button>
+      <button id="btn-fb-top-home" class="icon-btn" type="button" aria-label="返回首页">${icon("arrowLeft", 21)}</button>
       <div class="lesson-progress-track" aria-label="练习进度 3/3">
-        <div class="lesson-progress-fill sage" style="width:100%;"></div>
+        <div class="lesson-progress-fill" style="width:100%;"></div>
       </div>
-      <span class="pill pill-sage">${icon("check", 13)} 完成</span>
+      <span class="lesson-status">${icon("check", 16)} 完成</span>
     </header>
 
     <div>
       <h1 class="page-title">表达反馈</h1>
-      <p class="brand-sub">先听高光切片，再攻克 1 个优化点</p>
+      <p class="page-sub">先听高光切片，再攻克 1 个优化点</p>
     </div>
 
     ${
       alert.triggered
         ? `
-      <section class="card-cinnabar" role="alert">
-        <div style="font-size:13px;font-weight:700;color:var(--cinnabar);margin-bottom:4px;display:flex;align-items:center;gap:6px;">
+      <section class="alert-card is-danger" role="alert">
+        <div class="alert-card-head">
           ${icon("alertTriangle", 16)} 气场红牌 · 检测到开场「预先道歉」
         </div>
-        <div style="font-size:13px;line-height:1.55;color:var(--ink);">
+        <div style="font-size:13.5px;line-height:1.55;color:var(--ink);">
           ${alert.phrase ? `命中原话：<strong>“${escapeHtml(alert.phrase)}”</strong>。` : ""}
           ${escapeHtml(alert.feedback || "开场预先道歉会引导听众放大失误，建议直接用结论开局。")}
         </div>
@@ -1439,8 +1498,8 @@ function renderFeedback() {
           <span class="m-label">${icon("wind", 14)} 流畅度</span>
           <span class="m-val tabular">${fluencyScore}</span>
         </div>
-        <div class="mini-bar"><div class="mini-bar-fill" style="width:${fluencyScore}%;background:var(--sage);"></div></div>
-        <span class="m-sub" style="color:var(--sage);">
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${fluencyScore}%;"></div></div>
+        <span class="m-sub tabular">
           填充词 ${ac.filler_words_count ?? 0} 次 · 停顿 ${ac.valid_pause_count ?? 0} 处
         </span>
       </div>
@@ -1449,18 +1508,18 @@ function renderFeedback() {
           <span class="m-label">${icon("layers", 14)} 结构分</span>
           <span class="m-val tabular">${structureScore}</span>
         </div>
-        <div class="mini-bar"><div class="mini-bar-fill" style="width:${structureScore}%;background:var(--slate);"></div></div>
-        <span class="m-sub" style="color:var(--slate);">
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${structureScore}%;"></div></div>
+        <span class="m-sub">
           ${struct.bluf_first_10s ? "前 10s 直接切题" : "前 10s 略偏铺垫"}
         </span>
       </div>
-      <div class="metric-tile">
+      <div class="metric-tile ${alert.triggered ? "is-danger" : ""}">
         <div class="metric-head">
           <span class="m-label">${icon("shield", 14)} 气场稳健</span>
           <span class="m-val tabular">${presenceScore}</span>
         </div>
-        <div class="mini-bar"><div class="mini-bar-fill" style="width:${presenceScore}%;background:${alert.triggered ? "var(--cinnabar)" : "var(--sage)"};"></div></div>
-        <span class="m-sub" style="color:${alert.triggered ? "var(--cinnabar)" : "var(--sage)"};">
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${presenceScore}%;"></div></div>
+        <span class="m-sub">
           ${alert.triggered ? "触发预先道歉红牌" : "零预先道歉"}
         </span>
       </div>
@@ -1469,113 +1528,120 @@ function renderFeedback() {
           <span class="m-label">${icon("activity", 14)} 声音活力</span>
           <span class="m-val tabular">${vocalScore}</span>
         </div>
-        <div class="mini-bar"><div class="mini-bar-fill" style="width:${vocalScore}%;background:var(--ochre);"></div></div>
-        <span class="m-sub" style="color:var(--ochre);">
+        <div class="mini-bar"><div class="mini-bar-fill" style="width:${vocalScore}%;"></div></div>
+        <span class="m-sub tabular">
           ${ac.speech_rate_cpm || 0} ${escapeHtml(ac.speech_rate_unit || "字/分")} · ${escapeHtml(pitchTxt)}
         </span>
       </div>
     </section>
 
-    <!-- Overall & XP Gains -->
-    <section class="card" style="padding:15px 16px;">
-      <p style="margin:0 0 8px;font-size:13.5px;font-weight:700;line-height:1.55;display:flex;align-items:flex-start;gap:7px;">
-        <span style="color:var(--accent);flex-shrink:0;margin-top:2px;">${icon("bulb", 16)}</span>
+    <!-- Overall & XP Gains (open canvas) -->
+    <section class="stack-sm">
+      <p class="summary-lead">
+        ${icon("bulb", 18)}
         <span>${escapeHtml(fb.overall_summary || "完成本次即兴输出！")}</span>
       </p>
       ${
         omniDiag.sincerity_note
-          ? `<p class="muted" style="margin:0 0 8px;line-height:1.5;">声音表现：${escapeHtml(omniDiag.sincerity_note)}</p>`
+          ? `<p class="secondary" style="margin:0;">声音表现：${escapeHtml(omniDiag.sincerity_note)}</p>`
           : ""
       }
       ${
         special.note
-          ? `<p class="muted" style="margin:0 0 8px;line-height:1.5;">场景观察：${escapeHtml(special.note)}</p>`
+          ? `<p class="secondary" style="margin:0;">场景观察：${escapeHtml(special.note)}</p>`
           : ""
       }
-      <div class="pill-row">
-        <span class="pill pill-ochre tabular">+${xp.agility || 0} 敏捷</span>
-        <span class="pill pill-slate tabular">+${xp.structure || 0} 结构</span>
-        <span class="pill pill-sage tabular">+${xp.composure || 0} 控场</span>
+      <div class="xp-inline-row tabular">
+        <span class="xp-inline-item"><strong>+${xp.agility || 0}</strong> 敏捷</span>
+        <span class="xp-inline-item"><strong>+${xp.structure || 0}</strong> 结构</span>
+        <span class="xp-inline-item"><strong>+${xp.composure || 0}</strong> 控场</span>
       </div>
     </section>
 
-    <!-- Slice 1: Highlight Audio Clip -->
-    <section class="card-sage">
-      <div class="top-bar">
-        <span class="pill pill-sage">${icon("sparkles", 13)} 高光切片 · 必听</span>
-        <span class="muted tabular">${formatMMSS((hi.start_ms || 0) / 1000)} – ${formatMMSS((hi.end_ms || 0) / 1000)} (${hi.duration_s || 0}s)</span>
-      </div>
-      <div class="slice-player sage">
+    <hr class="section-divider" />
+
+    <!-- Audio Slices -->
+    <section class="section-block">
+      <h3 class="section-kicker">声文切片</h3>
+
+      <article class="surface-card is-accent">
+        <div class="row-between">
+          <span class="inline-kicker">${icon("sparklesFill", 15)} 高光切片 · 必听</span>
+          <span class="muted tabular">${formatMMSS((hi.start_ms || 0) / 1000)} – ${formatMMSS((hi.end_ms || 0) / 1000)} (${hi.duration_s || 0}s)</span>
+        </div>
         ${
           d.highlight_clip_url
-            ? `<audio controls preload="metadata" src="${d.highlight_clip_url}"></audio>`
-            : `<span class="muted">切片音频暂不可用</span>`
+            ? `<audio class="slice-audio" controls preload="metadata" src="${d.highlight_clip_url}"></audio>`
+            : `<p class="muted" style="margin:10px 0 8px;">切片音频暂不可用</p>`
         }
-      </div>
-      ${hi.text ? `<p class="muted" style="margin:0 0 6px;">“${escapeHtml(hi.text)}”</p>` : ""}
-      <p class="secondary" style="margin:0;">${escapeHtml(hi.reason || "这一段节奏稳健、表达清晰。")}</p>
-    </section>
+        ${hi.text ? `<p style="margin:0 0 4px;font-size:13.5px;font-weight:700;color:var(--ink);">“${escapeHtml(hi.text)}”</p>` : ""}
+        <p class="secondary" style="margin:0;">${escapeHtml(hi.reason || "这一段节奏稳健、表达清晰。")}</p>
+      </article>
 
-    <!-- Slice 2: Single Improve Audio Clip + AI Rewrite Demo -->
-    <section class="card">
-      <div class="top-bar">
-        <span class="pill pill-accent">${icon("target", 13)} 唯一优化切片</span>
-        <span class="muted tabular">${formatMMSS((imp.start_ms || 0) / 1000)} – ${formatMMSS((imp.end_ms || 0) / 1000)} (${imp.duration_s || 0}s)</span>
-      </div>
-      <div class="slice-player accent">
+      <article class="surface-card">
+        <div class="row-between">
+          <span class="inline-kicker" style="color:var(--ink);">${icon("target", 15)} 唯一优化切片</span>
+          <span class="muted tabular">${formatMMSS((imp.start_ms || 0) / 1000)} – ${formatMMSS((imp.end_ms || 0) / 1000)} (${imp.duration_s || 0}s)</span>
+        </div>
         ${
           d.improve_clip_url
-            ? `<audio controls preload="metadata" src="${d.improve_clip_url}"></audio>`
-            : `<span class="muted">切片音频暂不可用</span>`
+            ? `<audio class="slice-audio" controls preload="metadata" src="${d.improve_clip_url}"></audio>`
+            : `<p class="muted" style="margin:10px 0 8px;">切片音频暂不可用</p>`
         }
-      </div>
-      <p class="secondary" style="margin:0;">${escapeHtml(imp.issue || "建议减少冗余铺垫，直奔核心观点。")}</p>
-      <div class="rewrite-box">
-        <div class="rw-head">
-          <span class="muted" style="font-weight:700;color:var(--ink-2);">精简示范（可大声跟读一遍）</span>
-          <button id="btn-speak-demo" class="pill pill-sand" type="button" style="min-height:30px;padding:3px 10px;font-size:11.5px;">
-            ${icon("volume", 13)} 听示范
-          </button>
+        <p class="secondary" style="margin:0;">${escapeHtml(imp.issue || "建议减少冗余铺垫，直奔核心观点。")}</p>
+        <div class="rewrite-box">
+          <div class="row-between">
+            <span class="muted" style="font-weight:700;color:var(--ink-2);">精简示范（可大声跟读一遍）</span>
+            <button id="btn-speak-demo" class="text-action" type="button" style="min-height:30px;padding:2px 8px;font-size:12.5px;">
+              ${icon("volume", 15)} 听示范
+            </button>
+          </div>
+          <p>“${escapeHtml(imp.rewrite_demo || "先说结论：项目目前进展顺利，接下来我们聚焦最核心的一步推进。")}”</p>
         </div>
-        <p>“${escapeHtml(imp.rewrite_demo || "先说结论：项目目前进展顺利，接下来我们聚焦最核心的一步推进。")}”</p>
-      </div>
+      </article>
+
+      <details class="transcript-details">
+        <summary class="transcript-summary">
+          <span class="transcript-summary-left">
+            ${icon("transcript", 16)}
+            <span>完整逐字记录（${(ac.filler_details || []).length ? `含填充词：${escapeHtml((ac.filler_details || []).join("、"))}` : "零填充词"}）</span>
+          </span>
+          ${icon("chevronDown", 16, "transcript-chevron")}
+        </summary>
+        <p class="transcript-body">
+          ${highlightFillers(d.transcript || "（无文本）")}
+        </p>
+      </details>
     </section>
 
-    <!-- Collapsible Full Verbatim Transcript -->
-    <details class="card" style="padding:14px 16px;">
-      <summary style="font-size:13px;font-weight:700;cursor:pointer;list-style:none;display:flex;align-items:center;gap:7px;">
-        ${icon("transcript", 15)}
-        <span>完整逐字记录（${(ac.filler_details || []).length ? `含填充词：${escapeHtml((ac.filler_details || []).join("、"))}` : "零填充词"}）</span>
-      </summary>
-      <p class="secondary" style="margin:10px 0 0;font-size:13px;line-height:1.7;">
-        ${highlightFillers(d.transcript || "（无文本）")}
-      </p>
-    </details>
+    <hr class="section-divider" />
 
-    <!-- 20s Micro-Reflection -->
-    <section class="card" id="reflect-card">
-      <h3 class="section-title" style="margin-bottom:4px;display:flex;align-items:center;gap:6px;">
-        ${icon("pen", 15)} 20 秒微自省
-      </h3>
-      <p class="muted" style="margin:0 0 10px;">点选或写 1 句话，自动归档至本周复盘</p>
+    <!-- 20s Micro-Reflection (open canvas) -->
+    <section class="section-block" id="reflect-card">
+      <div>
+        <h3 class="section-kicker">20 秒微自省</h3>
+        <p class="muted" style="margin:4px 0 0;">点选或写 1 句话，自动归档至本周复盘</p>
+      </div>
 
-      <div style="font-size:12px;font-weight:700;color:var(--sage);">今天做得最好的 1 点：</div>
+      <div class="reflect-label">今天做得最好的 1 点</div>
       <div class="chip-group" id="good-chips">
         ${goodOptions.map((t) => `<button type="button" class="chip" data-good="${t}">${t}</button>`).join("")}
       </div>
       <input id="input-good" class="text-input" placeholder="或输入自定义亮点…" value="${escapeHtml(state.selectedGood)}" />
 
-      <div style="font-size:12px;font-weight:700;color:var(--accent);margin-top:12px;">明天想专注改进的 1 个维度：</div>
+      <div class="reflect-label" style="margin-top:8px;">明天想专注改进的 1 个维度</div>
       <div class="chip-group" id="focus-chips">
         ${focusOptions.map((t) => `<button type="button" class="chip" data-focus="${t}">${t}</button>`).join("")}
       </div>
       <input id="input-focus" class="text-input" placeholder="或输入明天专注点…" value="${escapeHtml(state.selectedFocus)}" />
     </section>
 
-    <button id="btn-save-reflect" class="btn-primary" type="button">
-      ${icon("check", 18)} 保存自省 · 点亮今日
-    </button>
-    <button id="btn-back-home" class="btn-secondary" type="button">返回首页</button>
+    <div class="stack-sm" style="margin-top:4px;">
+      <button id="btn-save-reflect" class="btn-primary" type="button">
+        ${icon("check", 18)} 保存自省 · 点亮今日
+      </button>
+      <button id="btn-back-home" class="btn-secondary" type="button">返回首页</button>
+    </div>
   `;
 
   document.getElementById("btn-fb-top-home").onclick = async () => {
@@ -1644,16 +1710,18 @@ function renderWeekly() {
   const w = state.weekly;
   if (!w) return;
 
+  const toLocalIso = (dt) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
   const dayNames = ["一", "二", "三", "四", "五", "六", "日"];
   const startDt = new Date(w.week_start + "T00:00:00");
   const practicedSet = new Set(w.practiced_days || []);
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = toLocalIso(new Date());
 
   const calendarHtml = dayNames
     .map((dn, idx) => {
       const d = new Date(startDt);
       d.setDate(startDt.getDate() + idx);
-      const iso = d.toISOString().slice(0, 10);
+      const iso = toLocalIso(d);
       const done = practicedSet.has(iso);
       const isToday = iso === todayStr;
       return `
@@ -1665,23 +1733,35 @@ function renderWeekly() {
     })
     .join("");
 
-  if (!w.session_count) {
-    $root.innerHTML = `
-      <header class="top-bar">
+  const heroHtml = (daysActive, subtitle) => `
+    <header class="weekly-hero">
+      <div class="weekly-hero-top">
         <div>
           <h1 class="page-title">本周复盘</h1>
-          <p class="brand-sub">对比周初与周末切片，看见进步</p>
+          <p class="page-sub">${escapeHtml(subtitle)}</p>
         </div>
-        <span class="pill pill-sand tabular">0 / 7 天</span>
-      </header>
-      <section class="card"><div class="week-strip">${calendarHtml}</div></section>
-      <section class="card" style="text-align:center;padding:30px 20px;">
-        <div class="skill-icon accent" style="width:52px;height:52px;border-radius:16px;margin:0 auto 12px;">
-          ${icon("mic", 24)}
+        <span class="weekly-hero-glyph" aria-hidden="true">${icon("trendChart", 40)}</span>
+      </div>
+      <div class="hero-inset-card">
+        <div class="hero-inset-head">
+          <span class="hero-inset-title">本周打卡</span>
+          <span class="hero-inset-count tabular">${daysActive} / 7 天</span>
         </div>
-        <h3 style="margin:0 0 6px;font-size:16px;">还没有本周练习记录</h3>
-        <p class="secondary" style="margin:0 0 18px;">${escapeHtml(w.ai_weekly_advice)}</p>
-        <button id="btn-empty-start" class="btn-primary" type="button">去完成首次 3 分钟练习</button>
+        <div class="week-strip">${calendarHtml}</div>
+      </div>
+    </header>
+  `;
+
+  if (!w.session_count) {
+    $root.innerHTML = `
+      ${heroHtml(0, "对比周初与周末切片，看见进步")}
+      <section class="empty-state">
+        <div class="empty-icon">${icon("mic", 26)}</div>
+        <h3>还没有本周练习记录</h3>
+        <p>${escapeHtml(w.ai_weekly_advice)}</p>
+        <button id="btn-empty-start" class="btn-primary" type="button" style="max-width:280px;">
+          去完成首次 3 分钟练习
+        </button>
       </section>
     `;
     document.getElementById("btn-empty-start").onclick = () => switchTab("home");
@@ -1690,115 +1770,108 @@ function renderWeekly() {
 
   const sm = w.summary_metrics;
   const cmp = w.highlight_compare;
-  const deltaBadge = (a, b) => {
+  const deltaText = (a, b) => {
     const diff = b - a;
-    if (diff > 0) return `<span class="pill pill-sage tabular">+${diff} ↑</span>`;
-    if (diff < 0) return `<span class="pill pill-ochre tabular">${diff}</span>`;
-    return `<span class="pill pill-sand">持平</span>`;
+    if (diff > 0) return `<span class="delta-tag is-up tabular">+${diff} ↑</span>`;
+    if (diff < 0) return `<span class="delta-tag is-down tabular">${diff}</span>`;
+    return `<span class="delta-tag">持平</span>`;
   };
 
   const earlyUi = modeUi(cmp.early.practice_type, cmp.early.practice_type);
   const latestUi = modeUi(cmp.latest.practice_type, cmp.latest.practice_type);
+  const achievements = w.achievements || [];
+  const unlockedCount = achievements.filter((a) => a.unlocked).length;
 
   $root.innerHTML = `
-    <header class="top-bar">
-      <div>
-        <h1 class="page-title">本周复盘</h1>
-        <p class="brand-sub">对比周初与最新高光片段</p>
-      </div>
-      <span class="pill pill-sage tabular">${sm.days_active} / 7 天</span>
-    </header>
+    ${heroHtml(sm.days_active, "对比周初与最新高光片段")}
 
-    <section class="card">
-      <div class="week-strip">${calendarHtml}</div>
-    </section>
-
-    <section class="card">
-      <div class="top-bar" style="margin-bottom:8px;">
-        <h3 class="section-title">本周表达变化</h3>
+    <section class="section-block">
+      <div class="row-between">
+        <h3 class="section-kicker">本周表达变化</h3>
         <span class="muted tabular">共 ${sm.session_count} 场</span>
       </div>
-      <div class="delta-row">
-        <span class="delta-label">${icon("wind", 15)} 流畅度</span>
-        <div class="pill-row">
-          <strong class="tabular">${sm.fluency.start} → ${sm.fluency.end}</strong>
-          ${deltaBadge(sm.fluency.start, sm.fluency.end)}
+      <div class="delta-list">
+        <div class="delta-row">
+          <span class="delta-label">${icon("wind", 17)} 流畅度</span>
+          <span class="delta-value tabular">${sm.fluency.start} → ${sm.fluency.end} ${deltaText(sm.fluency.start, sm.fluency.end)}</span>
         </div>
-      </div>
-      <div class="delta-row">
-        <span class="delta-label">${icon("layers", 15)} 结构分</span>
-        <div class="pill-row">
-          <strong class="tabular">${sm.structure.start} → ${sm.structure.end}</strong>
-          ${deltaBadge(sm.structure.start, sm.structure.end)}
+        <div class="delta-row">
+          <span class="delta-label">${icon("layers", 17)} 结构分</span>
+          <span class="delta-value tabular">${sm.structure.start} → ${sm.structure.end} ${deltaText(sm.structure.start, sm.structure.end)}</span>
         </div>
-      </div>
-      <div class="delta-row">
-        <span class="delta-label">${icon("activity", 15)} 声音活力</span>
-        <div class="pill-row">
-          <strong class="tabular">${sm.vocal_energy.start} → ${sm.vocal_energy.end}</strong>
-          ${deltaBadge(sm.vocal_energy.start, sm.vocal_energy.end)}
+        <div class="delta-row">
+          <span class="delta-label">${icon("activity", 17)} 声音活力</span>
+          <span class="delta-value tabular">${sm.vocal_energy.start} → ${sm.vocal_energy.end} ${deltaText(sm.vocal_energy.start, sm.vocal_energy.end)}</span>
         </div>
-      </div>
-      <div class="delta-row">
-        <span class="delta-label">${icon("shield", 15)} 零预先道歉</span>
-        <span class="pill pill-ochre tabular">${sm.zero_pre_apology_sessions} / ${sm.session_count} 场</span>
+        <div class="delta-row">
+          <span class="delta-label">${icon("shield", 17)} 零预先道歉</span>
+          <span class="delta-tag is-accent tabular">${sm.zero_pre_apology_sessions} / ${sm.session_count} 场</span>
+        </div>
       </div>
     </section>
 
-    <section class="card">
-      <h3 class="section-title" style="margin-bottom:10px;display:flex;align-items:center;gap:6px;">
-        ${icon("volume", 16)} 周初 vs 最新 高光片段
-      </h3>
-      <div class="card-muted" style="margin-bottom:8px;">
-        <div class="top-bar" style="margin-bottom:6px;">
-          <span style="font-size:12.5px;font-weight:700;">周初 · ${escapeHtml(earlyUi.name)}</span>
+    <hr class="section-divider" />
+
+    <section class="section-block">
+      <h3 class="section-kicker">高光片段对比</h3>
+      <div class="surface-soft">
+        <div class="row-between">
+          <span style="font-size:13px;font-weight:700;color:var(--ink-2);">周初 · ${escapeHtml(earlyUi.name)}</span>
           <span class="muted tabular">${cmp.early.date}</span>
         </div>
         ${
           cmp.early.clip_url
-            ? `<audio controls preload="metadata" src="${cmp.early.clip_url}" style="width:100%;height:34px;"></audio>`
-            : `<span class="muted">无切片音频</span>`
+            ? `<audio class="slice-audio" controls preload="metadata" src="${cmp.early.clip_url}" style="margin-bottom:0;"></audio>`
+            : `<p class="muted" style="margin:8px 0 0;">无切片音频</p>`
         }
       </div>
-      <div class="card-sage-soft">
-        <div class="top-bar" style="margin-bottom:6px;">
-          <span style="font-size:12.5px;font-weight:700;color:var(--sage);">最新 · ${escapeHtml(latestUi.name)}</span>
+      <div class="surface-card is-accent" style="padding:14px 16px;">
+        <div class="row-between">
+          <span class="inline-kicker">最新 · ${escapeHtml(latestUi.name)}</span>
           <span class="muted tabular">${cmp.latest.date}</span>
         </div>
         ${
           cmp.latest.clip_url
-            ? `<audio controls preload="metadata" src="${cmp.latest.clip_url}" style="width:100%;height:34px;"></audio>`
-            : `<span class="muted">无切片音频</span>`
+            ? `<audio class="slice-audio" controls preload="metadata" src="${cmp.latest.clip_url}" style="margin-bottom:0;"></audio>`
+            : `<p class="muted" style="margin:8px 0 0;">无切片音频</p>`
         }
       </div>
     </section>
 
-    <section class="card-accent-soft">
-      <div class="top-bar" style="margin-bottom:6px;">
-        <span style="font-size:13px;font-weight:700;color:var(--accent);display:flex;align-items:center;gap:6px;">
-          ${icon("sparkles", 15)} 下周练习建议
-        </span>
-        <button id="btn-refresh-weekly" class="pill pill-sand" style="min-height:30px;padding:3px 10px;font-size:11.5px;" type="button">
-          ${icon("refresh", 12)} 更新
+    <hr class="section-divider" />
+
+    <section class="section-block">
+      <div class="row-between">
+        <h3 class="section-kicker">下周练习建议</h3>
+        <button id="btn-refresh-weekly" class="text-action" type="button">
+          ${icon("refresh", 14)} 更新
         </button>
       </div>
-      <p style="margin:0;font-size:13.5px;line-height:1.6;color:var(--ink);">${escapeHtml(w.ai_weekly_advice)}</p>
+      <div class="surface-soft is-accent">
+        <p class="summary-lead" style="font-size:13.5px;font-weight:600;">
+          ${icon("sparklesFill", 16)}
+          <span>${escapeHtml(w.ai_weekly_advice)}</span>
+        </p>
+      </div>
     </section>
 
-    <section class="card">
-      <h3 class="section-title" style="margin-bottom:10px;">里程碑徽章</h3>
-      <div class="achievement-grid">
-        ${(w.achievements || [])
+    <hr class="section-divider" />
+
+    <section class="section-block">
+      <div class="row-between">
+        <h3 class="section-kicker">里程碑徽章</h3>
+        <span class="muted tabular">已解锁 ${unlockedCount} / ${achievements.length}</span>
+      </div>
+      <div class="medal-grid">
+        ${achievements
           .map(
             (a) => `
-          <div class="achievement-tile ${a.unlocked ? "unlocked" : ""}">
-            <span class="skill-icon ${a.unlocked ? a.tone || "ochre" : ""}" style="width:32px;height:32px;border-radius:9px;">
-              ${icon(a.icon || "sparkles", 15)}
-            </span>
-            <div class="achievement-tile-copy">
-              <strong>${escapeHtml(a.title)}</strong>
-              <span>${a.unlocked ? "已解锁" : escapeHtml(a.desc)}</span>
+          <div class="medal-item ${a.unlocked ? "unlocked" : ""}" title="${escapeHtml(a.desc)}">
+            <div class="medal-disc">
+              ${icon(a.unlocked ? medalIconName(a.icon) : "lockFill", 22)}
             </div>
+            <strong class="medal-title">${escapeHtml(a.title)}</strong>
+            <span class="medal-desc">${a.unlocked ? "已解锁" : escapeHtml(a.desc)}</span>
           </div>
         `
           )
@@ -1806,31 +1879,32 @@ function renderWeekly() {
       </div>
     </section>
 
-    <section class="card">
-      <h3 class="section-title" style="margin-bottom:10px;">历史练习与微自省</h3>
-      <div style="display:flex;flex-direction:column;gap:10px;">
+    <hr class="section-divider" />
+
+    <section class="section-block">
+      <h3 class="section-kicker">历史练习与微自省</h3>
+      <div class="history-list">
         ${(w.recent_sessions || [])
           .map((s) => {
             const sc = (s.ai_feedback && s.ai_feedback.scores) || {};
             const m = modeUi(s.practice_type, "即兴练习");
             return `
-            <div class="card-muted" style="padding:11px 13px;">
-              <div class="top-bar" style="margin-bottom:4px;">
-                <span style="font-size:13px;font-weight:700;display:inline-flex;align-items:center;gap:6px;">
-                  ${icon(m.icon, 14)} ${escapeHtml(m.shortName)} · ${escapeHtml((s.prompt_payload && s.prompt_payload.title) || "即兴练习")}
-                </span>
-                <span class="muted tabular">${s.session_date}</span>
+            <div class="history-row">
+              <span class="history-avatar">${icon(m.icon, 17)}</span>
+              <div class="history-body">
+                <div class="history-title">${escapeHtml(m.shortName)} · ${escapeHtml((s.prompt_payload && s.prompt_payload.title) || "即兴练习")}</div>
+                <div class="history-scores tabular">
+                  流畅 ${sc.fluency ?? "-"} · 结构 ${sc.structure ?? "-"} · 气场 ${sc.presence ?? "-"} · 活力 ${sc.vocal_energy ?? "-"}
+                </div>
+                ${
+                  s.reflection_good || s.reflection_next_focus
+                    ? `<div class="history-note">
+                        亮点：${escapeHtml(s.reflection_good || "-")} · 下次：${escapeHtml(s.reflection_next_focus || "-")}
+                      </div>`
+                    : ""
+                }
               </div>
-              <div class="muted tabular" style="margin-bottom:5px;">
-                流畅 ${sc.fluency ?? "-"} · 结构 ${sc.structure ?? "-"} · 气场 ${sc.presence ?? "-"} · 活力 ${sc.vocal_energy ?? "-"}
-              </div>
-              ${
-                s.reflection_good || s.reflection_next_focus
-                  ? `<div style="font-size:12px;color:var(--ink-2);">
-                      亮点：${escapeHtml(s.reflection_good || "-")} &nbsp;|&nbsp; 下次：${escapeHtml(s.reflection_next_focus || "-")}
-                    </div>`
-                  : ""
-              }
+              <span class="history-date tabular">${s.session_date}</span>
             </div>
           `;
           })
@@ -1864,6 +1938,6 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
     await loadBootstrap();
     render();
   } catch (e) {
-    $root.innerHTML = `<div class="card"><h3>服务暂未连接</h3><p class="secondary">${escapeHtml(e.message)}</p></div>`;
+    $root.innerHTML = `<div class="empty-state"><h3>服务暂未连接</h3><p>${escapeHtml(e.message)}</p></div>`;
   }
 })();

@@ -463,6 +463,7 @@ async def evaluate_warmup(
             "xp_gains": xp_award["xp_gains"],
             "dimension_label": xp_award["dimension_label"],
             "gain": xp_award["gain"],
+            "amethyst_reward": xp_award["amethyst_reward"],
             "profile": xp_award["profile"],
             "latency_model": db.get_latency_model(engine),
         }
@@ -918,6 +919,7 @@ async def evaluate_practice(
         "highlight_clip_url": hi_url,
         "improve_clip_url": imp_url,
         "xp_gains": saved["xp_gains"],
+        "amethyst_reward": saved["amethyst_reward"],
         "profile": saved["profile"],
         "latency_model": db.get_latency_model(asr_res["engine"]),
         "elapsed_ms": elapsed_ms,

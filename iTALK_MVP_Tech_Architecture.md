@@ -1,6 +1,6 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-19` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片与外挂式测试模式`  
+> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-19` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、外挂式测试模式与道具经济体系`  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
 > **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 
@@ -234,13 +234,18 @@ create table profiles (
   nickname text default '即席练习者',
   current_streak int default 0,
   longest_streak int default 0,
-  streak_freeze_left int default 1,       -- 每周1次免断签卡
+  streak_freeze_left int default 1,       -- 免断签盾牌（开局赠送1个，最多持有2个）
   xp_agility int default 0,               -- 临场敏捷度
   xp_structure int default 0,             -- 逻辑结构力
   xp_composure int default 0,             -- 控场稳健度
   last_practice_date text,
   daily_quota_used int default 0,
   quota_reset_date text,
+  amethysts int default 5,                -- 紫水晶余额（开局赠送5枚，即席能力值每次整数上升+5枚）
+  energy int default 5,                   -- 当前能量值（上限5/5，每天24:00自动充满）
+  energy_reset_date text,                 -- 能量值最近重置日期（YYYY-MM-DD）
+  ability_reward_level int default 1,     -- 已结算紫水晶奖励的即席能力值整数阶位
+  streak_protected_date text,             -- 最近一次免断签盾牌自动保护日期（防同日重复扣减）
   created_at text default current_timestamp
 );
 
@@ -306,6 +311,11 @@ create table analysis_timings (
 );
 ```
 
+- **即席能力值、紫水晶、能量值与免断签盾牌经济系统（`db.py` + `main.py`）**：
+  - **兼容迁移**：`init_db()` 对既有 SQLite `profiles` 自动执行幂等 `ALTER TABLE` 增量迁移，补齐 `amethysts`、`energy`、`energy_reset_date`、`ability_reward_level`、`streak_protected_date` 字段。
+  - **即席能力值与紫水晶奖励**：定义 `ability_score = round(( (1 + xp_agility/100) + (1 + xp_structure/100) + (1 + xp_composure/100) ) / 3, 1)`（保留 1 位小数）；开局默认赠送 `5` 枚紫水晶；每次热身或实战 XP 增长使 `floor(ability_score)` 超过 `ability_reward_level` 时，每上升 1 整数级自动奖励 `+5` 枚紫水晶并更新 `ability_reward_level`（杜绝重复发放）。
+  - **能量值每日 24:00 充满与开练即扣**：上限 `5/5`，每日零点跨日（`energy_reset_date != today`）在 `_reconcile_daily_state()` 中自动恢复至 `5/5`（前端同步内置日期跨天监听）；用户点击开始 3 分钟练习时调用 `POST /api/practice/start` 原子扣除 `5` 点能量（无论是否完成均不退还），若能量 `< 5` 返回 `409` 并拦截开练。
+  - **免断签盾牌自动守护与商城兑换（`POST /api/shop/purchase`）**：开局赠送 `1` 个、持有上限 `2` 个；跨日遗漏打卡（`delta >= 2`）时由 `_reconcile_daily_state()` 自动消耗对应数量盾牌并记录 `streak_protected_date` 保住连胜。`POST /api/shop/purchase` 支持 `energy`（紫水晶 `1:1` 补充，不得超过 `5/5`）与 `streak_shield`（`5` 紫水晶/个，不得超过 `2/2`）。测试台同步提供 `POST /api/test/profile-tune` 用于沙盒快捷调参。
 - **热身即时 XP 与成就判定**：`evaluate_warmup()` 完成后立即调用 `award_warmup_xp()` 发放阶段 XP；`POST /api/sessions/{session_id}/reflect` 触发 `evaluate_and_unlock_achievements()` 检查 5 项 MVP 里程碑（`first_loop`、`zero_apology`、`high_score_85`、`streak_3`、`streak_7`）并去重落库。
 - **自适应等待倒计时预估模型（Bayesian-Damped EWMA）**：
   - 按 `(task_type, asr_engine)` 维护线性先验 `T_prior(audio_s) = base_s + per_audio_s * audio_s`（区分 `qwen3.8-omni-flash` 与 `stepaudio-2.5-asr`）。
@@ -313,7 +323,7 @@ create table analysis_timings (
 - **每日换一换接口**：`POST /api/daily-combo/reroll` 校验当日 `reroll_count < 1`，随机抽取不同于当前科目的 30s 热身与 90s 实战组合并持久化（超限返回 `409`）；`GET /api/bootstrap` 同步返回当日覆盖组合与 `reroll_remaining`。
 - **测试模式与沙盒数据隔离（`test_support.py`）**：
   - 所有标准业务接口通过请求头 `X-iTALK-User-Id` 支持多账号隔离（受 `ITALK_ALLOW_TEST_MODE` 控制，本地原型默认开启，线上可通过 `ITALK_ALLOW_TEST_MODE=0` 关闭）。测试模式默认指向 `test-sandbox-user`，使测试操作走**完全一致的生产接口与持久化逻辑**，同时与正式账号 `local-mvp-user` 的记录、连胜、成就与切片文件完全隔离。
-  - 新增测试台专用接口：`GET /test`（307 跳转 `/?test=1`）、`GET /api/test/catalog`（返回 `curriculum.py` 未抽样完整题库与随机词池）、`POST /api/test/build-combo`（按指定模式/随机项/自定义参数构建标准用户负载并可选写入当日组合且不消耗换一换次数）、`POST /api/test/synthesize-speech`（安全通过 UTF-8 临时文件调用 Windows SAPI 或节奏波形兜底合成 16kHz Mono WAV，支持句间精确静音插顿）、`POST /api/test/seed`（注入 `fresh` / `completed_today` / `streak_2_ready` / `streak_6_ready` / `weekly_rich` 沙盒场景）、`POST /api/test/reset`（重置换一换次数或清空数据，清空正式账号强制 `confirm_production=true` 保护）及 `POST /api/test/mock-preview`（零 API 成本 UI 状态预览）。
+  - 新增测试台专用接口：`GET /test`（307 跳转 `/?test=1`）、`GET /api/test/catalog`（返回 `curriculum.py` 未抽样完整题库与随机词池）、`POST /api/test/build-combo`（按指定模式/随机项/自定义参数构建标准用户负载并可选写入当日组合且不消耗换一换次数）、`POST /api/test/synthesize-speech`（安全通过 UTF-8 临时文件调用 Windows SAPI 或节奏波形兜底合成 16kHz Mono WAV，支持句间精确静音插顿）、`POST /api/test/seed`（注入 `fresh` / `completed_today` / `streak_2_ready` / `streak_6_ready` / `weekly_rich` 沙盒场景）、`POST /api/test/profile-tune`（沙盒经济原子调参：支持 `energy`、`amethysts_delta`、`streak_freeze_left`、`xp_delta` 触发整数进阶发水晶）、`POST /api/test/reset`（重置换一换次数或清空数据，清空正式账号强制 `confirm_production=true` 保护）及 `POST /api/test/mock-preview`（零 API 成本 UI 状态预览）。
 - **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段自适应时长切片（`.wav`）。
 
 ---

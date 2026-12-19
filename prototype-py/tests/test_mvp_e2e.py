@@ -692,3 +692,219 @@ def test_test_mode_synthesis_and_mock_preview(tmp_path: Path):
     finally:
         db.DB_PATH = orig_db
         db.CLIPS_DIR = orig_clips
+
+
+def test_economy_energy_amethysts_shields_and_migration(tmp_path: Path):
+    """Verify ability score, +5 amethyst level-up rewards, energy deduction/24:00 refill, shop limits, auto-shield & legacy migration."""
+    import sqlite3
+    from datetime import date, timedelta
+
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_economy.db"
+    db.CLIPS_DIR = tmp_path / "clips_economy"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+
+    try:
+        # 1. Legacy schema migration safety check (pre-v3.2 table without economy columns)
+        with sqlite3.connect(db.DB_PATH) as conn:
+            conn.execute(
+                """
+                CREATE TABLE profiles (
+                  id TEXT PRIMARY KEY,
+                  nickname TEXT DEFAULT '即席练习者',
+                  current_streak INT DEFAULT 0,
+                  longest_streak INT DEFAULT 0,
+                  streak_freeze_left INT DEFAULT 1,
+                  xp_agility INT DEFAULT 0,
+                  xp_structure INT DEFAULT 0,
+                  xp_composure INT DEFAULT 0,
+                  last_practice_date TEXT,
+                  daily_quota_used INT DEFAULT 0,
+                  quota_reset_date TEXT,
+                  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                "INSERT INTO profiles (id, xp_agility, xp_structure, xp_composure) VALUES (?, 30, 30, 30)",
+                (db.DEFAULT_USER_ID,),
+            )
+            conn.commit()
+
+        db.init_db()
+        migrated = db.get_profile()
+        assert migrated["amethysts"] == 5
+        assert migrated["energy"] == 5
+        assert migrated["streak_freeze_left"] == 1
+        assert migrated["ability_score"] == 1.3
+        assert migrated["ability_reward_level"] == 1
+
+        # Reset to clean fresh state for full economy flow testing
+        db.reset_local_data()
+        with TestClient(app) as client:
+            # 2. Opening gifts & bootstrap payload
+            boot = client.get("/api/bootstrap").json()
+            p0 = boot["profile"]
+            assert p0["amethysts"] == 5
+            assert p0["energy"] == 5
+            assert p0["energy_max"] == 5
+            assert p0["streak_freeze_left"] == 1
+            assert p0["streak_freeze_max"] == 2
+            assert p0["ability_score"] == 1.0
+            assert len(boot["shop_items"]) == 2
+
+            # 3. Clicking Start deducts 5 energy immediately; insufficient energy blocks start with 409
+            s1 = client.post("/api/practice/start")
+            assert s1.status_code == 200, s1.text
+            assert s1.json()["energy_spent"] == 5
+            assert s1.json()["profile"]["energy"] == 0
+
+            s2 = client.post("/api/practice/start")
+            assert s2.status_code == 409
+
+            # 4. Buying energy 1:1 with amethysts (partial + full) & rejecting overflow / insufficient amethysts
+            buy_e2 = client.post("/api/shop/purchase", json={"item_key": "energy", "quantity": 2})
+            assert buy_e2.status_code == 200, buy_e2.text
+            assert buy_e2.json()["cost"] == 2
+            assert buy_e2.json()["profile"]["energy"] == 2
+            assert buy_e2.json()["profile"]["amethysts"] == 3
+
+            # Overflow above 5 rejected
+            buy_over = client.post("/api/shop/purchase", json={"item_key": "energy", "quantity": 4})
+            assert buy_over.status_code == 400
+
+            # Buy remaining 3 energy with remaining 3 amethysts -> 5/5 energy, 0 amethysts
+            buy_e3 = client.post("/api/shop/purchase", json={"item_key": "energy", "quantity": 3})
+            assert buy_e3.status_code == 200
+            assert buy_e3.json()["profile"]["energy"] == 5
+            assert buy_e3.json()["profile"]["amethysts"] == 0
+
+            # Insufficient amethysts for shield rejected
+            buy_shield_poor = client.post("/api/shop/purchase", json={"item_key": "streak_shield", "quantity": 1})
+            assert buy_shield_poor.status_code == 400
+
+            # 5. Ability integer level-up grants +5 amethysts (1.x -> 2.0) and never double-awards
+            with db.get_conn() as conn:
+                conn.execute(
+                    "UPDATE profiles SET xp_agility = 96, xp_structure = 96, xp_composure = 96 WHERE id = ?",
+                    (db.DEFAULT_USER_ID,),
+                )
+                conn.commit()
+            assert db.get_profile()["ability_score"] == 2.0 or db.get_profile()["ability_score"] == 1.9
+            # Set to 90, 90, 90 -> 1.9, then award warmup XP -> crosses 2.0 -> +5 amethysts!
+            with db.get_conn() as conn:
+                conn.execute(
+                    "UPDATE profiles SET xp_agility = 90, xp_structure = 90, xp_composure = 90, ability_reward_level = 1, amethysts = 0 WHERE id = ?",
+                    (db.DEFAULT_USER_ID,),
+                )
+                conn.commit()
+            assert db.get_profile()["ability_score"] == 1.9
+            w_res = db.award_warmup_xp("M01", 96)  # +8 agility -> sum=278 -> avg=1.926 -> 1.9 (not yet 2.0)
+            assert w_res["amethyst_reward"]["amethyst_gained"] == 0
+            assert w_res["profile"]["amethysts"] == 0
+
+            # Push past 2.0 via practice session (+~60 total XP -> ~2.1)
+            saved = db.save_practice_session(
+                practice_type="M07",
+                prompt_payload={"title": "Level up test"},
+                transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 3000, "text": "Hello"}],
+                acoustic_summary={"duration_s": 3.0},
+                ai_feedback={"scores": {"fluency": 85, "structure": 85, "presence": 85, "vocal_energy": 85}},
+                highlight_clip_url=None,
+                improve_clip_url=None,
+            )
+            assert saved["amethyst_reward"]["ability_level_up"] is True
+            assert saved["amethyst_reward"]["amethyst_gained"] == 5
+            assert saved["amethyst_reward"]["new_int"] == 2
+            assert saved["profile"]["amethysts"] == 5
+            assert saved["profile"]["ability_score"] >= 2.0
+
+            # Another warmup still in 2.x must NOT double-award
+            w_res2 = db.award_warmup_xp("M24", 90)
+            assert w_res2["amethyst_reward"]["amethyst_gained"] == 0
+            assert w_res2["profile"]["amethysts"] == 5
+
+            # 6. Purchase Streak Shield for 5 amethysts (1 -> 2), then max cap (2/2) blocks buying more
+            buy_sh = client.post("/api/shop/purchase", json={"item_key": "streak_shield", "quantity": 1})
+            assert buy_sh.status_code == 200, buy_sh.text
+            assert buy_sh.json()["profile"]["streak_freeze_left"] == 2
+            assert buy_sh.json()["profile"]["amethysts"] == 0
+
+            # Give 10 amethysts and confirm max cap of 2 shields is strictly enforced
+            with db.get_conn() as conn:
+                conn.execute("UPDATE profiles SET amethysts = 10 WHERE id = ?", (db.DEFAULT_USER_ID,))
+                conn.commit()
+            buy_sh_cap = client.post("/api/shop/purchase", json={"item_key": "streak_shield", "quantity": 1})
+            assert buy_sh_cap.status_code == 400
+
+            # 7. Daily 24:00 energy auto-refill check
+            s_drain = client.post("/api/practice/start")
+            assert s_drain.status_code == 200
+            assert db.get_profile()["energy"] == 0
+            tomorrow = date.today() + timedelta(days=1)
+            p_tomorrow = db.get_profile(today=tomorrow)
+            assert p_tomorrow["energy"] == 5
+            assert p_tomorrow["energy_reset_date"] == tomorrow.isoformat()
+
+            # 8. Automatic Streak Shield protection (2 shields cover 2 consecutive missed days!)
+            base_day = date.today() - timedelta(days=3)
+            with db.get_conn() as conn:
+                conn.execute(
+                    """
+                    UPDATE profiles
+                    SET current_streak = 5, longest_streak = 5,
+                        streak_freeze_left = 2, streak_protected_date = NULL,
+                        last_practice_date = ?
+                    WHERE id = ?
+                    """,
+                    (base_day.isoformat(), db.DEFAULT_USER_ID),
+                )
+                conn.commit()
+            # Missed 2 full days -> 2 shields automatically consumed, streak stays 5!
+            p_saved = db.get_profile()
+            assert p_saved["current_streak"] == 5
+            assert p_saved["streak_freeze_left"] == 0
+            # Re-fetching same day is idempotent
+            p_saved2 = db.get_profile()
+            assert p_saved2["current_streak"] == 5
+            assert p_saved2["streak_freeze_left"] == 0
+
+            # Missing 2 days with only 1 shield breaks the streak
+            with db.get_conn() as conn:
+                conn.execute(
+                    """
+                    UPDATE profiles
+                    SET current_streak = 5, streak_freeze_left = 1,
+                        streak_protected_date = NULL, last_practice_date = ?
+                    WHERE id = ?
+                    """,
+                    (base_day.isoformat(), db.DEFAULT_USER_ID),
+                )
+                conn.commit()
+            p_broken = db.get_profile()
+            assert p_broken["current_streak"] == 0
+            assert p_broken["streak_freeze_left"] == 0
+
+            # 9. Test Mode sandbox profile-tune API (energy, atomic amethysts_delta, shield, xp_delta integer reward)
+            db.reset_local_data(user_id=db.TEST_SANDBOX_USER_ID)
+            t1 = client.post("/api/test/profile-tune", json={"energy": 0})
+            assert t1.status_code == 200 and t1.json()["profile"]["energy"] == 0
+            t2 = client.post("/api/test/profile-tune", json={"energy": 5})
+            assert t2.status_code == 200 and t2.json()["profile"]["energy"] == 5
+            t3 = client.post("/api/test/profile-tune", json={"amethysts_delta": 5})
+            assert t3.status_code == 200 and t3.json()["profile"]["amethysts"] == 10
+            t4 = client.post("/api/test/profile-tune", json={"streak_freeze_left": 0})
+            assert t4.status_code == 200 and t4.json()["profile"]["streak_freeze_left"] == 0
+            # Two +50 XP pushes (1.0 -> 1.5 -> 2.0) must trigger +5 amethyst integer reward!
+            t5 = client.post("/api/test/profile-tune", json={"xp_delta": 50})
+            assert t5.status_code == 200
+            assert t5.json()["profile"]["ability_score"] == 1.5
+            assert t5.json()["amethyst_reward"]["amethyst_gained"] == 0
+            t6 = client.post("/api/test/profile-tune", json={"xp_delta": 50})
+            assert t6.status_code == 200
+            assert t6.json()["profile"]["ability_score"] == 2.0
+            assert t6.json()["amethyst_reward"]["amethyst_gained"] == 5
+            assert t6.json()["profile"]["amethysts"] == 15
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips

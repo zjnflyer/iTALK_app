@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -18,18 +19,58 @@ DB_PATH = DATA_DIR / "italk.db"
 DEFAULT_USER_ID = "local-mvp-user"
 TEST_SANDBOX_USER_ID = "test-sandbox-user"
 
+# Gamification & Item Economy Constants
+ENERGY_MAX = 5
+PRACTICE_ENERGY_COST = 5
+AMETHYST_START_GIFT = 5
+AMETHYST_LEVEL_UP_REWARD = 5
+SHIELD_START_GIFT = 1
+SHIELD_MAX = 2
+SHIELD_PRICE = 5
+ENERGY_PRICE_PER_POINT = 1
 
-def _ensure_profile(conn: sqlite3.Connection, user_id: str) -> None:
+
+def compute_ability_metrics(
+    xp_agility: int,
+    xp_structure: int,
+    xp_composure: int,
+) -> dict[str, Any]:
+    """Compute Impromptu Ability Score = average of the 3 expression abilities (1 decimal place)."""
+    ag = 1.0 + max(0, int(xp_agility or 0)) / 100.0
+    st = 1.0 + max(0, int(xp_structure or 0)) / 100.0
+    co = 1.0 + max(0, int(xp_composure or 0)) / 100.0
+    score = round((ag + st + co) / 3.0, 1)
+    ability_int = int(math.floor(score + 1e-9))
+    progress = round(max(0.0, min(0.99, score - ability_int)), 2)
+    return {
+        "ability_score": score,
+        "ability_int": ability_int,
+        "next_ability_int": ability_int + 1,
+        "ability_progress": progress,
+    }
+
+
+def _ensure_profile(conn: sqlite3.Connection, user_id: str, today: date | None = None) -> None:
     nickname = "测试沙盒" if user_id == TEST_SANDBOX_USER_ID else "即席练习者"
+    today_str = (today or date.today()).isoformat()
     conn.execute(
         """
         INSERT OR IGNORE INTO profiles (
           id, nickname, current_streak, longest_streak, streak_freeze_left,
-          xp_agility, xp_structure, xp_composure, quota_reset_date
+          xp_agility, xp_structure, xp_composure, quota_reset_date,
+          amethysts, energy, energy_reset_date, ability_reward_level, streak_protected_date
         )
-        VALUES (?, ?, 0, 0, 1, 0, 0, 0, ?)
+        VALUES (?, ?, 0, 0, ?, 0, 0, 0, ?, ?, ?, ?, 1, NULL)
         """,
-        (user_id, nickname, date.today().isoformat()),
+        (
+            user_id,
+            nickname,
+            SHIELD_START_GIFT,
+            today_str,
+            AMETHYST_START_GIFT,
+            ENERGY_MAX,
+            today_str,
+        ),
     )
 
 
@@ -65,6 +106,11 @@ def init_db() -> None:
               last_practice_date TEXT,
               daily_quota_used INT DEFAULT 0,
               quota_reset_date TEXT,
+              amethysts INT DEFAULT 5,
+              energy INT DEFAULT 5,
+              energy_reset_date TEXT,
+              ability_reward_level INT DEFAULT 1,
+              streak_protected_date TEXT,
               created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
 
@@ -125,41 +171,400 @@ def init_db() -> None:
             );
             """
         )
-        cur = conn.execute("SELECT id FROM profiles WHERE id = ?", (DEFAULT_USER_ID,))
-        if cur.fetchone() is None:
-            conn.execute(
-                """
-                INSERT INTO profiles (id, nickname, current_streak, longest_streak, streak_freeze_left,
-                                      xp_agility, xp_structure, xp_composure, quota_reset_date)
-                VALUES (?, ?, 0, 0, 1, 0, 0, 0, ?)
-                """,
-                (DEFAULT_USER_ID, "即席练习者", date.today().isoformat()),
-            )
+        # Safe idempotent migration for existing SQLite databases
+        existing_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(profiles)").fetchall()
+        }
+        migrations: list[tuple[str, str]] = [
+            ("amethysts", f"ALTER TABLE profiles ADD COLUMN amethysts INT DEFAULT {AMETHYST_START_GIFT}"),
+            ("energy", f"ALTER TABLE profiles ADD COLUMN energy INT DEFAULT {ENERGY_MAX}"),
+            ("energy_reset_date", "ALTER TABLE profiles ADD COLUMN energy_reset_date TEXT"),
+            ("ability_reward_level", "ALTER TABLE profiles ADD COLUMN ability_reward_level INT DEFAULT 1"),
+            ("streak_protected_date", "ALTER TABLE profiles ADD COLUMN streak_protected_date TEXT"),
+        ]
+        migrated_any = False
+        for col_name, ddl in migrations:
+            if col_name not in existing_cols:
+                conn.execute(ddl)
+                migrated_any = True
+
+        today_str = date.today().isoformat()
+        if migrated_any:
+            rows = conn.execute(
+                "SELECT id, xp_agility, xp_structure, xp_composure, amethysts, energy, energy_reset_date, ability_reward_level, streak_freeze_left FROM profiles"
+            ).fetchall()
+            for r in rows:
+                ab = compute_ability_metrics(r["xp_agility"], r["xp_structure"], r["xp_composure"])
+                conn.execute(
+                    """
+                    UPDATE profiles
+                    SET amethysts = COALESCE(amethysts, ?),
+                        energy = COALESCE(energy, ?),
+                        energy_reset_date = COALESCE(energy_reset_date, ?),
+                        ability_reward_level = COALESCE(ability_reward_level, ?),
+                        streak_freeze_left = MIN(?, MAX(0, COALESCE(streak_freeze_left, ?)))
+                    WHERE id = ?
+                    """,
+                    (
+                        AMETHYST_START_GIFT,
+                        ENERGY_MAX,
+                        today_str,
+                        ab["ability_int"],
+                        SHIELD_MAX,
+                        SHIELD_START_GIFT,
+                        r["id"],
+                    ),
+                )
+
+        _ensure_profile(conn, DEFAULT_USER_ID)
         conn.commit()
 
 
-def get_profile(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
+def _reconcile_daily_state(
+    conn: sqlite3.Connection,
+    user_id: str,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Ensure profile exists, refill daily 24:00 energy, and apply automatic streak-shield protection."""
+    now_date = today or date.today()
+    today_str = now_date.isoformat()
+    _ensure_profile(conn, user_id, today=now_date)
+    row = conn.execute("SELECT * FROM profiles WHERE id = ?", (user_id,)).fetchone()
+    p = dict(row)
+
+    updates: dict[str, Any] = {}
+
+    # 1. Daily 24:00 automatic full energy refill (5/5)
+    energy = int(p.get("energy") if p.get("energy") is not None else ENERGY_MAX)
+    energy_reset_date = p.get("energy_reset_date")
+    if energy_reset_date != today_str:
+        energy = ENERGY_MAX
+        updates["energy"] = energy
+        updates["energy_reset_date"] = today_str
+    elif energy < 0 or energy > ENERGY_MAX:
+        energy = max(0, min(ENERGY_MAX, energy))
+        updates["energy"] = energy
+
+    # 2. Guard amethyst / shield / ability_reward_level defaults
+    if p.get("amethysts") is None:
+        updates["amethysts"] = AMETHYST_START_GIFT
+    freeze_left = max(0, min(SHIELD_MAX, int(p.get("streak_freeze_left") or 0)))
+    if freeze_left != p.get("streak_freeze_left"):
+        updates["streak_freeze_left"] = freeze_left
+
+    ab = compute_ability_metrics(
+        p.get("xp_agility") or 0,
+        p.get("xp_structure") or 0,
+        p.get("xp_composure") or 0,
+    )
+    if p.get("ability_reward_level") is None:
+        updates["ability_reward_level"] = ab["ability_int"]
+
+    # 3. Automatic Streak Shield protection for missed full days before today
+    streak = int(p.get("current_streak") or 0)
+    last_date_str = p.get("last_practice_date")
+    protected_date_str = p.get("streak_protected_date")
+    if streak > 0 and last_date_str:
+        anchor_str = (
+            max(last_date_str, protected_date_str)
+            if protected_date_str
+            else last_date_str
+        )
+        try:
+            anchor_dt = date.fromisoformat(anchor_str)
+        except ValueError:
+            anchor_dt = now_date
+        delta = (now_date - anchor_dt).days
+        if delta >= 2:
+            missed_days = delta - 1
+            if freeze_left >= missed_days:
+                freeze_left -= missed_days
+                updates["streak_freeze_left"] = freeze_left
+                updates["streak_protected_date"] = (now_date - timedelta(days=1)).isoformat()
+            else:
+                # Available shields protected earlier missed day(s), remaining unprotected day(s) broke the streak
+                updates["streak_freeze_left"] = 0
+                updates["current_streak"] = 0
+                updates["streak_protected_date"] = None
+
+    if updates:
+        set_clause = ", ".join(f"{k} = ?" for k in updates)
+        conn.execute(
+            f"UPDATE profiles SET {set_clause} WHERE id = ?",
+            (*updates.values(), user_id),
+        )
+        p.update(updates)
+    return p
+
+
+def _apply_ability_amethyst_reward(
+    conn: sqlite3.Connection,
+    user_id: str,
+) -> dict[str, Any]:
+    """Award +5 amethysts each time the integer part of Impromptu Ability Score rises."""
+    row = conn.execute(
+        "SELECT xp_agility, xp_structure, xp_composure, amethysts, ability_reward_level FROM profiles WHERE id = ?",
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return {"amethyst_gained": 0, "ability_level_up": False, "old_int": 1, "new_int": 1}
+
+    ab = compute_ability_metrics(row["xp_agility"], row["xp_structure"], row["xp_composure"])
+    old_int = max(1, int(row["ability_reward_level"] or 1))
+    new_int = ab["ability_int"]
+    if new_int > old_int:
+        levels_up = new_int - old_int
+        gained = levels_up * AMETHYST_LEVEL_UP_REWARD
+        conn.execute(
+            """
+            UPDATE profiles
+            SET amethysts = COALESCE(amethysts, 0) + ?,
+                ability_reward_level = ?
+            WHERE id = ?
+            """,
+            (gained, new_int, user_id),
+        )
+        return {
+            "amethyst_gained": gained,
+            "ability_level_up": True,
+            "old_int": old_int,
+            "new_int": new_int,
+            "ability_score": ab["ability_score"],
+        }
+    return {
+        "amethyst_gained": 0,
+        "ability_level_up": False,
+        "old_int": old_int,
+        "new_int": old_int,
+        "ability_score": ab["ability_score"],
+    }
+
+
+def _enrich_profile(
+    conn: sqlite3.Connection,
+    profile: dict[str, Any],
+    user_id: str,
+    today: date | None = None,
+) -> dict[str, Any]:
+    today_str = (today or date.today()).isoformat()
+    completed_today = (
+        conn.execute(
+            "SELECT COUNT(*) FROM practice_sessions WHERE user_id = ? AND session_date = ?",
+            (user_id, today_str),
+        ).fetchone()[0]
+        > 0
+    )
+    ab = compute_ability_metrics(
+        profile.get("xp_agility") or 0,
+        profile.get("xp_structure") or 0,
+        profile.get("xp_composure") or 0,
+    )
+    profile["completed_today"] = completed_today
+    profile["amethysts"] = max(0, int(profile.get("amethysts") if profile.get("amethysts") is not None else AMETHYST_START_GIFT))
+    profile["energy"] = max(0, min(ENERGY_MAX, int(profile.get("energy") if profile.get("energy") is not None else ENERGY_MAX)))
+    profile["energy_max"] = ENERGY_MAX
+    profile["practice_energy_cost"] = PRACTICE_ENERGY_COST
+    profile["streak_freeze_left"] = max(0, min(SHIELD_MAX, int(profile.get("streak_freeze_left") or 0)))
+    profile["streak_freeze_max"] = SHIELD_MAX
+    profile["ability_score"] = ab["ability_score"]
+    profile["ability_int"] = ab["ability_int"]
+    profile["next_ability_int"] = ab["next_ability_int"]
+    profile["ability_progress"] = ab["ability_progress"]
+    profile["levels"] = {
+        "agility": _xp_to_level(profile["xp_agility"]),
+        "structure": _xp_to_level(profile["xp_structure"]),
+        "composure": _xp_to_level(profile["xp_composure"]),
+    }
+    return profile
+
+
+def get_profile(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
     init_db()
     with get_conn() as conn:
-        _ensure_profile(conn, user_id)
+        profile = _reconcile_daily_state(conn, user_id, today=today)
         conn.commit()
-        row = conn.execute("SELECT * FROM profiles WHERE id = ?", (user_id,)).fetchone()
-        profile = dict(row)
-        today_str = date.today().isoformat()
-        completed_today = (
-            conn.execute(
-                "SELECT COUNT(*) FROM practice_sessions WHERE user_id = ? AND session_date = ?",
-                (user_id, today_str),
-            ).fetchone()[0]
-            > 0
+        return _enrich_profile(conn, profile, user_id, today=today)
+
+
+def list_shop_items(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    profile: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    p = profile if profile is not None else get_profile(user_id)
+    energy = int(p.get("energy", ENERGY_MAX))
+    shields = int(p.get("streak_freeze_left", SHIELD_START_GIFT))
+    return [
+        {
+            "key": "energy",
+            "name": "能量值",
+            "owned": energy,
+            "max_owned": ENERGY_MAX,
+            "price": ENERGY_PRICE_PER_POINT,
+            "unit_label": "点",
+            "can_buy": energy < ENERGY_MAX,
+            "summary": "每次 3 分钟练习消耗 5 点，每天 24:00 自动充满",
+            "detail": "可用紫水晶 1:1 购买补充能量值，上限 5/5。",
+        },
+        {
+            "key": "streak_shield",
+            "name": "免断签盾牌",
+            "owned": shields,
+            "max_owned": SHIELD_MAX,
+            "price": SHIELD_PRICE,
+            "unit_label": "个",
+            "can_buy": shields < SHIELD_MAX,
+            "summary": "遗漏打卡日自动免断签 1 天，守护连续记录",
+            "detail": "开局赠送 1 个，最多同时持有 2 个，可用 5 紫水晶购买。",
+        },
+    ]
+
+
+def consume_practice_energy(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    cost: int = PRACTICE_ENERGY_COST,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Atomically deduct energy when the user clicks Start on a 3-minute practice."""
+    init_db()
+    with get_conn() as conn:
+        p = _reconcile_daily_state(conn, user_id, today=today)
+        current_energy = int(p.get("energy") or 0)
+        if current_energy < cost:
+            conn.commit()
+            raise ValueError(
+                f"能量值不足（当前 {current_energy}/{ENERGY_MAX}），开始一次 3 分钟练习需消耗 {cost} 点能量。"
+            )
+        conn.execute(
+            "UPDATE profiles SET energy = energy - ? WHERE id = ?",
+            (cost, user_id),
         )
-        profile["completed_today"] = completed_today
-        profile["levels"] = {
-            "agility": _xp_to_level(profile["xp_agility"]),
-            "structure": _xp_to_level(profile["xp_structure"]),
-            "composure": _xp_to_level(profile["xp_composure"]),
-        }
-        return profile
+        conn.commit()
+    updated_profile = get_profile(user_id, today=today)
+    return {
+        "started": True,
+        "energy_spent": cost,
+        "profile": updated_profile,
+        "shop_items": list_shop_items(user_id, profile=updated_profile),
+    }
+
+
+def purchase_item(
+    item_key: str,
+    quantity: int = 1,
+    *,
+    user_id: str = DEFAULT_USER_ID,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Purchase energy (1:1) or streak shield (5 amethysts, max 2) using amethysts."""
+    init_db()
+    qty = int(quantity)
+    if qty < 1:
+        raise ValueError("购买数量必须大于 0。")
+
+    with get_conn() as conn:
+        p = _reconcile_daily_state(conn, user_id, today=today)
+        amethysts = int(p.get("amethysts") or 0)
+
+        if item_key == "energy":
+            current_energy = int(p.get("energy") or 0)
+            missing = ENERGY_MAX - current_energy
+            if missing <= 0:
+                conn.commit()
+                raise ValueError(f"当前能量值已满（{ENERGY_MAX}/{ENERGY_MAX}），无需购买。")
+            if qty > missing:
+                conn.commit()
+                raise ValueError(f"最多还可补充 {missing} 点能量值。")
+            cost = qty * ENERGY_PRICE_PER_POINT
+            if amethysts < cost:
+                conn.commit()
+                raise ValueError(f"紫水晶不足：需要 {cost} 枚，当前拥有 {amethysts} 枚。")
+            conn.execute(
+                "UPDATE profiles SET amethysts = amethysts - ?, energy = energy + ? WHERE id = ?",
+                (cost, qty, user_id),
+            )
+        elif item_key == "streak_shield":
+            current_shields = int(p.get("streak_freeze_left") or 0)
+            missing = SHIELD_MAX - current_shields
+            if missing <= 0:
+                conn.commit()
+                raise ValueError(f"免断签盾牌已达持有上限（{SHIELD_MAX}/{SHIELD_MAX}）。")
+            if qty > missing:
+                conn.commit()
+                raise ValueError(f"最多还可购买 {missing} 个免断签盾牌。")
+            cost = qty * SHIELD_PRICE
+            if amethysts < cost:
+                conn.commit()
+                raise ValueError(f"紫水晶不足：需要 {cost} 枚，当前拥有 {amethysts} 枚。")
+            conn.execute(
+                "UPDATE profiles SET amethysts = amethysts - ?, streak_freeze_left = streak_freeze_left + ? WHERE id = ?",
+                (cost, qty, user_id),
+            )
+        else:
+            conn.commit()
+            raise ValueError(f"未知道具类型：{item_key}")
+
+        conn.commit()
+
+    updated_profile = get_profile(user_id, today=today)
+    return {
+        "purchased": True,
+        "item_key": item_key,
+        "quantity": qty,
+        "cost": cost,
+        "profile": updated_profile,
+        "shop_items": list_shop_items(user_id, profile=updated_profile),
+    }
+
+
+def tune_profile_economy(
+    *,
+    user_id: str,
+    energy: int | None = None,
+    amethysts: int | None = None,
+    amethysts_delta: int | None = None,
+    streak_freeze_left: int | None = None,
+    xp_delta: int | None = None,
+) -> dict[str, Any]:
+    """Sandbox helper for Test Mode to quickly inspect energy, amethyst, shield, and ability level-up states."""
+    init_db()
+    amethyst_reward: dict[str, Any] = {"amethyst_gained": 0, "ability_level_up": False}
+    with get_conn() as conn:
+        p = _reconcile_daily_state(conn, user_id)
+        updates: dict[str, Any] = {}
+        if energy is not None:
+            updates["energy"] = max(0, min(ENERGY_MAX, int(energy)))
+            updates["energy_reset_date"] = date.today().isoformat()
+        if amethysts is not None:
+            updates["amethysts"] = max(0, int(amethysts))
+        elif amethysts_delta is not None:
+            cur_am = int(p.get("amethysts") if p.get("amethysts") is not None else AMETHYST_START_GIFT)
+            updates["amethysts"] = max(0, cur_am + int(amethysts_delta))
+        if streak_freeze_left is not None:
+            updates["streak_freeze_left"] = max(0, min(SHIELD_MAX, int(streak_freeze_left)))
+        if xp_delta is not None and int(xp_delta) != 0:
+            delta_each = int(xp_delta)
+            updates["xp_agility"] = max(0, int(p.get("xp_agility") or 0) + delta_each)
+            updates["xp_structure"] = max(0, int(p.get("xp_structure") or 0) + delta_each)
+            updates["xp_composure"] = max(0, int(p.get("xp_composure") or 0) + delta_each)
+        if updates:
+            set_clause = ", ".join(f"{k} = ?" for k in updates)
+            conn.execute(
+                f"UPDATE profiles SET {set_clause} WHERE id = ?",
+                (*updates.values(), user_id),
+            )
+            if xp_delta is not None and int(xp_delta) > 0:
+                amethyst_reward = _apply_ability_amethyst_reward(conn, user_id)
+            conn.commit()
+    return {
+        "profile": get_profile(user_id),
+        "amethyst_reward": amethyst_reward,
+    }
 
 
 def _xp_to_level(xp: int) -> dict[str, Any]:
@@ -204,7 +609,7 @@ def save_practice_session(
 
     init_db()
     with get_conn() as conn:
-        _ensure_profile(conn, user_id)
+        p = _reconcile_daily_state(conn, user_id, today=today)
         conn.execute(
             """
             INSERT INTO practice_sessions (
@@ -229,27 +634,27 @@ def save_practice_session(
             ),
         )
 
-        row = conn.execute("SELECT * FROM profiles WHERE id = ?", (user_id,)).fetchone()
-        p = dict(row)
         last_date_str = p.get("last_practice_date")
+        protected_date_str = p.get("streak_protected_date")
         streak = int(p.get("current_streak") or 0)
         longest = int(p.get("longest_streak") or 0)
         freeze_left = int(p.get("streak_freeze_left") or 0)
 
         if last_date_str == today_str:
             pass
-        elif last_date_str is None:
-            streak = 1
-        else:
-            last_dt = date.fromisoformat(last_date_str)
-            delta = (today - last_dt).days
+        elif streak > 0 and last_date_str is not None:
+            anchor_str = (
+                max(last_date_str, protected_date_str)
+                if protected_date_str
+                else last_date_str
+            )
+            delta = (today - date.fromisoformat(anchor_str)).days
             if delta == 1:
                 streak += 1
-            elif delta == 2 and freeze_left > 0:
-                streak += 1
-                freeze_left -= 1
             else:
                 streak = 1
+        else:
+            streak = 1
 
         longest = max(longest, streak)
         quota_used = int(p.get("daily_quota_used") or 0)
@@ -264,6 +669,7 @@ def save_practice_session(
             SET current_streak = ?,
                 longest_streak = ?,
                 streak_freeze_left = ?,
+                streak_protected_date = NULL,
                 xp_agility = xp_agility + ?,
                 xp_structure = xp_structure + ?,
                 xp_composure = xp_composure + ?,
@@ -285,6 +691,7 @@ def save_practice_session(
                 user_id,
             ),
         )
+        amethyst_reward = _apply_ability_amethyst_reward(conn, user_id)
         conn.commit()
 
     return {
@@ -294,7 +701,8 @@ def save_practice_session(
             "structure": structure_gain,
             "composure": composure_gain,
         },
-        "profile": get_profile(user_id),
+        "amethyst_reward": amethyst_reward,
+        "profile": get_profile(user_id, today=today),
     }
 
 
@@ -581,21 +989,34 @@ def reset_local_data(
         conn.execute("DELETE FROM user_achievements WHERE user_id = ?", (user_id,))
         if should_clear_timings:
             conn.execute("DELETE FROM analysis_timings")
+        today_iso = date.today().isoformat()
         conn.execute(
             """
             UPDATE profiles
             SET current_streak = 0,
                 longest_streak = 0,
-                streak_freeze_left = 1,
+                streak_freeze_left = ?,
+                streak_protected_date = NULL,
                 xp_agility = 0,
                 xp_structure = 0,
                 xp_composure = 0,
                 last_practice_date = NULL,
                 daily_quota_used = 0,
-                quota_reset_date = ?
+                quota_reset_date = ?,
+                amethysts = ?,
+                energy = ?,
+                energy_reset_date = ?,
+                ability_reward_level = 1
             WHERE id = ?
             """,
-            (date.today().isoformat(), user_id),
+            (
+                SHIELD_START_GIFT,
+                today_iso,
+                AMETHYST_START_GIFT,
+                ENERGY_MAX,
+                today_iso,
+                user_id,
+            ),
         )
         conn.commit()
     ensure_dirs()
@@ -666,11 +1087,12 @@ def award_warmup_xp(
 
     init_db()
     with get_conn() as conn:
-        _ensure_profile(conn, user_id)
+        _reconcile_daily_state(conn, user_id)
         conn.execute(
             f"UPDATE profiles SET {col} = {col} + ? WHERE id = ?",
             (gain, user_id),
         )
+        amethyst_reward = _apply_ability_amethyst_reward(conn, user_id)
         conn.commit()
 
     return {
@@ -682,6 +1104,7 @@ def award_warmup_xp(
         "primary_dimension": dim_key,
         "dimension_label": dim_label,
         "gain": gain,
+        "amethyst_reward": amethyst_reward,
         "profile": get_profile(user_id),
     }
 

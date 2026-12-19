@@ -52,6 +52,19 @@ class ReflectionRequest(BaseModel):
     reflection_next_focus: str = ""
 
 
+class PurchaseItemRequest(BaseModel):
+    item_key: str
+    quantity: int = 1
+
+
+class TestTuneProfileRequest(BaseModel):
+    energy: int | None = None
+    amethysts: int | None = None
+    amethysts_delta: int | None = None
+    streak_freeze_left: int | None = None
+    xp_delta: int | None = None
+
+
 class TestBuildComboRequest(BaseModel):
     warmup_code: str = "M01"
     warmup_item_id: str | None = None
@@ -143,8 +156,10 @@ async def bootstrap(user_id: str = Depends(_resolve_user_id)):
         daily_combo = curriculum.get_daily_combo()
         reroll_remaining = 1
     model_status = ai_clients.get_model_status()
+    profile = db.get_profile(user_id=user_id)
     return {
-        "profile": db.get_profile(user_id=user_id),
+        "profile": profile,
+        "shop_items": db.list_shop_items(user_id=user_id, profile=profile),
         "daily_combo": daily_combo,
         "reroll_remaining": reroll_remaining,
         "studio": curriculum.get_studio_catalog(),
@@ -158,6 +173,31 @@ async def bootstrap(user_id: str = Depends(_resolve_user_id)):
             "is_sandbox": user_id == db.TEST_SANDBOX_USER_ID,
         },
     }
+
+
+@app.post("/api/practice/start")
+async def start_daily_practice(user_id: str = Depends(_resolve_user_id)):
+    """Consume 5 energy immediately when user clicks Start on a 3-minute practice."""
+    try:
+        return db.consume_practice_energy(user_id=user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/api/shop/purchase")
+async def shop_purchase(
+    body: PurchaseItemRequest,
+    user_id: str = Depends(_resolve_user_id),
+):
+    """Purchase Energy (1:1) or Streak Shield (5 amethysts, max 2) with amethysts."""
+    try:
+        return db.purchase_item(
+            body.item_key,
+            body.quantity,
+            user_id=user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/daily-combo/reroll")
@@ -452,3 +492,26 @@ async def test_mock_preview(
         practice_payload=body.practice_payload,
         user_id=user_id,
     )
+
+
+@app.post("/api/test/profile-tune")
+async def test_profile_tune(
+    body: TestTuneProfileRequest,
+    _: None = Depends(_require_test_mode),
+):
+    tuned = db.tune_profile_economy(
+        user_id=db.TEST_SANDBOX_USER_ID,
+        energy=body.energy,
+        amethysts=body.amethysts,
+        amethysts_delta=body.amethysts_delta,
+        streak_freeze_left=body.streak_freeze_left,
+        xp_delta=body.xp_delta,
+    )
+    profile = tuned["profile"]
+    return {
+        "ok": True,
+        "profile": profile,
+        "amethyst_reward": tuned["amethyst_reward"],
+        "shop_items": db.list_shop_items(db.TEST_SANDBOX_USER_ID, profile=profile),
+        "summary": db.get_user_stats_summary(db.TEST_SANDBOX_USER_ID),
+    }

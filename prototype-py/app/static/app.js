@@ -4,13 +4,15 @@
    ========================================================================== */
 
 const state = {
-  tab: "home",          // home | weekly
-  view: "home",         // home | weekly | warmup | practice | feedback
+  tab: "home",          // home | weekly | mine
+  view: "home",         // home | weekly | mine | warmup | practice | feedback
   bootstrap: null,
   weekly: null,
   activeCombo: null,    // { warmup, practice }
   warmupResult: null,
   feedbackData: null,
+  lastPracticeAmethystReward: null,
+  lastKnownDate: "",
 
   // Recording runtime (Direct Web Audio -> 16kHz Mono PCM WAV, ffmpeg-free)
   stream: null,
@@ -42,6 +44,7 @@ const state = {
 };
 
 const $shell = document.getElementById("app-shell");
+const $topBar = document.getElementById("top-status-bar");
 const $root = document.getElementById("screen-root");
 const $nav = document.getElementById("bottom-nav");
 const $overlay = document.getElementById("analyzing-overlay");
@@ -49,6 +52,7 @@ const $overlayTitle = document.getElementById("analyzing-title");
 const $overlayStep = document.getElementById("analyzing-step");
 const $overlayCountdown = document.getElementById("analyzing-countdown");
 const $modalRoot = document.getElementById("reward-modal-root");
+const $sheetRoot = document.getElementById("sheet-modal-root");
 const $toast = document.getElementById("toast");
 
 /* ==========================================================================
@@ -140,6 +144,195 @@ function icon(name, size = 18, cls = "") {
   const path = ICONS[name] || ICONS.sparkles;
   const c = cls ? ` class="${cls}"` : "";
   return `<svg${c} viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+}
+
+/* ==========================================================================
+   DUOLINGO-INSPIRED CEL-SHADED CARTOON SVG ICONS (ORIGINAL ARTWORK)
+   Self-contained multi-facet flat-vector layers (zero SVG ID collisions).
+   ========================================================================== */
+
+function cartoonAmethyst(size = 24, showcase = false) {
+  const shadow = showcase
+    ? '<ellipse cx="32" cy="58.5" rx="18" ry="4.2" fill="#141413" opacity="0.16"/>'
+    : "";
+  const sideCrystal = showcase
+    ? `
+      <path d="M12.5 39.5 L19.2 28.5 L24.5 36.5 L21.8 50.2 L14.8 48.2 Z" fill="#7D4DC4"/>
+      <path d="M12.5 39.5 L19.2 28.5 L20.8 39.5 L14.8 48.2 Z" fill="#B990F7"/>
+      <path d="M15.4 39.2 L18.7 32.8 L19.2 38.8 Z" fill="#E3CEFF" opacity="0.85"/>
+    `
+    : "";
+  const sparkles = showcase
+    ? `
+      <path d="M52.5 11.5 L53.9 15.1 L57.5 16.5 L53.9 17.9 L52.5 21.5 L51.1 17.9 L47.5 16.5 L51.1 15.1 Z" fill="#E7D1FF"/>
+      <path d="M10.5 17.5 L11.5 20 L14 21 L11.5 22 L10.5 24.5 L9.5 22 L7 21 L9.5 20 Z" fill="#C9A2FA"/>
+      <circle cx="53.5" cy="41.5" r="2" fill="#D9BDFF" opacity="0.85"/>
+    `
+    : "";
+
+  return `
+    <svg class="cartoon-svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+      ${shadow}
+      ${sideCrystal}
+      <!-- Outer plump hexagonal amethyst base -->
+      <path d="M30.2 6.8 Q32 5.4 33.8 6.8 L48.6 18.8 Q50.4 20.3 50.1 22.7 L47.8 41.2 Q47.5 43.5 45.7 45 L33.8 54.4 Q32 55.8 30.2 54.4 L18.3 45 Q16.5 43.5 16.2 41.2 L13.9 22.7 Q13.6 20.3 15.4 18.8 Z" fill="#6334A8"/>
+      <!-- Upper-left luminous crown facet -->
+      <path d="M32 7.5 L16 20.5 L24.2 24.2 L32 16.8 Z" fill="#E2C8FF"/>
+      <!-- Upper-right crown facet -->
+      <path d="M32 7.5 L48 20.5 L39.8 24.2 L32 16.8 Z" fill="#B78BF5"/>
+      <!-- Left middle bevel -->
+      <path d="M16 20.5 L24.2 24.2 L24.5 40.2 L17.8 42.4 Z" fill="#A370EC"/>
+      <!-- Center front table facet -->
+      <path d="M32 16.8 L39.8 24.2 L39.5 40.2 L32 46.2 L24.5 40.2 L24.2 24.2 Z" fill="#8E58DF"/>
+      <!-- Subtle upper inner sheen on table facet -->
+      <path d="M32 16.8 L39.8 24.2 L24.2 24.2 Z" fill="#AD7DF2" opacity="0.72"/>
+      <!-- Right middle bevel -->
+      <path d="M48 20.5 L46.2 42.4 L39.5 40.2 L39.8 24.2 Z" fill="#7543C2"/>
+      <!-- Lower-left bevel -->
+      <path d="M17.8 42.4 L24.5 40.2 L32 46.2 L32 53.6 Z" fill="#7B48C9"/>
+      <!-- Lower-right deep shadow bevel -->
+      <path d="M46.2 42.4 L32 53.6 L32 46.2 L39.5 40.2 Z" fill="#552A96"/>
+      <!-- Crisp cel-shaded specular glint -->
+      <path d="M22.2 20.8 L28.4 15.6" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" opacity="0.88"/>
+      <circle cx="26.5" cy="27.2" r="2.2" fill="#FFFFFF" opacity="0.72"/>
+      ${sparkles}
+    </svg>
+  `;
+}
+
+function cartoonShield(size = 24, showcase = false) {
+  const shadow = showcase
+    ? '<ellipse cx="32" cy="59" rx="18.5" ry="4.2" fill="#141413" opacity="0.16"/>'
+    : "";
+  const sparkles = showcase
+    ? `
+      <path d="M53.5 9.5 L54.8 12.7 L58 14 L54.8 15.3 L53.5 18.5 L52.2 15.3 L49 14 L52.2 12.7 Z" fill="#9EE2FF"/>
+      <path d="M10.5 25 L11.5 27.6 L14.1 28.6 L11.5 29.6 L10.5 32.2 L9.5 29.6 L6.9 28.6 L9.5 27.6 Z" fill="#FFE082"/>
+    `
+    : "";
+
+  return `
+    <svg class="cartoon-svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+      ${shadow}
+      <!-- Outer 3D shield rim base (deep cerulean) -->
+      <path d="M32 6.5 C39 10.6 46 12.4 51.5 13.4 C53.2 13.7 54.4 15.2 54.4 17 V31.2 C54.4 43.2 44.8 52.1 33.4 56.2 Q32 56.7 30.6 56.2 C19.2 52.1 9.6 43.2 9.6 31.2 V17 C9.6 15.2 10.8 13.7 12.5 13.4 C18 12.4 25 10.6 32 6.5 Z" fill="#215EA3"/>
+      <!-- Bright sky-blue upper/main sculpted rim -->
+      <path d="M32 6.5 C39 10.6 46 12.4 51.5 13.4 C53.2 13.7 54.4 15.2 54.4 17 V30 C54.4 41.4 45.2 50 33.4 54.2 Q32 54.7 30.6 54.2 C18.8 50 9.6 41.4 9.6 30 V17 C9.6 15.2 10.8 13.7 12.5 13.4 C18 12.4 25 10.6 32 6.5 Z" fill="#3D97DF"/>
+      <!-- Upper-left luminous frost rim bevel -->
+      <path d="M32 6.5 C25 10.6 18 12.4 12.5 13.4 C10.8 13.7 9.6 15.2 9.6 17 V30 C9.6 34.4 10.9 38.4 13.1 41.8 L16.2 38.6 C14.9 35.8 14.2 32.8 14.2 29.6 V18.5 C19.5 17.5 25.7 15.8 32 12 Z" fill="#77CEF8"/>
+      <!-- Inner recessed crest plate (left lighter half + right darker half) -->
+      <path d="M32 12.6 C26.2 16 20.4 17.6 15.4 18.5 V30 C15.4 39.2 22.8 46.2 32 49.6 Z" fill="#2D78C6"/>
+      <path d="M32 12.6 C37.8 16 43.6 17.6 48.6 18.5 V30 C48.6 39.2 41.2 46.2 32 49.6 Z" fill="#2260A8"/>
+      <!-- Soft inner emblem halo -->
+      <circle cx="32" cy="31.5" r="11.5" fill="#4CA9ED" opacity="0.34"/>
+      <!-- Sheltered speaking-spark emblem (warm gold + bright ivory core) -->
+      <path d="M32 19.6 C36.2 24.4 40.4 28.6 40.4 33.8 A8.4 8.4 0 1 1 23.6 33.8 C23.6 28.6 27.8 24.4 32 19.6 Z" fill="#FFB845"/>
+      <path d="M32 19.6 C27.8 24.4 23.6 28.6 23.6 33.8 A8.4 8.4 0 0 0 32 42.2 Z" fill="#FFD36B"/>
+      <path d="M32 27.6 C34.5 30.2 36.4 32.3 36.4 35.2 A4.4 4.4 0 1 1 27.6 35.2 C27.6 32.3 29.5 30.2 32 27.6 Z" fill="#FFFDF7"/>
+      <!-- Glossy upper-left rim glint -->
+      <path d="M15.8 16.5 C19.6 15.6 23.6 14.3 27.2 12.3" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" opacity="0.82"/>
+      ${sparkles}
+    </svg>
+  `;
+}
+
+function cartoonEnergy(size = 24, { showcase = false, level = 5, max = 5 } = {}) {
+  const isEmpty = Number(level) <= 0;
+  const isPartial = !isEmpty && Number(level) < Number(max || 5);
+  const bodyColor = isEmpty ? "#958E85" : isPartial ? "#E48839" : "#EB6857";
+  const sheenColor = isEmpty ? "#B3ACA3" : isPartial ? "#FFBE78" : "#FFA394";
+  const depthColor = isEmpty ? "#6B645D" : isPartial ? "#B2611D" : "#BC4233";
+  const nubColor = isEmpty ? "#A69F96" : isPartial ? "#F2A25A" : "#F38574";
+  const boltColor = isEmpty ? "#E8E2D9" : "#FFFBF4";
+  const boltShadow = isEmpty ? "#7D766E" : isPartial ? "#C97024" : "#CC4939";
+
+  const shadow = showcase
+    ? '<ellipse cx="30.5" cy="54.5" rx="20.5" ry="4.2" fill="#141413" opacity="0.16"/>'
+    : "";
+  const sparkles = showcase && !isEmpty
+    ? `
+      <path d="M51 9.5 L52.2 12.5 L55.2 13.7 L52.2 14.9 L51 17.9 L49.8 14.9 L46.8 13.7 L49.8 12.5 Z" fill="#FFD178"/>
+      <circle cx="11.5" cy="12" r="2.2" fill="#FFA898"/>
+      <circle cx="55.5" cy="44" r="1.8" fill="#FFB878"/>
+    `
+    : "";
+
+  return `
+    <svg class="cartoon-svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+      ${shadow}
+      <!-- Right battery terminal nub with 3D underside -->
+      <rect x="51" y="25.5" width="8.5" height="15" rx="4.2" fill="${depthColor}"/>
+      <rect x="51" y="23.5" width="8.5" height="14.5" rx="4.2" fill="${nubColor}"/>
+      <!-- Chunky battery 3D bottom lip -->
+      <rect x="5.5" y="17.5" width="48.5" height="33.5" rx="11" fill="${depthColor}"/>
+      <!-- Main rounded battery body -->
+      <rect x="5.5" y="13.5" width="48.5" height="33" rx="11" fill="${bodyColor}"/>
+      <!-- Top cel-shaded glossy sheen band -->
+      <rect x="10.5" y="16.8" width="38.5" height="7.5" rx="3.75" fill="${sheenColor}" opacity="0.72"/>
+      <!-- Crisp upper-left glass highlight -->
+      <rect x="11.5" y="18.2" width="11" height="3.4" rx="1.7" fill="#FFFFFF" opacity="0.82"/>
+      <!-- Lightning bolt drop shadow for crisp depth -->
+      <path d="M32.4 20.6 L21.4 33.4 H28.8 L26.5 43.2 L38.6 29.8 H31.1 Z" fill="${boltShadow}" stroke="${boltShadow}" stroke-width="2" stroke-linejoin="round" opacity="0.55"/>
+      <!-- Chunky rounded lightning bolt -->
+      <path d="M32.2 19 L21.2 31.8 H28.6 L26.3 41.6 L38.4 28.2 H30.9 Z" fill="${boltColor}" stroke="${boltColor}" stroke-width="1.8" stroke-linejoin="round"/>
+      ${sparkles}
+    </svg>
+  `;
+}
+
+function cartoonAbility(size = 24, showcase = false) {
+  const shadow = showcase
+    ? '<ellipse cx="32" cy="57.5" rx="19" ry="4.2" fill="#141413" opacity="0.16"/>'
+    : "";
+  const sparkles = showcase
+    ? `
+      <path d="M53.5 9.5 L54.8 12.6 L57.9 13.9 L54.8 15.2 L53.5 18.3 L52.2 15.2 L49.1 13.9 L52.2 12.6 Z" fill="#FFE285"/>
+    `
+    : "";
+
+  return `
+    <svg class="cartoon-svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+      ${shadow}
+      <!-- 3D bottom lip of emerald speaking badge -->
+      <rect x="7" y="13.5" width="50" height="41" rx="14" fill="#23704B"/>
+      <!-- Main chunky emerald-sage squircle body -->
+      <rect x="7" y="9" width="50" height="40.5" rx="14" fill="#3BA370"/>
+      <!-- Upper mint-emerald sheen strip -->
+      <rect x="12" y="12.2" width="40" height="8" rx="4" fill="#6FD4A1" opacity="0.65"/>
+      <!-- Subtle recessed inner medallion -->
+      <rect x="13" y="16.5" width="38" height="27.5" rx="9.5" fill="#2D8A5D" opacity="0.52"/>
+      <!-- Top-left specular highlight -->
+      <rect x="13.5" y="13.5" width="10.5" height="3.2" rx="1.6" fill="#FFFFFF" opacity="0.82"/>
+      <!-- Impromptu voice-wave crown glyph (5 chunky ivory acoustic bars) -->
+      <rect x="17.5" y="28.5" width="4.4" height="9.5" rx="2.2" fill="#FAF8F4" opacity="0.9"/>
+      <rect x="23.7" y="24" width="4.4" height="16" rx="2.2" fill="#FAF8F4"/>
+      <rect x="29.8" y="19.5" width="4.4" height="22.5" rx="2.2" fill="#FFFFFF"/>
+      <rect x="35.9" y="24" width="4.4" height="16" rx="2.2" fill="#FAF8F4"/>
+      <rect x="42.1" y="28.5" width="4.4" height="9.5" rx="2.2" fill="#FAF8F4" opacity="0.9"/>
+      <!-- Golden mastery spark crowning the center wave -->
+      <path d="M32 13 L33.1 15.5 L35.6 16.6 L33.1 17.7 L32 20.2 L30.9 17.7 L28.4 16.6 L30.9 15.5 Z" fill="#FFE380"/>
+      ${sparkles}
+    </svg>
+  `;
+}
+
+function cartoonFlame(size = 22, { active = false } = {}) {
+  const outer = active ? "#EA7C1F" : "#9E978E";
+  const depth = active ? "#C75A0D" : "#7F7870";
+  const inner = active ? "#FFD04B" : "#C5BEB5";
+  const core = active ? "#FFF6CC" : "#DCD6CE";
+  return `
+    <svg class="cartoon-svg" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+      <path d="M34.5 7.5 C42.8 16.2 49.5 24.4 49.5 36.2 A17.5 17.5 0 1 1 14.5 36.2 C14.5 29.2 17.4 23.1 21.8 18.8 C22.1 23.3 24.3 25.8 27.1 26.8 C25.8 20.6 28.4 13.6 34.5 7.5 Z" fill="${depth}"/>
+      <path d="M34.2 7.8 C42.1 16 48.2 23.8 48.2 35 A16.4 16.4 0 1 1 15.4 35 C15.4 28.6 18 22.8 22 18.8 C22.4 23.1 24.5 25.5 27.2 26.4 C26 20.4 28.5 13.7 34.2 7.8 Z" fill="${outer}"/>
+      <path d="M33.2 25.5 C37.8 30.2 40.8 34.2 40.8 39.8 A8.8 8.8 0 1 1 23.2 39.8 C23.2 35.8 25.2 32.5 27.8 30.2 C28.1 32.5 29.4 33.7 30.8 34.2 C30.3 31.2 31.1 28.2 33.2 25.5 Z" fill="${inner}"/>
+      <circle cx="31.5" cy="42.5" r="3.6" fill="${core}" opacity="0.9"/>
+    </svg>
+  `;
+}
+
+function toLocalDateIso(dt = new Date()) {
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
 }
 
 const MODE_META_UI = {
@@ -290,7 +483,21 @@ async function apiPostJson(url, data) {
     headers: getScopedHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(data),
   });
-  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  if (!res.ok) {
+    let detail = `HTTP ${res.status}`;
+    try {
+      const j = await res.json();
+      if (j && j.detail) detail = j.detail;
+    } catch {
+      try {
+        const txt = await res.text();
+        if (txt) detail = txt;
+      } catch {}
+    }
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 
@@ -670,6 +877,16 @@ function showRewardModal(html, bindFn, tone = "") {
   if (dialog) requestAnimationFrame(() => dialog.focus({ preventScroll: true }));
 }
 
+function renderAmethystBonusChip(amethystReward) {
+  if (!amethystReward || !amethystReward.amethyst_gained) return "";
+  return `
+    <div class="reward-amethyst-bonus tabular">
+      ${cartoonAmethyst(22, false)}
+      <span>即席能力值升至 ${amethystReward.new_int}.0 · 获赠 +${amethystReward.amethyst_gained} 紫水晶</span>
+    </div>
+  `;
+}
+
 function showWarmupRewardModal(res) {
   const gain = res.gain || (res.xp_gains && (res.xp_gains.agility || res.xp_gains.composure)) || 6;
   const dimLabel = res.dimension_label || "临场敏捷";
@@ -679,6 +896,7 @@ function showWarmupRewardModal(res) {
       <span class="inline-kicker">${icon("check", 14)} 30 秒热身完成</span>
       <div class="reward-score-big tabular">${res.score ?? 88}<small>分</small></div>
       <span class="reward-xp-highlight tabular">+${gain} ${escapeHtml(dimLabel)} XP</span>
+      ${renderAmethystBonusChip(res.amethyst_reward)}
       <h3 id="reward-modal-title" class="reward-heading">${escapeHtml(res.badge_title)}</h3>
       <p class="secondary" style="margin:0;">
         ${escapeHtml(res.highlight_metric || "状态已激活，趁热进入 90 秒即兴实战！")}
@@ -696,7 +914,7 @@ function showWarmupRewardModal(res) {
   );
 }
 
-function showLoopXpModal(reflectRes, xpGains, newlyUnlocked) {
+function showLoopXpModal(reflectRes, xpGains, newlyUnlocked, amethystReward = null) {
   const p = reflectRes.profile || (state.bootstrap && state.bootstrap.profile);
   const lv = (p && p.levels) || {
     agility: { level: 1, xp: 0, progress: 0 },
@@ -727,6 +945,7 @@ function showLoopXpModal(reflectRes, xpGains, newlyUnlocked) {
       <div class="reward-medallion">${icon("flameFill", 30)}</div>
       <span class="inline-kicker">${icon("check", 14)} 今日 3 分钟闭环达成</span>
       <h3 id="reward-modal-title" class="reward-heading">连续打卡第 ${streak} 天</h3>
+      ${renderAmethystBonusChip(amethystReward)}
       <div class="reward-xp-list">
         ${rowHtml("临场敏捷", lv.agility, gains.agility)}
         ${rowHtml("逻辑结构", lv.structure, gains.structure)}
@@ -787,17 +1006,314 @@ function showAchievementModal(achievements, onDone) {
 }
 
 /* ==========================================================================
+   DUOLINGO-STYLE ITEM PURCHASE BOTTOM SHEET
+   ========================================================================== */
+
+function closePurchaseSheet() {
+  if (!$sheetRoot) return;
+  $sheetRoot.classList.add("hidden");
+  $sheetRoot.removeAttribute("aria-labelledby");
+  $sheetRoot.innerHTML = "";
+}
+
+function openItemPurchaseSheet(itemKey, opts = {}) {
+  if (!$sheetRoot || !state.bootstrap) return;
+  const p = state.bootstrap.profile || {};
+  const amethysts = Number(p.amethysts ?? 5);
+  const energy = Number(p.energy ?? 5);
+  const energyMax = Number(p.energy_max ?? 5);
+  const shields = Number(p.streak_freeze_left ?? 1);
+  const shieldMax = Number(p.streak_freeze_max ?? 2);
+
+  if (itemKey === "amethyst") {
+    const score = Number(p.ability_score ?? 1.0);
+    const nextInt = Number(p.next_ability_int ?? Math.floor(score) + 1);
+    const pct = Math.max(6, Math.round(Number(p.ability_progress ?? 0) * 100));
+    $sheetRoot.innerHTML = `
+      <div class="bottom-sheet" data-sheet-tone="amethyst" tabindex="-1">
+        <span class="sheet-handle" aria-hidden="true"></span>
+        <div class="sheet-top-row">
+          <span class="sheet-balance tabular">${cartoonAmethyst(20, false)} ${amethysts}</span>
+        </div>
+        <h3 id="sheet-modal-title" class="sheet-title">
+          拥有 <span class="sheet-title-hl">${amethysts} 枚紫水晶</span>
+        </h3>
+        <div class="sheet-art">${cartoonAmethyst(92, true)}</div>
+        <p class="sheet-desc">
+          开局默认赠送 5 枚；每次「即席能力值」整数上升（如 1.x → 2.0）均可再获 5 枚紫水晶，可用于兑换能量值与免断签盾牌。
+        </p>
+        <div style="width:100%;max-width:290px;" class="stack-sm">
+          <div class="row-between" style="font-size:12.5px;font-weight:700;color:var(--ink-2);">
+            <span>当前即席能力值 ${score.toFixed(1)}</span>
+            <span class="tabular">目标 ${nextInt}.0 (+5)</span>
+          </div>
+          <div class="bar-track is-sm"><div class="bar-fill" style="width:${pct}%;"></div></div>
+        </div>
+        <button id="btn-sheet-go-practice" class="btn-primary" type="button" style="margin-top:4px;">
+          去练习提升能力值
+        </button>
+        <button id="btn-sheet-dismiss" class="sheet-dismiss-btn" type="button">知道了</button>
+      </div>
+    `;
+    $sheetRoot.setAttribute("aria-labelledby", "sheet-modal-title");
+    $sheetRoot.classList.remove("hidden");
+    $sheetRoot.onclick = (e) => {
+      if (e.target === $sheetRoot) closePurchaseSheet();
+    };
+    document.getElementById("btn-sheet-go-practice").onclick = () => {
+      closePurchaseSheet();
+      switchTab("home");
+    };
+    document.getElementById("btn-sheet-dismiss").onclick = closePurchaseSheet;
+    const sheetEl = $sheetRoot.querySelector(".bottom-sheet");
+    if (sheetEl) requestAnimationFrame(() => sheetEl.focus({ preventScroll: true }));
+    return;
+  }
+
+  const isEnergy = itemKey === "energy";
+  const missing = isEnergy ? Math.max(0, energyMax - energy) : Math.max(0, shieldMax - shields);
+  let selectedQty = isEnergy
+    ? (missing > 0 ? Math.max(1, Math.min(missing, amethysts > 0 ? amethysts : missing)) : 0)
+    : 1;
+
+  const renderSheetContent = () => {
+    const unitPrice = isEnergy ? 1 : 5;
+    const totalCost = isEnergy ? selectedQty * unitPrice : unitPrice;
+    const isFull = missing <= 0;
+    const canAfford = amethysts >= totalCost;
+    const disabled = isFull || !canAfford;
+
+    const alertHtml = opts.blockedReason
+      ? `<div class="sheet-alert">当前能量值不足（${energy}/${energyMax}），每次 3 分钟练习需消耗 5 点能量，补充后即可开始练习</div>`
+      : "";
+
+    const titleHtml = isEnergy
+      ? `补充 <span class="sheet-title-hl">能量值</span>，随时开启 3 分钟练习`
+      : `获取 <span class="sheet-title-hl">免断签盾牌</span>，守护你的连续打卡`;
+
+    const artHtml = isEnergy
+      ? cartoonEnergy(92, { showcase: true, level: energyMax, max: energyMax })
+      : cartoonShield(92, true);
+
+    const ownedMeta = isEnergy
+      ? `当前能量 ${energy} / ${energyMax} · 每天 24:00 自动充满`
+      : `当前持有 ${shields} / ${shieldMax} 个（最多持有 ${shieldMax} 个）`;
+
+    const descText = isEnergy
+      ? "每次点击开始 3 分钟练习即消耗 5 点能量；紫水晶可 1:1 兑换能量值。"
+      : "遗漏打卡日自动消耗 1 个免断签盾牌守护连续记录，无需手动开启。";
+
+    const qtyBarHtml =
+      isEnergy && !isFull
+        ? `
+          <div class="sheet-qty-bar" aria-label="选择购买能量点数">
+            <button id="btn-qty-dec" class="sheet-qty-btn" type="button" ${selectedQty <= 1 ? "disabled" : ""} aria-label="减少 1 点">−</button>
+            <span class="sheet-qty-val tabular">+${selectedQty} 点</span>
+            <button id="btn-qty-inc" class="sheet-qty-btn" type="button" ${selectedQty >= missing ? "disabled" : ""} aria-label="增加 1 点">+</button>
+            ${
+              missing > 1 && selectedQty !== missing
+                ? `<button id="btn-qty-max" class="sheet-qty-max tabular" type="button">补满 +${missing}</button>`
+                : ""
+            }
+          </div>
+        `
+        : "";
+
+    let buyBtnLabel = "";
+    if (isFull) {
+      buyBtnLabel = isEnergy ? `当前能量已满 (${energyMax}/${energyMax})` : `已达持有上限 (${shieldMax}/${shieldMax})`;
+    } else if (!canAfford) {
+      buyBtnLabel = `紫水晶不足（需 ${totalCost} 枚）`;
+    } else if (isEnergy) {
+      buyBtnLabel = `使用 ${cartoonAmethyst(18, false)} ${totalCost} 兑换 +${selectedQty} 能量`;
+    } else {
+      buyBtnLabel = `使用 ${cartoonAmethyst(18, false)} ${totalCost} 购买`;
+    }
+
+    $sheetRoot.innerHTML = `
+      <div class="bottom-sheet" data-sheet-tone="amethyst" tabindex="-1">
+        <span class="sheet-handle" aria-hidden="true"></span>
+        <div class="sheet-top-row">
+          <span class="sheet-balance tabular">${cartoonAmethyst(20, false)} ${amethysts}</span>
+        </div>
+        ${alertHtml}
+        <h3 id="sheet-modal-title" class="sheet-title">${titleHtml}</h3>
+        <div class="sheet-art">${artHtml}</div>
+        <span class="sheet-owned-meta tabular">${ownedMeta}</span>
+        <p class="sheet-desc">${descText}</p>
+        ${qtyBarHtml}
+        <button id="btn-sheet-buy" class="btn-primary tabular" type="button" ${disabled ? "disabled" : ""} style="margin-top:2px;">
+          ${buyBtnLabel}
+        </button>
+        <button id="btn-sheet-dismiss" class="sheet-dismiss-btn" type="button">暂不需要</button>
+      </div>
+    `;
+
+    const decBtn = document.getElementById("btn-qty-dec");
+    const incBtn = document.getElementById("btn-qty-inc");
+    const maxBtn = document.getElementById("btn-qty-max");
+    if (decBtn) {
+      decBtn.onclick = () => {
+        if (selectedQty > 1) {
+          selectedQty -= 1;
+          renderSheetContent();
+        }
+      };
+    }
+    if (incBtn) {
+      incBtn.onclick = () => {
+        if (selectedQty < missing) {
+          selectedQty += 1;
+          renderSheetContent();
+        }
+      };
+    }
+    if (maxBtn) {
+      maxBtn.onclick = () => {
+        selectedQty = missing;
+        renderSheetContent();
+      };
+    }
+
+    document.getElementById("btn-sheet-dismiss").onclick = closePurchaseSheet;
+
+    const buyBtn = document.getElementById("btn-sheet-buy");
+    if (buyBtn && !disabled) {
+      buyBtn.onclick = async () => {
+        buyBtn.disabled = true;
+        try {
+          const res = await apiPostJson("/api/shop/purchase", {
+            item_key: itemKey,
+            quantity: isEnergy ? selectedQty : 1,
+          });
+          if (state.bootstrap) {
+            state.bootstrap.profile = res.profile;
+            state.bootstrap.shop_items = res.shop_items;
+          }
+          closePurchaseSheet();
+          renderTopStatusBar();
+          render();
+          emitAppEvent("shop:purchased", { result: res });
+          showToast(
+            isEnergy
+              ? `已用 ${res.cost} 枚紫水晶补充 +${res.quantity} 点能量值`
+              : `已用 ${res.cost} 枚紫水晶购入 1 个免断签盾牌`
+          );
+        } catch (e) {
+          buyBtn.disabled = false;
+          showToast(e.message || "购买失败，请稍后重试");
+        }
+      };
+    }
+  };
+
+  renderSheetContent();
+  $sheetRoot.setAttribute("aria-labelledby", "sheet-modal-title");
+  $sheetRoot.classList.remove("hidden");
+  $sheetRoot.onclick = (e) => {
+    if (e.target === $sheetRoot) closePurchaseSheet();
+  };
+  const sheetEl = $sheetRoot.querySelector(".bottom-sheet");
+  if (sheetEl) requestAnimationFrame(() => sheetEl.focus({ preventScroll: true }));
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && $sheetRoot && !$sheetRoot.classList.contains("hidden")) {
+    closePurchaseSheet();
+  }
+});
+
+/* ==========================================================================
+   PERSISTENT BORDERLESS TOP STATUS BAR
+   ========================================================================== */
+
+function renderTopStatusBar() {
+  if (!$topBar) return;
+  const isLessonFlow = state.view === "warmup" || state.view === "practice" || state.view === "feedback";
+  if (isLessonFlow || !state.bootstrap) {
+    $topBar.classList.add("hidden");
+    return;
+  }
+
+  $topBar.classList.remove("hidden");
+  const p = state.bootstrap.profile || {};
+  const amethysts = Number(p.amethysts ?? 5);
+
+  if (state.view === "mine") {
+    // Requirement 2d: Only show amethyst count when in "我的" tab, hide all other icons
+    $topBar.classList.add("is-mine-bar");
+    $topBar.innerHTML = `
+      <h1 class="top-bar-page-title">我的</h1>
+      <button id="hud-amethyst-btn" class="hud-stat is-amethyst tabular" type="button" title="当前紫水晶数量" aria-label="当前紫水晶 ${amethysts} 枚">
+        <span class="hud-icon-wrap">${cartoonAmethyst(24, false)}</span>
+        <span>${amethysts}</span>
+      </button>
+    `;
+    const amBtn = document.getElementById("hud-amethyst-btn");
+    if (amBtn) amBtn.onclick = () => openItemPurchaseSheet("amethyst");
+    return;
+  }
+
+  $topBar.classList.remove("is-mine-bar");
+  const abilityScore = Number(p.ability_score ?? 1.0);
+  const doneToday = Boolean(p.completed_today);
+  const streak = Number(p.current_streak ?? 0);
+  const hasStreak = streak > 0;
+  const energy = Number(p.energy ?? 5);
+  const energyMax = Number(p.energy_max ?? 5);
+  const shields = Number(p.streak_freeze_left ?? 1);
+  const shieldMax = Number(p.streak_freeze_max ?? 2);
+
+  $topBar.innerHTML = `
+    <div class="brand-lockup">
+      <span class="brand-mark" aria-hidden="true">${icon("brandWave", 22)}</span>
+      <span class="brand-title">即席</span>
+    </div>
+    <div class="hud-row">
+      <button id="hud-ability-btn" class="hud-stat is-ability tabular" type="button" title="即席能力值（三项表达能力均值）" aria-label="即席能力值 ${abilityScore.toFixed(1)}">
+        <span class="hud-icon-wrap">${cartoonAbility(25, false)}</span>
+        <span>${abilityScore.toFixed(1)}</span>
+      </button>
+      <button id="hud-streak-btn" class="hud-stat ${doneToday && hasStreak ? "is-streak-active" : ""} tabular" type="button" title="连续打卡天数" aria-label="连续打卡 ${streak} 天">
+        <span class="hud-icon-wrap">
+          ${cartoonFlame(23, { active: doneToday && hasStreak })}
+          ${!doneToday ? '<span class="hud-dot" aria-hidden="true"></span>' : ""}
+        </span>
+        <span>${streak}</span>
+      </button>
+      <button id="hud-energy-btn" class="hud-stat ${energy >= 5 ? "is-energy" : "is-energy-low"} tabular" type="button" title="能量值（每天 24:00 自动充满，单次练习消耗 5 点）" aria-label="当前能量值 ${energy}/${energyMax}">
+        <span class="hud-icon-wrap">${cartoonEnergy(26, { level: energy, max: energyMax })}</span>
+        <span>${energy}/${energyMax}</span>
+      </button>
+    </div>
+  `;
+
+  document.getElementById("hud-ability-btn").onclick = () => {
+    const nextInt = Number(p.next_ability_int ?? Math.floor(abilityScore) + 1);
+    showToast(`即席能力值 ${abilityScore.toFixed(1)} · 升至 ${nextInt}.0 可获 5 枚紫水晶`, 3200);
+  };
+  document.getElementById("hud-streak-btn").onclick = () => {
+    showToast(`已连续打卡 ${streak} 天 · 免断签盾牌 ${shields}/${shieldMax}`, 2800);
+  };
+  document.getElementById("hud-energy-btn").onclick = () => {
+    openItemPurchaseSheet("energy");
+  };
+}
+
+/* ==========================================================================
    NAVIGATION & BOOTSTRAP
    ========================================================================== */
 
 async function loadBootstrap(syncCombo = false) {
   state.bootstrap = await apiGet("/api/bootstrap");
+  state.lastKnownDate = toLocalDateIso(new Date());
   if (!state.activeCombo || syncCombo) {
     state.activeCombo = {
       warmup: state.bootstrap.daily_combo.warmup,
       practice: state.bootstrap.daily_combo.practice,
     };
   }
+  renderTopStatusBar();
   emitAppEvent("bootstrap", { bootstrap: state.bootstrap });
 }
 
@@ -807,6 +1323,7 @@ function syncShellView(view) {
 
 async function switchTab(tab) {
   abortActiveTimers();
+  closePurchaseSheet();
   state.tab = tab;
   state.view = tab;
   syncShellView(tab);
@@ -818,6 +1335,7 @@ async function switchTab(tab) {
   });
   $nav.classList.remove("hidden");
   $root.classList.remove("no-nav");
+  renderTopStatusBar();
 
   if (tab === "weekly") {
     $root.innerHTML = `<div class="empty-state"><div class="spinner"></div><div class="muted">汇总本周练习进步…</div></div>`;
@@ -827,16 +1345,22 @@ async function switchTab(tab) {
     } catch (e) {
       showToast(`加载周报失败：${e.message}`);
     }
+  } else if (tab === "mine") {
+    try {
+      await loadBootstrap();
+    } catch {}
   }
   render();
 }
 
 function openFlowView(view) {
   abortActiveTimers();
+  closePurchaseSheet();
   state.view = view;
   syncShellView(view);
   $nav.classList.add("hidden");
   $root.classList.add("no-nav");
+  renderTopStatusBar();
   render();
 }
 
@@ -846,12 +1370,16 @@ function openFlowView(view) {
 
 function render() {
   syncShellView(state.view);
+  renderTopStatusBar();
   switch (state.view) {
     case "home":
       renderHome();
       break;
     case "weekly":
       renderWeekly();
+      break;
+    case "mine":
+      renderMine();
       break;
     case "warmup":
       renderWarmup();
@@ -892,33 +1420,15 @@ function renderHome() {
   const lv = p.levels;
   const rerollLeft = typeof b.reroll_remaining === "number" ? b.reroll_remaining : 1;
   const tipHidden = isTipHidden();
-  const hasStreak = (p.current_streak || 0) > 0;
-  const hasShield = (p.streak_freeze_left || 0) > 0;
+  const energy = Number(p.energy ?? 5);
+  const energyMax = Number(p.energy_max ?? 5);
+  const energyCost = Number(p.practice_energy_cost ?? 5);
+  const hasEnoughEnergy = energy >= energyCost;
 
   const wMeta = modeUi(combo.warmup.code, combo.warmup.name);
   const pMeta = modeUi(combo.practice.code, combo.practice.name);
 
   $root.innerHTML = `
-    <header class="top-bar">
-      <div class="brand-lockup">
-        <span class="brand-mark" aria-hidden="true">${icon("brandWave", 23)}</span>
-        <h1 class="brand-title">即席<span>iTALK</span></h1>
-      </div>
-      <div class="hud-row">
-        <span class="hud-stat ${doneToday && hasStreak ? "is-streak-active" : ""} tabular" title="连续打卡天数">
-          <span class="hud-icon-wrap">
-            ${icon("flameFill", 19)}
-            ${!doneToday ? '<span class="hud-dot" aria-hidden="true"></span>' : ""}
-          </span>
-          ${p.current_streak}
-        </span>
-        <span class="hud-stat ${hasShield ? "is-shield-active" : ""} tabular" title="本周免断签卡">
-          <span class="hud-icon-wrap">${icon("shieldFill", 18)}</span>
-          ${p.streak_freeze_left}
-        </span>
-      </div>
-    </header>
-
     <section class="unit-banner">
       <div class="unit-banner-copy">
         <span class="unit-banner-kicker">
@@ -976,10 +1486,20 @@ function renderHome() {
         </div>
       </div>
 
-      <button id="btn-start-daily" class="btn-primary" type="button">
-        ${icon("mic", 18)}
-        ${doneToday ? "再来一轮今日练习" : "开始今日 3 分钟"}
+      <button id="btn-start-daily" class="btn-primary ${hasEnoughEnergy ? "" : "is-energy-low"}" type="button">
+        ${
+          hasEnoughEnergy
+            ? `${icon("mic", 18)} ${doneToday ? "再来一轮今日练习" : "开始今日 3 分钟"}`
+            : `${cartoonEnergy(22, { level: energy, max: energyMax })} 能量不足 (${energy}/${energyMax}) · 点击补充`
+        }
       </button>
+      <p class="start-energy-note ${hasEnoughEnergy ? "" : "is-low"} tabular">
+        ${
+          hasEnoughEnergy
+            ? `开始即消耗 ${energyCost} 点能量 · 每天 24:00 自动充满`
+            : `开始 3 分钟练习需 ${energyCost} 点能量，可用紫水晶 1:1 补充或等待 24:00 充满`
+        }
+      </p>
     </section>
 
     <hr class="section-divider" />
@@ -987,7 +1507,7 @@ function renderHome() {
     <section class="section-block">
       <div class="row-between">
         <h3 class="section-kicker">表达能力成长</h3>
-        <span class="muted">随每次开口累积</span>
+        <span class="muted tabular">能力均值 ${Number(p.ability_score ?? 1.0).toFixed(1)}</span>
       </div>
       <div class="ability-list">
         ${renderAbilityRow("临场敏捷", lv.agility, "bolt")}
@@ -1037,10 +1557,34 @@ function renderHome() {
     renderHome();
   };
 
-  document.getElementById("btn-start-daily").onclick = () => {
-    state.activeCombo = { warmup: combo.warmup, practice: combo.practice };
-    state.warmupResult = null;
-    openFlowView("warmup");
+  document.getElementById("btn-start-daily").onclick = async () => {
+    const startBtn = document.getElementById("btn-start-daily");
+    if (!hasEnoughEnergy) {
+      openItemPurchaseSheet("energy", { blockedReason: true });
+      return;
+    }
+    startBtn.disabled = true;
+    try {
+      const startRes = await apiPostJson("/api/practice/start", {});
+      if (state.bootstrap) {
+        state.bootstrap.profile = startRes.profile;
+        state.bootstrap.shop_items = startRes.shop_items;
+      }
+      renderTopStatusBar();
+      emitAppEvent("practice:started", { result: startRes });
+      state.activeCombo = { warmup: combo.warmup, practice: combo.practice };
+      state.warmupResult = null;
+      openFlowView("warmup");
+    } catch (e) {
+      startBtn.disabled = false;
+      if (e.status === 409) {
+        await loadBootstrap().catch(() => {});
+        renderHome();
+        openItemPurchaseSheet("energy", { blockedReason: true });
+      } else {
+        showToast(e.message || "无法开始练习，请重试");
+      }
+    }
   };
 }
 
@@ -1572,6 +2116,7 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
 
     const res = await apiPostForm("/api/practice/analyze", fd);
     state.feedbackData = res;
+    state.lastPracticeAmethystReward = res.amethyst_reward || null;
     state.selectedGood = "";
     state.selectedFocus = "";
     state.reflectionSaved = false;
@@ -1852,9 +2397,18 @@ function renderFeedback() {
         reflection_good: good,
         reflection_next_focus: focus,
       });
-      if (state.bootstrap && res.profile) state.bootstrap.profile = res.profile;
+      if (state.bootstrap) {
+        if (res.profile) state.bootstrap.profile = res.profile;
+        if (res.achievements) state.bootstrap.achievements = res.achievements;
+      }
       emitAppEvent("reflect:saved", { result: res });
-      showLoopXpModal(res, d.xp_gains, res.newly_unlocked_achievements || []);
+      showLoopXpModal(
+        res,
+        d.xp_gains,
+        res.newly_unlocked_achievements || [],
+        state.lastPracticeAmethystReward
+      );
+      state.lastPracticeAmethystReward = null;
     } catch (e) {
       showToast(`保存失败：${e.message}`);
     }
@@ -2089,6 +2643,189 @@ function renderWeekly() {
 }
 
 /* ==========================================================================
+   06 · MINE VIEW (我的 — 紫水晶余额、道具横向滑块、成就横向滑块)
+   ========================================================================== */
+
+function bindHorizontalScroll(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll(".h-scroll-row").forEach((row) => {
+    let dragging = false;
+    let dragged = false;
+    let startX = 0;
+    let startScrollLeft = 0;
+    let suppressClickUntil = 0;
+
+    // 1. Desktop mouse click-and-drag horizontal swipe (native touch stays untouched)
+    const onMouseMove = (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      if (!dragged && Math.abs(dx) > 5) {
+        dragged = true;
+        row.classList.add("is-dragging");
+      }
+      if (dragged) {
+        row.scrollLeft = startScrollLeft - dx;
+        e.preventDefault();
+      }
+    };
+
+    const endDrag = () => {
+      if (!dragging) return;
+      dragging = false;
+      row.classList.remove("is-dragging");
+      if (dragged) {
+        suppressClickUntil = Date.now() + 200;
+      }
+      dragged = false;
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", endDrag);
+    };
+
+    row.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || row.scrollWidth <= row.clientWidth) return;
+      dragging = true;
+      dragged = false;
+      startX = e.clientX;
+      startScrollLeft = row.scrollLeft;
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("mouseup", endDrag);
+    });
+
+    // Swallow accidental click immediately after a horizontal drag gesture
+    row.addEventListener(
+      "click",
+      (e) => {
+        if (Date.now() < suppressClickUntil) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      true
+    );
+
+    // 2. Boundary-aware vertical wheel -> horizontal scroll on desktop
+    row.addEventListener(
+      "wheel",
+      (e) => {
+        const maxScroll = row.scrollWidth - row.clientWidth;
+        if (maxScroll <= 1) return;
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+          const goingRight = e.deltaY > 0 && row.scrollLeft < maxScroll - 1;
+          const goingLeft = e.deltaY < 0 && row.scrollLeft > 1;
+          if (goingRight || goingLeft) {
+            row.scrollLeft += e.deltaY;
+            e.preventDefault();
+          }
+        }
+      },
+      { passive: false }
+    );
+  });
+}
+
+function renderMine() {
+  const b = state.bootstrap;
+  if (!b) return;
+  const p = b.profile || {};
+  const amethysts = Number(p.amethysts ?? 5);
+  const energy = Number(p.energy ?? 5);
+  const energyMax = Number(p.energy_max ?? 5);
+  const shields = Number(p.streak_freeze_left ?? 1);
+  const abilityScore = Number(p.ability_score ?? 1.0);
+  const nextInt = Number(p.next_ability_int ?? Math.floor(abilityScore) + 1);
+  const progressPct = Math.max(6, Math.round(Number(p.ability_progress ?? 0) * 100));
+  const achievements = b.achievements || [];
+  const unlockedCount = achievements.filter((a) => a.unlocked).length;
+
+  $root.innerHTML = `
+    <!-- Compact Ability Milestone Reward Banner -->
+    <section class="mine-hero">
+      <div class="mine-hero-copy">
+        <span class="unit-banner-kicker">能力进阶奖励</span>
+        <div class="mine-hero-main tabular">
+          <span class="mine-hero-level">${abilityScore.toFixed(1)}<span class="mine-hero-arrow">→</span>${nextInt}.0</span>
+          <span class="mine-hero-reward">+5 紫水晶</span>
+        </div>
+        <div class="mine-hero-bar" aria-label="距离下次紫水晶奖励进度">
+          <div class="mine-hero-bar-fill" style="width:${progressPct}%;"></div>
+        </div>
+      </div>
+      <div class="mine-hero-art" aria-hidden="true">
+        ${cartoonAmethyst(56, true)}
+      </div>
+    </section>
+
+    <!-- My Items Horizontal Carousel (Icon + Name + Count only) -->
+    <section class="section-block">
+      <div class="row-between">
+        <h2 class="mine-section-title">我的道具</h2>
+        <span class="muted">点击兑换</span>
+      </div>
+      <div class="h-scroll-row" id="mine-items-row" role="list" aria-label="我的道具列表">
+        <button class="item-card" type="button" data-item-key="streak_shield" role="listitem">
+          <div class="item-card-art">${cartoonShield(64, true)}</div>
+          <span class="item-card-name">免断签盾牌</span>
+          <span class="item-card-count ${shields <= 0 ? "is-zero" : ""} tabular">x${shields}</span>
+        </button>
+
+        <button class="item-card" type="button" data-item-key="energy" role="listitem">
+          <div class="item-card-art">${cartoonEnergy(64, { showcase: true, level: energy, max: energyMax })}</div>
+          <span class="item-card-name">能量值</span>
+          <span class="item-card-count ${energy <= 0 ? "is-zero" : ""} tabular">${energy}/${energyMax}</span>
+        </button>
+
+        <button class="item-card" type="button" data-item-key="amethyst" role="listitem">
+          <div class="item-card-art">${cartoonAmethyst(64, true)}</div>
+          <span class="item-card-name">紫水晶</span>
+          <span class="item-card-count ${amethysts <= 0 ? "is-zero" : ""} tabular">x${amethysts}</span>
+        </button>
+      </div>
+    </section>
+
+    <hr class="section-divider" />
+
+    <!-- Achievements Horizontal Carousel (Icon + Name only) -->
+    <section class="section-block">
+      <div class="row-between">
+        <h2 class="mine-section-title">成长成就</h2>
+        <span class="muted tabular">已解锁 ${unlockedCount} / ${achievements.length}</span>
+      </div>
+      <div class="h-scroll-row" id="mine-achievements-row" role="list" aria-label="成长成就列表">
+        ${achievements
+          .map(
+            (a) => `
+          <button class="ach-card ${a.unlocked ? "unlocked" : ""}" type="button" data-ach-key="${escapeHtml(a.key)}" role="listitem" title="${escapeHtml(a.desc)}">
+            <div class="medal-disc">
+              ${icon(a.unlocked ? medalIconName(a.icon) : "lockFill", 22)}
+            </div>
+            <strong class="medal-title">${escapeHtml(a.title)}</strong>
+          </button>
+        `
+          )
+          .join("")}
+      </div>
+    </section>
+  `;
+
+  $root.querySelectorAll("[data-item-key]").forEach((card) => {
+    card.onclick = () => openItemPurchaseSheet(card.dataset.itemKey);
+  });
+
+  $root.querySelectorAll("[data-ach-key]").forEach((card) => {
+    card.onclick = () => {
+      const ach = achievements.find((x) => x.key === card.dataset.achKey);
+      if (!ach) return;
+      showToast(
+        ach.unlocked ? `${ach.title}（已解锁）：${ach.desc}` : `${ach.title}（待解锁）：${ach.desc}`,
+        3000
+      );
+    };
+  });
+
+  bindHorizontalScroll($root);
+}
+
+/* ==========================================================================
    INIT
    ========================================================================== */
 
@@ -2099,6 +2836,7 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
 window.__iTALK_APP__ = {
   state,
   render,
+  renderTopStatusBar,
   switchTab,
   openFlowView,
   loadBootstrap,
@@ -2113,6 +2851,8 @@ window.__iTALK_APP__ = {
   showLoopXpModal,
   showAchievementModal,
   closeRewardModal,
+  openItemPurchaseSheet,
+  closePurchaseSheet,
   setAnalyzing,
   applyHostTheme,
   resampleToTargetRate,
@@ -2128,8 +2868,26 @@ window.__iTALK_APP__ = {
   },
 };
 
+function setupMidnightEnergyWatcher() {
+  const checkDateRollover = async () => {
+    const nowIso = toLocalDateIso(new Date());
+    if (state.lastKnownDate && nowIso !== state.lastKnownDate && !state.recording) {
+      try {
+        await loadBootstrap();
+        render();
+        showToast("已过 24:00，今日能量值已自动充满 5/5");
+      } catch {}
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkDateRollover();
+  });
+  setInterval(checkDateRollover, 60000);
+}
+
 (async function init() {
   syncThemeFromHost();
+  setupMidnightEnergyWatcher();
   try {
     await loadBootstrap();
     render();

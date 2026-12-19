@@ -293,11 +293,13 @@
     window.__iTALK_USER_ID__ = tm.targetUser === "production" ? null : "test-sandbox-user";
     app.abortActiveTimers();
     app.closeRewardModal();
+    if (app.closePurchaseSheet) app.closePurchaseSheet();
     app.state.warmupResult = null;
     app.state.feedbackData = null;
     await app.loadBootstrap(true);
     await loadCatalog();
-    await app.switchTab(app.state.tab === "weekly" ? "weekly" : "home");
+    const keepTab = app.state.tab === "weekly" || app.state.tab === "mine" ? app.state.tab : "home";
+    await app.switchTab(keepTab);
     app.showToast(
       tm.targetUser === "sandbox" ? "已切换至测试沙盒（零污染）" : "已切换至正式本地账号"
     );
@@ -535,6 +537,7 @@
     if (v === "practice") return `实战 ${pCode}`;
     if (v === "feedback") return "反馈 Feedback";
     if (v === "weekly") return "周复盘 Weekly";
+    if (v === "mine") return "我的 Mine";
     return v;
   }
 
@@ -1269,8 +1272,8 @@
           </button>
         </div>
         <div class="tw-kv-grid">
-          <div class="tw-kv"><span class="tw-kv-label">连胜 / 免断签</span><span class="tw-kv-val tabular">${p.current_streak ?? 0} 天 · 盾 ${p.streak_freeze_left ?? 0}</span></div>
-          <div class="tw-kv"><span class="tw-kv-label">累计练习场次</span><span class="tw-kv-val tabular">${summary?.total_sessions ?? "-"} 场 · ${p.completed_today ? "今日已打卡" : "今日未打卡"}</span></div>
+          <div class="tw-kv"><span class="tw-kv-label">能力 / 连胜 / 盾</span><span class="tw-kv-val tabular">${Number(p.ability_score ?? 1.0).toFixed(1)} · ${p.current_streak ?? 0} 天 · 盾 ${p.streak_freeze_left ?? 0}/2</span></div>
+          <div class="tw-kv"><span class="tw-kv-label">能量 / 紫水晶</span><span class="tw-kv-val tabular">能量 ${p.energy ?? 5}/5 · 紫水晶 ${p.amethysts ?? 5}</span></div>
           <div class="tw-kv"><span class="tw-kv-label">三维经验 XP</span><span class="tw-kv-val tabular">敏 ${p.xp_agility ?? 0} / 构 ${p.xp_structure ?? 0} / 控 ${p.xp_composure ?? 0}</span></div>
           <div class="tw-kv"><span class="tw-kv-label">换一换 / 成就</span><span class="tw-kv-val tabular">剩余 ${summary?.reroll_remaining ?? "-"} 次 · 徽章 ${summary?.unlocked_achievements ?? 0}/${summary?.total_achievements ?? 5}</span></div>
         </div>
@@ -1284,7 +1287,7 @@
         <div class="tw-item-list">
           ${[
             ["fresh", "全新零记录用户", "0 打卡、0 XP、周复盘空状态、换一换可用"],
-            ["completed_today", "今日已完成 1 场", "今日能量环已点亮、火焰亮起、解锁前 3 项徽章"],
+            ["completed_today", "今日已完成 1 场（能量 0/5）", "能量已耗尽 (0/5)、火焰亮起、解锁前 3 项徽章，可秒测能量不足拦截与兑换"],
             ["streak_2_ready", "连续打卡 2 天（待今天打卡）", "再跑完今天 1 轮即刻触发「三日连胜」成就弹窗"],
             ["streak_6_ready", "连续打卡 6 天（待今天打卡）", "再跑完今天 1 轮即刻触发「七日习惯养成」成就弹窗"],
             ["weekly_rich", "本周多日丰富数据（含真实 WAV 切片）", "周初到最新 3 场阶梯涨分 + 微自省，秒测周复盘全模块"],
@@ -1305,7 +1308,22 @@
       </section>
 
       <section class="tw-card">
-        <h3 class="tw-section-title">快捷重置工具</h3>
+        <h3 class="tw-section-title">快捷重置与道具调试</h3>
+        ${
+          isSandbox
+            ? `
+          <div class="tw-btn-row">
+            <button id="tw-tune-energy-empty" class="tw-btn is-flex" type="button">能量清零 (0/5)</button>
+            <button id="tw-tune-energy-full" class="tw-btn is-flex" type="button">充满能量 (5/5)</button>
+            <button id="tw-tune-amethyst-add" class="tw-btn is-flex" type="button">+5 紫水晶</button>
+          </div>
+          <div class="tw-btn-row">
+            <button id="tw-tune-shield-zero" class="tw-btn is-flex" type="button">盾牌归零 (0/2)</button>
+            <button id="tw-tune-ability-up" class="tw-btn is-flex" type="button">能力 +0.5 阶（测升阶奖励）</button>
+          </div>
+        `
+            : ""
+        }
         <div class="tw-btn-row">
           <button id="tw-reset-reroll" class="tw-btn is-flex" type="button">重置今日「换一换」次数</button>
           <button id="tw-restore-tip" class="tw-btn is-flex" type="button">恢复显示每日贴士</button>
@@ -1689,6 +1707,7 @@
         try {
           if (kind === "clear") {
             app.closeRewardModal();
+            if (app.closePurchaseSheet) app.closePurchaseSheet();
             app.setAnalyzing(false);
             app.state.micError = null;
             app.render();
@@ -1794,6 +1813,7 @@
           }
           await app.apiPostJson("/api/test/seed", { preset });
           app.closeRewardModal();
+          if (app.closePurchaseSheet) app.closePurchaseSheet();
           app.state.warmupResult = null;
           app.state.feedbackData = null;
           await app.loadBootstrap(true);
@@ -1809,6 +1829,57 @@
           app.showToast(`场景注入失败：${e.message}`);
         }
       };
+    });
+
+    const bindTune = (id, payload, msgFn) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          if (tm.targetUser !== "sandbox") {
+            await switchTargetUser("sandbox");
+          }
+          const res = await app.apiPostJson("/api/test/profile-tune", payload);
+          if (app.state.bootstrap && res.profile) {
+            app.state.bootstrap.profile = res.profile;
+            if (res.shop_items) app.state.bootstrap.shop_items = res.shop_items;
+          }
+          if (tm.catalogData && res.summary) {
+            tm.catalogData.sandbox_summary = res.summary;
+          } else {
+            await loadCatalog();
+          }
+          if (app.closePurchaseSheet) app.closePurchaseSheet();
+          if (app.renderTopStatusBar) app.renderTopStatusBar();
+          app.render();
+          renderWorkbench();
+          const toastText = typeof msgFn === "function" ? msgFn(res) : msgFn;
+          app.showToast(toastText, 3000);
+        } catch (e) {
+          btn.disabled = false;
+          if (e.status === 404) {
+            app.showToast("后端服务未加载最新接口（404），请重启本地 uvicorn 服务（建议加 --reload）", 4500);
+          } else {
+            app.showToast(`调试失败：${e.message}`, 3500);
+          }
+        }
+      };
+    };
+    bindTune("tw-tune-energy-empty", { energy: 0 }, "沙盒能量已设为 0/5");
+    bindTune("tw-tune-energy-full", { energy: 5 }, "沙盒能量已充满 5/5");
+    bindTune(
+      "tw-tune-amethyst-add",
+      { amethysts_delta: 5 },
+      (res) => `沙盒已增加 +5 紫水晶（当前 ${res.profile?.amethysts ?? "-"} 枚）`
+    );
+    bindTune("tw-tune-shield-zero", { streak_freeze_left: 0 }, "沙盒免断签盾牌已设为 0/2");
+    bindTune("tw-tune-ability-up", { xp_delta: 50 }, (res) => {
+      const score = Number(res.profile?.ability_score ?? 1.0).toFixed(1);
+      const bonus = res.amethyst_reward?.amethyst_gained || 0;
+      return bonus > 0
+        ? `沙盒能力值升至 ${score} · 触发整数进阶奖励 +${bonus} 紫水晶！`
+        : `沙盒能力值已提升至 ${score}`;
     });
 
     const $resetReroll = document.getElementById("tw-reset-reroll");
@@ -1858,6 +1929,7 @@
           });
           tm.confirmProdReset = false;
           app.closeRewardModal();
+          if (app.closePurchaseSheet) app.closePurchaseSheet();
           app.state.warmupResult = null;
           app.state.feedbackData = null;
           await app.loadBootstrap(true);
@@ -1925,9 +1997,24 @@
       name === "recording:tick" ||
       name === "recording:stop" ||
       name === "event:m10" ||
-      name === "event:m19"
+      name === "event:m19" ||
+      name === "shop:purchased" ||
+      name === "practice:started" ||
+      name === "warmup:analyzed" ||
+      name === "practice:analyzed" ||
+      name === "reflect:saved"
     ) {
       updateLiveTelemetry();
+      if (
+        (name === "shop:purchased" ||
+          name === "practice:started" ||
+          name === "warmup:analyzed" ||
+          name === "practice:analyzed" ||
+          name === "reflect:saved") &&
+        tm.tab === "sandbox"
+      ) {
+        loadCatalog().then(() => renderWorkbench()).catch(() => {});
+      }
     }
   });
 

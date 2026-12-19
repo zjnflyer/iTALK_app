@@ -335,11 +335,13 @@ def seed_sandbox_preset(
                 """
                 UPDATE profiles
                 SET current_streak = 1, longest_streak = 1, streak_freeze_left = 1,
+                    streak_protected_date = NULL,
                     xp_agility = 24, xp_structure = 32, xp_composure = 28,
-                    last_practice_date = ?, daily_quota_used = 1, quota_reset_date = ?
+                    last_practice_date = ?, daily_quota_used = 1, quota_reset_date = ?,
+                    amethysts = 5, energy = 0, energy_reset_date = ?, ability_reward_level = 1
                 WHERE id = ?
                 """,
-                (today_str, today_str, user_id),
+                (today_str, today_str, today_str, user_id),
             )
             conn.commit()
         db.evaluate_and_unlock_achievements(sid, user_id=user_id)
@@ -363,23 +365,31 @@ def seed_sandbox_preset(
                 reflection_next_focus="减少“然后”",
                 clip_suffix=f"s{days}_{offset}_{uid_tag}",
             )
+        xp_a, xp_s, xp_c = days * 18, days * 20, days * 17
+        ab_meta = db.compute_ability_metrics(xp_a, xp_s, xp_c)
+        seed_amethysts = db.AMETHYST_START_GIFT + max(0, ab_meta["ability_int"] - 1) * db.AMETHYST_LEVEL_UP_REWARD
         with db.get_conn() as conn:
             conn.execute(
                 """
                 UPDATE profiles
                 SET current_streak = ?, longest_streak = ?, streak_freeze_left = 1,
+                    streak_protected_date = NULL,
                     xp_agility = ?, xp_structure = ?, xp_composure = ?,
-                    last_practice_date = ?, daily_quota_used = 0, quota_reset_date = ?
+                    last_practice_date = ?, daily_quota_used = 0, quota_reset_date = ?,
+                    amethysts = ?, energy = 5, energy_reset_date = ?, ability_reward_level = ?
                 WHERE id = ?
                 """,
                 (
                     days,
                     days,
-                    days * 18,
-                    days * 20,
-                    days * 17,
+                    xp_a,
+                    xp_s,
+                    xp_c,
                     yesterday.isoformat(),
                     today_str,
+                    seed_amethysts,
+                    today_str,
+                    ab_meta["ability_int"],
                     user_id,
                 ),
             )
@@ -422,11 +432,13 @@ def seed_sandbox_preset(
                 """
                 UPDATE profiles
                 SET current_streak = 3, longest_streak = 3, streak_freeze_left = 1,
+                    streak_protected_date = NULL,
                     xp_agility = 78, xp_structure = 86, xp_composure = 72,
-                    last_practice_date = ?, daily_quota_used = 1, quota_reset_date = ?
+                    last_practice_date = ?, daily_quota_used = 1, quota_reset_date = ?,
+                    amethysts = 5, energy = 5, energy_reset_date = ?, ability_reward_level = 1
                 WHERE id = ?
                 """,
-                (today_str, today_str, user_id),
+                (today_str, today_str, today_str, user_id),
             )
             conn.commit()
         if last_sid:

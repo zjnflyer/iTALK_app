@@ -1,8 +1,8 @@
 # 即席（iTALK）— 每天 3 分钟的 AI 即兴表达健身房
 
-> **当前阶段**：`Stage 1 · 本地全功能原型已验证`（支持中文与英文即兴表达闭环）  
-> **最后更新**：`2026-12-17`  
-> **Figma 设计稿**：[iTALK — Mobile MVP UI v1](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ)
+> **当前阶段**：`Stage 1 · 本地全功能原型已验证`（支持中文与英文即兴表达闭环 + 外挂式测试模式）  
+> **最后更新**：`2026-12-19`  
+> **Figma 设计稿**：[iTALK — MVP Mobile UI v3.0](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ?node-id=8-36)
 
 基于斯坦福沟通专家 Matt Abrahams 的 **“练习（Practice）+ 自省（Reflect）+ 反馈（Feedback）”** 闭环，通过 **30 秒破冰 → 瞬时正反馈 → 90 秒即兴实战 → 60 秒 AI 双切片反馈与微自省**，帮助表达者在无背稿压力下建立临场自信。
 
@@ -30,11 +30,12 @@
 - [x] **模型 API 实测与弹性路由**：对齐 [model_selection.py](./model_selection.py) 与 `.env`，实测打通 `qwen3.8-omni-flash`（原生音频保真转写 + 听觉诊断）与 `deepseek-v4.1-flash`（JSON 结构化评估），预留 StepFun `stepaudio-2.5-asr` 自动切换位。
 - [x] **移动端 UI 设计 v1**：完成 Figma 5 大核心页面 + `iTALK Tokens` 变量体系，同步维护 [design.md](./design.md)。
 - [x] **阶段一本地全功能原型（`prototype-py/`）**：
-  - 完整实现 3 项 30s 破冰（`M01` / `M24` / `M02`）+ 5 项 90s 实战（`M06` / `M07` / `M09` / `M10` / `M19`）+ 4 维仪表盘 + 气场红牌 + `ffmpeg` 静音谷底双 MP3 切片 + 20s 微自省 + 周复盘对比卡。
+  - 完整实现 3 项 30s 破冰（`M01` / `M24` / `M02`）+ 5 项 90s 实战（`M06` / `M07` / `M09` / `M10` / `M19`）+ 4 维仪表盘 + 气场红牌 + **无 `ffmpeg` 纯 Python `wave` 音文对齐自适应 WAV 切片** + 20s 微自省 + 周复盘对比卡。
   - **UI v3.0 单主色克制重塑**：在保持个人网站昼/夜暖色基调的前提下，升级为 Duolingo 风格单页唯一主色（90/9/1：陶土赤褐 / 鼠尾草绿 / 石板青蓝）、顶栏与图标零边框、开放画布分层及无抖动 3D 触感交互（详见 [design.md](./design.md)）。
   - 支持**中文与英文**双语口语（英文填充词、预先道歉规则、WPM/CPM 语速自动适配、M02 中英文绕口令分词对齐）。
-  - 自动化测试 `7/7` 通过（含中/英真实语音 API 端到端闭环）。
-- [ ] **阶段二：线上轻量化部署**：接入 `ASR_API_KEY`（`stepaudio-2.5-asr`）、迁移至 EdgeOne Pages + Supabase 开展种子用户 7 日留存验证。
+  - **外挂式测试模式（Test Mode）**：访问 `/test`（或 `/?test=1` / 设置 `ITALK_TEST_MODE=1` / 按 `Ctrl+Shift+T`）在手机壳外部展开测试控制台，在保证用户版 UI 交互 100% 一致的前提下，支持任选全部训练模式与随机项词库、沙盒账号隔离与场景预设、免麦语音合成/音频直传实测、零 API UI 状态快览以及 DSP/音文对齐诊断检视。
+  - 自动化测试 `11/11` 通过（含中/英真实语音 API 端到端闭环、无 `ffmpeg` 音文对齐及测试模式沙盒隔离验证）。
+- [ ] **阶段二：线上轻量化部署（`italk.junnianzheng.cc`）**：迁移至腾讯云 EdgeOne Makers（Python/Node Cloud Functions + PostgreSQL + Blob），接入 `ASR_API_KEY`（`stepaudio-2.5-asr`）开展种子用户 7 日留存验证。
 
 ---
 
@@ -42,7 +43,7 @@
 
 ### 环境要求
 - Python `3.11+`（推荐使用 [`uv`](https://docs.astral.sh/uv/)）
-- `ffmpeg`（用于浏览器音频统一转码与 5~10s 切片裁剪）
+- **无需安装 `ffmpeg`**（前端通过 Web Audio API 直录 `16kHz / 16-bit / Mono` PCM WAV，后端完全使用 Python 标准库 `wave` + `numpy` 完成声学分析与自适应切片，直接兼容 EdgeOne Makers 云函数环境）
 
 ### 配置与启动
 
@@ -66,13 +67,9 @@ $env:UV_INDEX_URL = "https://mirrors.aliyun.com/pypi/simple/"
 uv sync --python 3.11
 ```
 
-录音转码与切片要求 `ffmpeg.exe` 位于 `PATH`。若尚未全局安装，可复用本机其他项目的可执行文件；例如在 Git Bash 中：
-
-```bash
-PATH="/e/WorkBuddy_Space/YT-DLP GUI/bin:$PATH" uv run uvicorn app.main:app --host 127.0.0.1 --port 8765
-```
-
-启动后在浏览器访问 `http://127.0.0.1:8765` 即可体验完整移动端 3 分钟闭环（麦克风直录完成 30s 热身 → 90s 实战 → 60s 切片反馈与微自省闭环）。
+启动后在浏览器访问：
+- **用户版界面**：`http://127.0.0.1:8765`（体验完整移动端 3 分钟闭环：30s 热身 → 90s 实战 → 60s 切片反馈与微自省）
+- **测试模式**：`http://127.0.0.1:8765/test`（或 `/?test=1`，也可用 `$env:ITALK_TEST_MODE="1"` 默认开启，或在页面按 `Ctrl+Shift+T` / 连续点击「即席 iTALK」标题 5 次快速切换）
 
 ### 运行自动化验证
 

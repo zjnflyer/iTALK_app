@@ -12,13 +12,15 @@ const state = {
   warmupResult: null,
   feedbackData: null,
 
-  // Recording runtime
-  recorder: null,
+  // Recording runtime (Direct Web Audio -> 16kHz Mono PCM WAV, ffmpeg-free)
   stream: null,
   audioCtx: null,
   analyser: null,
+  pcmNode: null,
+  pcmSinkGain: null,
+  pcmSampleRate: 16000,
+  pcmChunks: [],
   rafId: null,
-  chunks: [],
   recording: false,
   pausedForInterrupt: false,
   recStartMs: 0,
@@ -247,8 +249,37 @@ function highlightFillers(text) {
   );
 }
 
+const _appListeners = new Set();
+
+function emitAppEvent(name, detail = {}) {
+  _appListeners.forEach((fn) => {
+    try {
+      fn(name, detail);
+    } catch {}
+  });
+}
+
+function getScopedHeaders(extra = {}) {
+  const headers = { ...extra };
+  if (window.__iTALK_USER_ID__) {
+    headers["X-iTALK-User-Id"] = window.__iTALK_USER_ID__;
+  }
+  return headers;
+}
+
+(function initSandboxHeaderFromUrl() {
+  try {
+    const p = new URLSearchParams(window.location.search);
+    const flag = (p.get("test") || p.get("mode") || "").toLowerCase();
+    if (flag === "1" || flag === "true" || flag === "test") {
+      const target = sessionStorage.getItem("italk_test_target") || "sandbox";
+      window.__iTALK_USER_ID__ = target === "production" ? null : "test-sandbox-user";
+    }
+  } catch {}
+})();
+
 async function apiGet(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, { headers: getScopedHeaders() });
   if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
   return res.json();
 }
@@ -256,7 +287,7 @@ async function apiGet(url) {
 async function apiPostJson(url, data) {
   const res = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: getScopedHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(data),
   });
   if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
@@ -264,7 +295,11 @@ async function apiPostJson(url, data) {
 }
 
 async function apiPostForm(url, formData) {
-  const res = await fetch(url, { method: "POST", body: formData });
+  const res = await fetch(url, {
+    method: "POST",
+    headers: getScopedHeaders(),
+    body: formData,
+  });
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
@@ -277,22 +312,91 @@ async function apiPostForm(url, formData) {
 }
 
 /* ==========================================================================
-   AUDIO RECORDING & LIVE WAVEFORM ENGINE
+   AUDIO RECORDING & LIVE WAVEFORM ENGINE (Direct 16kHz PCM WAV, ffmpeg-free)
    ========================================================================== */
 
-function pickSupportedMime() {
-  if (typeof MediaRecorder === "undefined") return "";
-  const candidates = [
-    "audio/webm;codecs=opus",
-    "audio/webm",
-    "audio/mp4;codecs=mp4a.40.2",
-    "audio/mp4",
-    "audio/ogg;codecs=opus",
-  ];
-  for (const m of candidates) {
-    if (MediaRecorder.isTypeSupported(m)) return m;
+const TARGET_WAV_SR = 16000;
+
+function mergeFloat32Chunks(chunks) {
+  let totalLen = 0;
+  for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (let i = 0; i < chunks.length; i++) {
+    merged.set(chunks[i], offset);
+    offset += chunks[i].length;
   }
-  return "";
+  return merged;
+}
+
+function downsampleLinear(samples, srcRate, dstRate) {
+  if (srcRate === dstRate || samples.length === 0) return samples;
+  const ratio = srcRate / dstRate;
+  const dstLen = Math.max(1, Math.round(samples.length / ratio));
+  const out = new Float32Array(dstLen);
+  for (let i = 0; i < dstLen; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(samples.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += samples[j];
+    out[i] = sum / (end - start);
+  }
+  return out;
+}
+
+async function resampleToTargetRate(samples, srcRate, dstRate = TARGET_WAV_SR) {
+  if (srcRate === dstRate || samples.length === 0) return samples;
+  const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+  if (OfflineCtx) {
+    try {
+      const dstLen = Math.max(1, Math.ceil((samples.length * dstRate) / srcRate));
+      const offline = new OfflineCtx(1, dstLen, dstRate);
+      const buf = offline.createBuffer(1, samples.length, srcRate);
+      buf.copyToChannel(samples, 0);
+      const src = offline.createBufferSource();
+      src.buffer = buf;
+      src.connect(offline.destination);
+      src.start(0);
+      const rendered = await offline.startRendering();
+      return rendered.getChannelData(0);
+    } catch {
+      // Fallback cleanly to deterministic box-average downsampler
+    }
+  }
+  return downsampleLinear(samples, srcRate, dstRate);
+}
+
+function encodeWav16BitMono(samples, sampleRate = TARGET_WAV_SR) {
+  const numSamples = samples.length;
+  const dataBytes = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);          // PCM chunk size
+  view.setUint16(20, 1, true);           // Linear PCM format
+  view.setUint16(22, 1, true);           // Mono
+  view.setUint32(24, sampleRate, true);  // Sample rate (16000 Hz)
+  view.setUint32(28, sampleRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true);           // Block align
+  view.setUint16(34, 16, true);          // Bits per sample
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+
+  let offset = 44;
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+  return new Blob([buffer], { type: "audio/wav" });
 }
 
 async function startMicCapture(onVolume) {
@@ -307,30 +411,71 @@ async function startMicCapture(onVolume) {
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
-    const mime = pickSupportedMime();
-    const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-    state.chunks = [];
-    recorder.ondataavailable = (e) => {
-      if (e.data && e.data.size > 0) state.chunks.push(e.data);
-    };
 
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) throw new Error("当前浏览器不支持实时音频分析，请更换现代浏览器重试。");
     ctx = new AudioCtx();
     if (ctx.state === "suspended") await ctx.resume();
+
     const src = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 64;
     src.connect(analyser);
 
+    // Silent sink keeps AudioWorklet / ScriptProcessor pulling frames with zero speaker echo
+    const sinkGain = ctx.createGain();
+    sinkGain.gain.value = 0;
+    sinkGain.connect(ctx.destination);
+
+    state.pcmChunks = [];
+    state.pcmSampleRate = ctx.sampleRate || 48000;
+
+    let pcmNode = null;
+    if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        await ctx.audioWorklet.addModule("/static/pcm-recorder-worklet.js");
+        pcmNode = new AudioWorkletNode(ctx, "pcm-recorder-processor", {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 1,
+        });
+        pcmNode.port.onmessage = (e) => {
+          if (state.recording && !state.pausedForInterrupt && e.data && e.data.length) {
+            state.pcmChunks.push(e.data);
+          }
+        };
+        src.connect(pcmNode);
+        pcmNode.connect(sinkGain);
+      } catch {
+        pcmNode = null;
+      }
+    }
+
+    if (!pcmNode && typeof ctx.createScriptProcessor === "function") {
+      pcmNode = ctx.createScriptProcessor(4096, 1, 1);
+      pcmNode.onaudioprocess = (e) => {
+        if (!state.recording || state.pausedForInterrupt) return;
+        const ch0 = e.inputBuffer.getChannelData(0);
+        if (ch0 && ch0.length) {
+          state.pcmChunks.push(new Float32Array(ch0));
+        }
+      };
+      src.connect(pcmNode);
+      pcmNode.connect(sinkGain);
+    }
+
+    if (!pcmNode) {
+      throw new Error("当前浏览器不支持 Web Audio PCM 录音，请升级浏览器重试。");
+    }
+
     state.stream = stream;
-    state.recorder = recorder;
     state.audioCtx = ctx;
     state.analyser = analyser;
+    state.pcmNode = pcmNode;
+    state.pcmSinkGain = sinkGain;
     state.recording = true;
     state.recStartMs = Date.now();
     state.micError = null;
-    recorder.start(250);
 
     const freqData = new Uint8Array(analyser.frequencyBinCount);
     const loop = () => {
@@ -403,37 +548,42 @@ function bindMicRetryButton(retryHandler) {
   }
 }
 
-function stopMicCapture() {
-  return new Promise((resolve) => {
-    clearInterval(state.timerId);
-    clearInterval(state.flashTimerId);
-    clearInterval(state.prepTimerId);
-    cancelAnimationFrame(state.rafId);
-    state.recording = false;
+async function stopMicCapture() {
+  clearInterval(state.timerId);
+  clearInterval(state.flashTimerId);
+  clearInterval(state.prepTimerId);
+  cancelAnimationFrame(state.rafId);
+  const wasRecording = state.recording;
+  state.recording = false;
+  if (wasRecording) emitAppEvent("recording:stop", {});
 
-    const cleanup = () => {
-      if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
-      if (state.audioCtx) state.audioCtx.close().catch(() => {});
-      state.stream = null;
-      state.audioCtx = null;
-      state.analyser = null;
-      state.recorder = null;
-    };
+  const chunks = state.pcmChunks.slice();
+  const srcRate = state.pcmSampleRate || 48000;
+  state.pcmChunks = [];
 
-    if (!state.recorder || state.recorder.state === "inactive") {
-      cleanup();
-      resolve(null);
-      return;
+  try {
+    if (state.pcmNode) {
+      if (state.pcmNode.port) state.pcmNode.port.onmessage = null;
+      if ("onaudioprocess" in state.pcmNode) state.pcmNode.onaudioprocess = null;
+      state.pcmNode.disconnect();
     }
+    if (state.pcmSinkGain) state.pcmSinkGain.disconnect();
+  } catch {}
 
-    const mime = state.recorder.mimeType || "audio/webm";
-    state.recorder.onstop = () => {
-      const blob = new Blob(state.chunks, { type: mime });
-      cleanup();
-      resolve(blob);
-    };
-    state.recorder.stop();
-  });
+  if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+  if (state.audioCtx) state.audioCtx.close().catch(() => {});
+
+  state.stream = null;
+  state.audioCtx = null;
+  state.analyser = null;
+  state.pcmNode = null;
+  state.pcmSinkGain = null;
+
+  if (!chunks.length) return null;
+  const merged = mergeFloat32Chunks(chunks);
+  if (merged.length < srcRate * 0.4) return null;
+  const resampled = await resampleToTargetRate(merged, srcRate, TARGET_WAV_SR);
+  return encodeWav16BitMono(resampled, TARGET_WAV_SR);
 }
 
 function abortActiveTimers() {
@@ -640,14 +790,15 @@ function showAchievementModal(achievements, onDone) {
    NAVIGATION & BOOTSTRAP
    ========================================================================== */
 
-async function loadBootstrap() {
+async function loadBootstrap(syncCombo = false) {
   state.bootstrap = await apiGet("/api/bootstrap");
-  if (!state.activeCombo) {
+  if (!state.activeCombo || syncCombo) {
     state.activeCombo = {
       warmup: state.bootstrap.daily_combo.warmup,
       practice: state.bootstrap.daily_combo.practice,
     };
   }
+  emitAppEvent("bootstrap", { bootstrap: state.bootstrap });
 }
 
 function syncShellView(view) {
@@ -672,6 +823,7 @@ async function switchTab(tab) {
     $root.innerHTML = `<div class="empty-state"><div class="spinner"></div><div class="muted">汇总本周练习进步…</div></div>`;
     try {
       state.weekly = await apiGet("/api/weekly-report");
+      emitAppEvent("weekly:loaded", { weekly: state.weekly });
     } catch (e) {
       showToast(`加载周报失败：${e.message}`);
     }
@@ -712,6 +864,7 @@ function render() {
       break;
   }
   $root.scrollTop = 0;
+  emitAppEvent("render", { view: state.view, tab: state.tab });
 }
 
 function handleRecordingError(error) {
@@ -1055,6 +1208,7 @@ async function beginWarmupRecording(w) {
 
   waveEl.classList.add("recording");
   recBtn.innerHTML = `${icon("stop", 17)} 结束热身`;
+  emitAppEvent("recording:start", { stage: "warmup", code: w.code });
 
   if (w.code === "M01") {
     const intervalMs = w.interval_ms || 2500;
@@ -1091,6 +1245,7 @@ async function beginWarmupRecording(w) {
     state.elapsedSec += 1;
     const left = Math.max(0, 30 - state.elapsedSec);
     if (timerEl) timerEl.innerHTML = `${icon("clock", 16)} ${formatMMSS(left)}`;
+    emitAppEvent("recording:tick", { stage: "warmup", elapsedSec: state.elapsedSec, leftSec: left });
     if (left <= 0) {
       await finishWarmupRecording();
     }
@@ -1105,7 +1260,7 @@ async function finishWarmupRecording() {
     renderWarmup();
     return;
   }
-  await submitWarmupAudio(blob, "warmup.webm", audioSec);
+  await submitWarmupAudio(blob, "warmup.wav", audioSec);
 }
 
 async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
@@ -1130,6 +1285,7 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
       if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
     }
     setAnalyzing(false);
+    emitAppEvent("warmup:analyzed", { result: res, estimatedSec: estSec });
     renderWarmup();
     showWarmupRewardModal(res);
   } catch (e) {
@@ -1269,6 +1425,7 @@ async function beginPracticeRecording(pr) {
   if (subEl) subEl.textContent = "已录制 0 秒 · 满 5 秒后可随时完成";
   if (primaryBtn) primaryBtn.innerHTML = `${icon("check", 18)} 完成并查看反馈`;
   if (triggerBtn) triggerBtn.classList.remove("hidden");
+  emitAppEvent("recording:start", { stage: "practice", code: pr.code });
 
   state.timerId = setInterval(async () => {
     if (state.pausedForInterrupt) return;
@@ -1276,6 +1433,7 @@ async function beginPracticeRecording(pr) {
     const left = Math.max(0, 90 - state.elapsedSec);
     if (timerEl) timerEl.innerHTML = `${icon("clock", 16)} ${formatMMSS(left)}`;
     if (subEl) subEl.textContent = `已录制 ${state.elapsedSec} 秒 · 句尾吐气停顿更有力量`;
+    emitAppEvent("recording:tick", { stage: "practice", elapsedSec: state.elapsedSec, leftSec: left });
 
     const activeIdx = state.elapsedSec < 25 ? 0 : state.elapsedSec < 65 ? 1 : 2;
     document.querySelectorAll("#p-roadsigns .roadsign").forEach((el, i) => {
@@ -1316,6 +1474,7 @@ function fireM10Twist(pr) {
   if (navigator.vibrate) navigator.vibrate([100, 60, 100]);
   const triggerBtn = document.getElementById("btn-trigger-event");
   if (triggerBtn) triggerBtn.classList.add("hidden");
+  emitAppEvent("event:m10", { word: pr.inject_word, eventMs: state.twistEventMs });
 }
 
 function fireM19Interrupt(pr) {
@@ -1352,7 +1511,9 @@ function fireM19Interrupt(pr) {
     if (state.stream) state.stream.getAudioTracks().forEach((t) => (t.enabled = true));
     if (orbBtn) orbBtn.classList.remove("paused");
     if (titleEl) titleEl.textContent = "麦克风已恢复 · 用「肯定 + 复述」接住它";
+    emitAppEvent("event:m19", { phase: "resumed", interruptEndMs: state.interruptEndMs });
   };
+  emitAppEvent("event:m19", { phase: "triggered", text });
 
   if (window.speechSynthesis) {
     window.speechSynthesis.cancel();
@@ -1376,7 +1537,7 @@ async function finishPracticeRecording() {
     renderPractice();
     return;
   }
-  await submitPracticeAudio(blob, "practice.webm", audioSec);
+  await submitPracticeAudio(blob, "practice.wav", audioSec);
 }
 
 async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
@@ -1419,6 +1580,7 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
       if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
     }
     setAnalyzing(false);
+    emitAppEvent("practice:analyzed", { result: res, estimatedSec: estSec });
     openFlowView("feedback");
   } catch (e) {
     setAnalyzing(false);
@@ -1588,6 +1750,7 @@ function renderFeedback() {
             ? `<audio class="slice-audio" controls preload="metadata" src="${d.improve_clip_url}"></audio>`
             : `<p class="muted" style="margin:10px 0 8px;">切片音频暂不可用</p>`
         }
+        ${imp.text ? `<p style="margin:0 0 6px;font-size:13.5px;font-weight:700;color:var(--ink);">“${highlightFillers(imp.text)}”</p>` : ""}
         <p class="secondary" style="margin:0;">${escapeHtml(imp.issue || "建议减少冗余铺垫，直奔核心观点。")}</p>
         <div class="rewrite-box">
           <div class="row-between">
@@ -1690,6 +1853,7 @@ function renderFeedback() {
         reflection_next_focus: focus,
       });
       if (state.bootstrap && res.profile) state.bootstrap.profile = res.profile;
+      emitAppEvent("reflect:saved", { result: res });
       showLoopXpModal(res, d.xp_gains, res.newly_unlocked_achievements || []);
     } catch (e) {
       showToast(`保存失败：${e.message}`);
@@ -1932,11 +2096,44 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 });
 
+window.__iTALK_APP__ = {
+  state,
+  render,
+  switchTab,
+  openFlowView,
+  loadBootstrap,
+  abortActiveTimers,
+  submitWarmupAudio,
+  submitPracticeAudio,
+  finishWarmupRecording,
+  finishPracticeRecording,
+  fireM10Twist,
+  fireM19Interrupt,
+  showWarmupRewardModal,
+  showLoopXpModal,
+  showAchievementModal,
+  closeRewardModal,
+  setAnalyzing,
+  applyHostTheme,
+  resampleToTargetRate,
+  encodeWav16BitMono,
+  showToast,
+  setTipHidden,
+  apiGet,
+  apiPostJson,
+  apiPostForm,
+  onEvent(fn) {
+    _appListeners.add(fn);
+    return () => _appListeners.delete(fn);
+  },
+};
+
 (async function init() {
   syncThemeFromHost();
   try {
     await loadBootstrap();
     render();
+    emitAppEvent("ready", { bootstrap: state.bootstrap });
   } catch (e) {
     $root.innerHTML = `<div class="empty-state"><h3>服务暂未连接</h3><p>${escapeHtml(e.message)}</p></div>`;
   }

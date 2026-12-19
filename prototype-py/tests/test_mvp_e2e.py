@@ -81,14 +81,27 @@ def test_dsp_vad_f0_and_snapping(tmp_path: Path):
     assert ac["valid_pause_count"] >= 2
     assert 120.0 <= ac["f0_median_hz"] <= 240.0
 
-    # Snap near a silence valley (3.5s is right between 3.0 and 4.0)
-    s_ms, e_ms = audio_dsp.snap_clip_bounds(3650, 7950, ac["silence_segments"], ac["duration_ms"])
-    assert 3300 <= s_ms <= 3750
-    assert 7200 <= e_ms <= 8100
+    # Snap near the middle speech burst (4.0s ~ 6.8s) bounded by silence gaps (3.0~4.0s, 6.8~7.8s)
+    s_ms, e_ms = audio_dsp.snap_clip_bounds(
+        3950,
+        6850,
+        ac["pause_gaps"],
+        ac["duration_ms"],
+        prev_end_ms=3000,
+        next_start_ms=7800,
+    )
+    assert 3700 <= s_ms <= 4050
+    assert 6750 <= e_ms <= 7200
 
-    out_mp3 = tmp_path / "slice.mp3"
-    audio_dsp.slice_audio_clip(wav, s_ms, e_ms, out_mp3)
-    assert out_mp3.exists() and out_mp3.stat().st_size > 2000
+    out_wav = tmp_path / "slice.wav"
+    audio_dsp.slice_audio_clip(wav, s_ms, e_ms, out_wav)
+    assert out_wav.exists() and out_wav.stat().st_size > 2000
+    with wave.open(str(out_wav), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == 16000
+        sliced_s = wf.getnframes() / wf.getframerate()
+        assert abs(sliced_s - (e_ms - s_ms) / 1000.0) < 0.15
 
 
 def test_rules_fillers_and_pre_apology():
@@ -417,6 +430,265 @@ def test_warmup_xp_achievements_and_latency_calibration(tmp_path: Path):
         calibrated = db.get_latency_model("qwen3.8-omni-flash")
         assert calibrated["practice"]["sample_count"] == 4
         assert calibrated["practice"]["scale_factor"] > 1.15
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_wav_pipeline_and_adaptive_alignment(tmp_path: Path):
+    """Verify pure-Python WAV resampling (48kHz stereo -> 16kHz mono), pause-gap alignment, and adaptive slicing."""
+    # 1. Generate 48kHz stereo WAV and normalize to 16kHz mono WAV without ffmpeg
+    src_48k = tmp_path / "stereo_48k.wav"
+    sr_in = 48000
+    dur_s = 1.5
+    n_in = int(sr_in * dur_s)
+    frames = []
+    for i in range(n_in):
+        v = int(12000 * math.sin(2 * math.pi * 220.0 * (i / sr_in)))
+        frames.append(v)
+        frames.append(v)
+    with wave.open(str(src_48k), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sr_in)
+        wf.writeframes(struct.pack(f"<{len(frames)}h", *frames))
+
+    dst_16k = tmp_path / "mono_16k.wav"
+    audio_dsp.convert_to_wav16k(src_48k, dst_16k)
+    with wave.open(str(dst_16k), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getsampwidth() == 2
+        assert wf.getframerate() == 16000
+        assert abs(wf.getnframes() / 16000.0 - dur_s) < 0.05
+
+    # 2. Unequal speech + long thinking pause audio:
+    # S1: 0.4s~2.6s (2.2s), pause 2.6s~5.4s (2.8s!), S2: 5.4s~10.6s (5.2s), pause 10.6s~12.2s, S3: 12.2s~14.6s (2.4s)
+    wav = _make_synthetic_cadence_wav(
+        tmp_path / "unequal_pauses.wav",
+        [(0.4, 2.6), (5.4, 10.6), (12.2, 14.6)],
+    )
+    ac = audio_dsp.analyze_acoustics(wav)
+    raw_segs = [
+        {"text": "先说结论，核心进展顺利。"},
+        {"text": "目前最大的卡点在于支付接口联调，这会直接影响我们本周五的灰度发布节奏，需要立刻协调。"},
+        {"text": "因此请大家今天下午三点前对齐排期。"},
+    ]
+    aligned = evaluator.split_and_align_sentences("", raw_segs, ac)
+    assert len(aligned) == 3
+    # Pause-gap snapping must lock S1 end near 2.6s, S2 start near 5.4s, S2 end near 10.6s, S3 start near 12.2s!
+    assert abs(aligned[0]["end_ms"] - 2600) <= 300
+    assert abs(aligned[1]["start_ms"] - 5400) <= 300
+    assert abs(aligned[1]["end_ms"] - 10600) <= 300
+    assert abs(aligned[2]["start_ms"] - 12200) <= 300
+
+    # 3. Adaptive slicing respects natural sentence duration (short ~2.5s stays short, long ~13s stays complete)
+    short_s, short_e = audio_dsp.snap_clip_bounds(
+        aligned[0]["start_ms"],
+        aligned[0]["end_ms"],
+        ac["pause_gaps"],
+        ac["duration_ms"],
+        prev_end_ms=None,
+        next_start_ms=aligned[1]["start_ms"],
+    )
+    short_dur = short_e - short_s
+    assert 2000 <= short_dur <= 3000  # NOT artificially padded to 4s or 10s!
+
+    # Long 13.5s single sentence should NOT be chopped at 10s/11s
+    long_s, long_e = audio_dsp.snap_clip_bounds(
+        1000,
+        14500,
+        [[0, 900], [14600, 15500]],
+        16000,
+    )
+    assert (long_e - long_s) >= 13200
+
+
+def test_test_mode_catalog_and_custom_payloads(tmp_path: Path):
+    """Verify /test redirect, complete unsampled catalog, and deterministic payload builder."""
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_tm_catalog.db"
+    db.CLIPS_DIR = tmp_path / "clips_tm_catalog"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        with TestClient(app) as client:
+            redir = client.get("/test?theme=dark", follow_redirects=False)
+            assert redir.status_code == 307
+            assert "test=1" in redir.headers["location"]
+            assert "theme=dark" in redir.headers["location"]
+
+            cat_resp = client.get("/api/test/catalog")
+            assert cat_resp.status_code == 200, cat_resp.text
+            cat = cat_resp.json()["catalog"]
+            assert len(cat["warmups"]["M01"]["items"]) == 12
+            assert len(cat["warmups"]["M24"]["items"]) == 2
+            assert len(cat["warmups"]["M02"]["items"]) == 3
+            assert len(cat["practices"]["M06"]["items"]) == 3
+            assert len(cat["practices"]["M07"]["items"]) == 3
+            assert len(cat["practices"]["M09"]["items"]) == 2
+            assert len(cat["practices"]["M10"]["items"]) == 2
+            assert len(cat["practices"]["M19"]["items"]) == 2
+            assert len(cat["daily_tips"]) == 6
+
+            # Build M01 custom ordered subset + M10 custom inject word & fast trigger sec
+            sb_headers = {"X-iTALK-User-Id": db.TEST_SANDBOX_USER_ID}
+            build1 = client.post(
+                "/api/test/build-combo",
+                headers=sb_headers,
+                json={
+                    "warmup_code": "M01",
+                    "warmup_card_ids": ["m01-7", "m01-2", "m01-12"],
+                    "warmup_interval_ms": 1500,
+                    "practice_code": "M10",
+                    "practice_item_id": "m10-2",
+                    "practice_overrides": {"inject_word": "指南针", "inject_at_sec": 6},
+                    "tip_index": 2,
+                    "persist_daily_combo": True,
+                },
+            )
+            assert build1.status_code == 200, build1.text
+            b1 = build1.json()
+            assert b1["reroll_remaining"] == 1
+            assert [c["id"] for c in b1["daily_combo"]["warmup"]["cards"]] == ["m01-7", "m01-2", "m01-12"]
+            assert b1["daily_combo"]["warmup"]["interval_ms"] == 1500
+            assert b1["daily_combo"]["practice"]["id"] == "m10-2"
+            assert b1["daily_combo"]["practice"]["inject_word"] == "指南针"
+            assert b1["daily_combo"]["practice"]["inject_at_sec"] == 6
+            assert b1["daily_combo"]["tip"] == curriculum.DAILY_TIPS[2]
+
+            # Build custom English M02 twister + M19 fast interrupt override
+            build2 = client.post(
+                "/api/test/build-combo",
+                headers=sb_headers,
+                json={
+                    "warmup_code": "M02",
+                    "warmup_custom_title": "English Twister",
+                    "warmup_custom_text": "Peter Piper picked a peck of pickled peppers.",
+                    "warmup_target_reps": 2,
+                    "practice_code": "M19",
+                    "practice_item_id": "m19-2",
+                    "practice_overrides": {"interrupt_at_sec": 7, "interrupt_speaker": "严苛VP"},
+                },
+            )
+            assert build2.status_code == 200
+            b2 = build2.json()["daily_combo"]
+            assert b2["warmup"]["id"] == "m02-custom"
+            assert b2["warmup"]["target_reps"] == 2
+            assert "Peter Piper" in b2["warmup"]["text"]
+            assert b2["practice"]["interrupt_at_sec"] == 7
+            assert b2["practice"]["interrupt_speaker"] == "严苛VP"
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_test_mode_sandbox_isolation_seeding_and_reset(tmp_path: Path):
+    """Verify sandbox isolation strictly protects local-mvp-user data and clips."""
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_tm_sandbox.db"
+    db.CLIPS_DIR = tmp_path / "clips_tm_sandbox"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        # Create one real session + clip for production local-mvp-user
+        prod_clip = db.CLIPS_DIR / "prod_keep.wav"
+        _make_synthetic_cadence_wav(prod_clip, [(0.2, 1.5)])
+        db.save_practice_session(
+            practice_type="M07",
+            prompt_payload={"title": "Prod Session"},
+            transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 1500, "text": "Prod"}],
+            acoustic_summary={"duration_s": 1.5},
+            ai_feedback={"scores": {"fluency": 85, "structure": 85, "presence": 85, "vocal_energy": 85}},
+            highlight_clip_url="/clips/prod_keep.wav",
+            improve_clip_url=None,
+            user_id=db.DEFAULT_USER_ID,
+        )
+
+        sb_headers = {"X-iTALK-User-Id": db.TEST_SANDBOX_USER_ID}
+        with TestClient(app) as client:
+            # 1. Seed rich weekly history into sandbox
+            seed_resp = client.post("/api/test/seed", json={"preset": "weekly_rich"})
+            assert seed_resp.status_code == 200, seed_resp.text
+            assert seed_resp.json()["summary"]["total_sessions"] == 3
+
+            # Sandbox weekly report has 3 sessions; production still has only 1!
+            wk_sb = client.get("/api/weekly-report", headers=sb_headers).json()
+            wk_prod = client.get("/api/weekly-report").json()
+            assert wk_sb["session_count"] == 3
+            assert wk_prod["session_count"] == 1
+
+            # 2. Reroll in sandbox and reset reroll_only without wiping sandbox sessions
+            r1 = client.post("/api/daily-combo/reroll", headers=sb_headers)
+            assert r1.status_code == 200
+            assert r1.json()["reroll_remaining"] == 0
+            rr = client.post("/api/test/reset", json={"scope": "reroll_only", "target_user": "sandbox"})
+            assert rr.status_code == 200
+            assert rr.json()["summary"]["reroll_remaining"] == 1
+            assert rr.json()["summary"]["total_sessions"] == 3
+
+            # 3. Resetting production without confirmation must be rejected (400)
+            bad_reset = client.post("/api/test/reset", json={"scope": "all", "target_user": "production"})
+            assert bad_reset.status_code == 400
+
+            # 4. Resetting sandbox wipes sandbox sessions & clips, while production session & clip remain untouched!
+            sb_reset = client.post("/api/test/reset", json={"scope": "all", "target_user": "sandbox"})
+            assert sb_reset.status_code == 200
+            assert sb_reset.json()["summary"]["total_sessions"] == 0
+            assert prod_clip.exists()
+            assert len(db.list_recent_sessions(user_id=db.DEFAULT_USER_ID)) == 1
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_test_mode_synthesis_and_mock_preview(tmp_path: Path):
+    """Verify WAV synthesis with explicit pause insertion and zero-API UI preview endpoints."""
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_tm_synth.db"
+    db.CLIPS_DIR = tmp_path / "clips_tm_synth"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        sb_headers = {"X-iTALK-User-Id": db.TEST_SANDBOX_USER_ID}
+        with TestClient(app) as client:
+            # 1. Synthesize multi-sentence WAV with explicit 900ms inter-sentence pauses
+            s_resp = client.post(
+                "/api/test/synthesize-speech",
+                json={
+                    "text": "第一句话停顿测试。\n第二句话停顿测试。\n第三句话收尾。",
+                    "lang": "zh",
+                    "mode": "sapi",
+                    "pause_ms": 900,
+                },
+            )
+            assert s_resp.status_code == 200
+            assert s_resp.headers["content-type"].startswith("audio/wav")
+            wav_file = tmp_path / "synth_m24.wav"
+            wav_file.write_bytes(s_resp.content)
+            ac = audio_dsp.analyze_acoustics(wav_file)
+            assert ac["duration_ms"] >= 2500
+            assert len([s for s in ac["silence_segments"] if (s[1] - s[0]) >= 650]) >= 2
+
+            # 2. Zero-API UI previews (warmup_reward, feedback_clean, feedback_redcard) + mock reflect
+            for kind in ("warmup_reward", "feedback_clean", "feedback_redcard"):
+                p_resp = client.post("/api/test/mock-preview", headers=sb_headers, json={"kind": kind})
+                assert p_resp.status_code == 200, p_resp.text
+                pj = p_resp.json()
+                if kind == "warmup_reward":
+                    assert pj["passed"] is True and pj["score"] >= 80
+                else:
+                    assert pj["session_id"].startswith("mock-preview-")
+                    assert pj["ai_feedback"]["pre_apology_alert"]["triggered"] is (kind == "feedback_redcard")
+                    ref = client.post(
+                        f"/api/sessions/{pj['session_id']}/reflect",
+                        headers=sb_headers,
+                        json={"reflection_good": "测试", "reflection_next_focus": "测试"},
+                    )
+                    assert ref.status_code == 200
+                    assert ref.json()["is_mock_preview"] is True
     finally:
         db.DB_PATH = orig_db
         db.CLIPS_DIR = orig_clips

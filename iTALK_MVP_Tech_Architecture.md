@@ -1,6 +1,6 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-03` | **状态**：`Stage 1 已通过中/英双语自动化与浏览器验收`  
+> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-19` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片与外挂式测试模式`  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
 > **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 
@@ -13,7 +13,7 @@
 1. **端到端低延迟**：30 秒破冰结束须在 **1~3 秒内** 触发瞬时正反馈；90 秒实战提交后须在 **3~6 秒内** 展示 4 项量化指标与 2 段切片。
 2. **绝不丢失口语填充词**：语音转写阶段必须关闭“口语顺滑 / 过滤语气词”（或通过 Prompt 强制逐字保真），完整保留 `um / uh / 那个 / 然后 / 就是 / 嗯` 及其句段/词级时间戳，否则流畅度评估失效。
 3. **声文双维融合**：纯文本 LLM 无法直接感知音高与停顿物理量，必须结合 **轻量声学 DSP（VAD 静音段 + 基频 F0 + RMS 能量动态）** 与 **原生多模态音频模型（`qwen3.8-omni-flash`）** 补齐声音活力、真诚度与情绪感染力。
-4. **精准切片不截字**：高光切片与优化切片（5~10 秒）必须基于句段时间戳 + VAD 静音谷底吸附算法（`±350ms`）并结合 `ffmpeg` 无损/压缩裁剪，避免截在半个字中间。
+4. **自适应精准切片与音文对齐**：高光切片与优化切片不再强制拉齐 10 秒，而是以完整语义句为单位自然伸缩；结合双语音节时长映射、纯有效语音 VAD 时间轴（跳过句间停顿）、实测停顿谷底吸附（`pause_gaps >= 180ms`）与纯 Python `wave` 帧精确裁剪（`15ms` 淡入淡出防爆音），确保播放音频与展示转录文字 1:1 吻合且彻底摆脱 `ffmpeg` 外部二进制依赖。
 5. **模型可用性弹性路由与成本控制**：严格以 `.env` 与 `model_selection.py` 为唯一配置源，支持 **StepFun 专用 ASR** 与 **`qwen3.8-omni-flash` 原生音频直通模式** 自动切换，确保在 `ASR_API_KEY` 尚未配置时阶段一本地原型仍可 100% 跑通真实录音闭环，且单次推理成本可控。
 
 ---
@@ -33,17 +33,17 @@
 #### 双通道 ASR 弹性路由策略（`ASRAdapter`）
 
 ```text
-用户上传音频 (WebM / MP4 / WAV)
+浏览器 Web Audio (AudioWorklet + OfflineAudioContext) 直录 16kHz / 16bit / Mono WAV
+   │  （30s ≈ 960KB，90s ≈ 2.88MB，满足 EdgeOne Cloud Functions 6MB 请求体上限）
+   ├─► 后端纯 Python `wave` + `numpy` 零依赖归一化校验（已标准 16kHz Mono 则 0ms 直通）
+   ├─► 本地声学 DSP 计算：VAD 语音段、细粒度停顿谷底 (>=180ms)、静音段 (>=300ms)、YIN 基频 F0、RMS 动态方差
    │
-   ├─► 本地 ffmpeg 统一转为 16kHz / 16bit / Mono WAV（供 DSP 与模型复用）
-   ├─► 本地声学 DSP 计算：VAD 语音/静音段、首字延迟、有效说话时长、YIN 基频 F0、RMS 动态方差
-   │
-   ├── 若 ASR_API_KEY 已配置 ──► 调用 StepFun `stepaudio-2.5-asr` (/audio/transcriptions) 获取完整转写
+   ├── 若 ASR_API_KEY 已配置 ──► 调用 StepFun `stepaudio-2.5-asr` (/audio/transcriptions) 获取带时间戳转写
    │                              + 可选并行调用 `qwen3.8-omni-flash` 做原生语气/感染力诊断
    │
    └── 若 ASR_API_KEY 未配置 ──► 自动降级/直通 `qwen3.8-omni-flash` (data:audio/wav;base64,...)
-                                  单次多模态调用同时产出：逐字保真转写（强制保留填充词）+ 语音段落文本 + 原生语气活力诊断
-                                  再结合本地 VAD 语音段对齐时间戳，保证切片截取无阻断
+                                  单次多模态调用产出：逐字保真转写（保留填充词）+ 分句粗时间戳 + 原生语气活力诊断
+                                  再结合双语音节权重与 VAD 有效语音停顿谷底做单调对齐，保证音文精准匹配
 ```
 
 ### 2.2 MVP 及未来演进技术栈总览
@@ -51,7 +51,7 @@
 | 层级 | 阶段一：本地原型验证（当前） | 阶段二：Web 轻量化线上版 | 未来完整版演进（App 完整版） | 选型理由 |
 | :--- | :--- | :--- | :--- | :--- |
 | **前端应用** | **Mobile-First Web PWA**（单页移动端原型，由本地 FastAPI 静态托管，支持 390px 移动视口与桌面手机预览框） | **React / Next.js + TypeScript + Tailwind CSS (PWA)** | **Turborepo Monorepo**：Web 轻量化版 + **Expo (React Native)** iOS/Android 原生壳 | 第一阶段零构建依赖快速验证 3 分钟完整交互；样式令牌统一沉淀于 `design.md`，平滑迁移至 React/RN |
-| **音频采集与 DSP** | 浏览器 `MediaRecorder` + `Web Audio API`（实时波形/音量/计时）+ 后端 Python `numpy` + `ffmpeg` 精确声学基准线（VAD + YIN F0 + 裁剪） | 端侧 `AudioWorklet` 轻量 VAD/F0 + 后端对齐 | `expo-audio` / 原生 AudioEngine + 硬件回声消除（AEC） | 阶段一先用后端 Python DSP 建立精确 Ground Truth，确保跨浏览器录音格式（WebM/MP4/WAV）100% 兼容 |
+| **音频采集与 DSP** | 浏览器 `AudioWorklet`（`pcm-recorder-worklet.js`，含 `ScriptProcessor` 兜底）+ `OfflineAudioContext` 直录 **16kHz Mono WAV**；后端纯 Python `wave` + `numpy` 声学分析与帧精确 WAV 切片（**零 `ffmpeg` 依赖**） | 同左（完全复用，直接跑在 EdgeOne Makers Cloud Functions，无需额外系统二进制） | `expo-audio` / 原生 AudioEngine + 硬件回声消除（AEC） | 彻底消除浏览器容器差异（WebM/MP4）与云函数缺失 `ffmpeg` 的部署障碍，90s WAV 仅 `2.88MB`（远低于 `6MB` 上限） |
 | **后端服务** | **本地 Python 3.11 + FastAPI + Uvicorn**（`prototype-py/`，通过 `uv` 管理环境） | **腾讯云 EdgeOne Pages (Makers)** Cloud Functions（或轻量容器 FastAPI） | 独立容器网关 / Serverless | 阶段一本地毫秒级调试 Prompt、DSP 与真实录音；API 契约完全 REST 化，零成本切换托管层 |
 | **数据持久化** | **本地 SQLite（`prototype-py/data/italk.db`）** + 本地切片文件目录 | **Supabase**（PostgreSQL + Auth + RLS）+ EdgeOne Blob / COS | 同上 + CDN 加速 | 阶段一 SQLite 表结构严格对齐 Supabase Schema，支持打卡连胜、三维雷达、微自省与周报真落库 |
 | **语音识别 (ASR)** | `ASRAdapter`：优先 **`stepaudio-2.5-asr`**，当前自动直通 **`qwen3.8-omni-flash`** | **`stepaudio-2.5-asr`**（填入密钥即生效） | 同上（高并发可切私有化 `FunASR`） | 不因单一密钥缺位阻塞开发，同时保留专用 ASR 扩展位 |
@@ -79,12 +79,13 @@ iTALK_app/
 │   │   ├── main.py               # FastAPI 入口、路由挂载、静态前端与切片访问
 │   │   ├── db.py                 # SQLite 持久化（profiles, practice_sessions, weekly_reports）
 │   │   ├── curriculum.py         # 每日 3 分钟预设组合与 M01/M02/M24/M06/M07/M09/M10/M19 题库
-│   │   ├── audio_dsp.py          # ffmpeg 转码、VAD 静音检测、YIN 基频 F0、RMS 能量与静音谷底切片裁剪
+│   │   ├── audio_dsp.py          # 纯 Python wave WAV 归一化、VAD 静音/停顿谷底检测、YIN 基频 F0、RMS 能量与帧精确 WAV 切片
 │   │   ├── ai_clients.py         # 对接 model_selection.py：ASRAdapter / OMNI / TEXT 调用与兜底容错
-│   │   ├── evaluator.py          # 规则初筛（填充词/预先道歉/绕口令拼音）+ 声文融合评估管线
-│   │   └── static/               # 移动端 MVP Web 界面（严格遵循 design.md 与 Figma 设计）
-│   ├── tests/                    # 端到端与模块验证测试（音频合成、DSP、API、完整闭环）
-│   └── data/                     # 运行时 SQLite 数据库与 5~10s 音频切片（已忽略不提交）
+│   │   ├── evaluator.py          # 规则初筛（填充词/预先道歉/绕口令分词）+ 声文融合评估与音文自适应对齐管线
+│   │   ├── test_support.py       # 测试模式后端支持（WAV 语音合成、沙盒场景预设与零 API UI 预览）
+│   │   └── static/               # 移动端 MVP Web 界面（用户版 UI + pcm-recorder-worklet + 外挂式 test-mode.js/css 测试台）
+│   ├── tests/                    # 端到端与模块验证测试（音频合成、DSP、音文对齐、API、测试模式与完整闭环）
+│   └── data/                     # 运行时 SQLite 数据库与自适应 .wav 音频切片（已忽略不提交）
 ├── apps/                         # [阶段二预留] Next.js PWA / Expo RN
 └── supabase/                     # [阶段二预留] PostgreSQL Migrations
 ```
@@ -97,15 +98,15 @@ iTALK_app/
 
 ```mermaid
 flowchart TD
-    User["移动端 Web MVP (390px Mobile-First PWA)"] -->|"1. 录音 WebM/MP4/WAV + 交互事件时间戳"| API["本地 FastAPI / 未来 EdgeOne Cloud Functions"]
-    API -->|"2. ffmpeg 转 16kHz WAV + VAD/F0/RMS 声学分析"| DSP["Python 声学 DSP 引擎 (Ground Truth)"]
+    User["移动端 Web MVP (AudioWorklet 直录 16kHz WAV)"] -->|"1. 16kHz Mono WAV + 交互事件时间戳"| API["本地 FastAPI / 未来 EdgeOne Cloud Functions"]
+    API -->|"2. 纯 Python wave 归一化 + VAD/F0/RMS 声学分析"| DSP["Python 声学 DSP 引擎 (Ground Truth)"]
     API -->|"3a. ASR_API_KEY 已配置"| ASR["StepFun stepaudio-2.5-asr (/audio/transcriptions)"]
     API -->|"3b. 原生音频直通 / 语气感染力诊断"| OMNI["qwen3.8-omni-flash (data:audio/wav;base64)"]
-    DSP -->|"句段对齐 + 静音谷底吸附 (±350ms)"| Eval["规则初筛 + 声文融合评估器"]
+    DSP -->|"有效语音轴 + 停顿谷底对齐 (±450ms)"| Eval["规则初筛 + 声文融合评估器"]
     ASR --> Eval
     OMNI --> Eval
     Eval -->|"4. 结构/气场/4维评分 + 句号索引 + 改写示范"| TEXT["deepseek-v4.1-flash (JSON Mode)"]
-    TEXT -->|"5. 查表裁剪 2 段 5~10s 切片 (ffmpeg)"| Clip["本地切片目录 / 未来 COS & Blob"]
+    TEXT -->|"5. 完整语义句自适应裁剪 2 段 .wav 切片 (wave)"| Clip["本地切片目录 / 未来 COS & Blob"]
     Eval -->|"6. 写入练习记录 / 打卡连胜 / 能力雷达 / 周报"| DB["本地 SQLite / 未来 Supabase PostgreSQL"]
 ```
 
@@ -114,25 +115,25 @@ flowchart TD
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as 移动端前端 (MediaRecorder + Web Audio)
+    participant U as 移动端前端 (Web Audio AudioWorklet)
     participant B as FastAPI 后端 (prototype-py)
-    participant D as 声学 DSP + ffmpeg
+    participant D as 纯 Python 声学 DSP (wave + numpy)
     participant O as ASRAdapter (StepFun / qwen3.8-omni-flash)
     participant T as TEXT LLM (deepseek-v4.1-flash)
-    participant S as 存储 (SQLite + 切片文件)
+    participant S as 存储 (SQLite + .wav 切片)
 
-    U->>U: 5秒读题 + 90秒录音（M10 40s 弹窗注词 / M19 38s 语音插话）
-    U->>B: POST /api/practice/analyze (音频文件 + mode + topic + event_meta)
-    B->>D: ffmpeg 转 16kHz Mono WAV + 提取 VAD 语音/静音段、F0 IQR、RMS 动态
-    D-->>B: 返回有效时长、静音谷底表、基频起伏评级
+    U->>U: 90秒直录 16kHz WAV（M10 35s 突发词 / M19 32s 语音插话）
+    U->>B: POST /api/practice/analyze (16kHz WAV + mode + payload + events)
+    B->>D: wave 归一化校验 + 提取 VAD 语音/停顿谷底、F0 IQR、RMS 动态
+    D-->>B: 返回有效发声段、停顿谷底表、基频起伏评级
     B->>O: 发送 WAV（优先 StepFun ASR；未配密钥时直通 qwen3.8-omni-flash）
-    O-->>B: 返回保留填充词的逐字转写 + 句段（+ 原生语气活力评语）
-    B->>B: 规则计算填充词计数、净语速、前15s预先道歉候选、句段与 VAD 时间戳对齐
-    B->>T: 发送 [编号句子 + 声学指标 + 规则初筛 + 题型 Rubric] (max_tokens>=1800)
+    O-->>B: 返回保留填充词的逐字转写 + 分句粗时间戳（+ 原生语气活力评语）
+    B->>B: 规则计算填充词、净语速、前15s预先道歉、有效语音轴句段对齐
+    B->>T: 发送 [编号句子 + 声学指标 + 规则初筛 + 题型 Rubric] (max_tokens>=2200)
     T-->>B: 返回严格 JSON（4维评分 + 预先道歉复核 + highlight_ids + improve_ids + 改写示范）
-    B->>D: 查表映射时间边界 + 向 ±350ms 静音谷底吸附 + ffmpeg 裁剪 2 段 5~10s 切片
+    B->>D: 完整语义句自适应跨度 + 邻句防串音吸附 (±450ms) + wave 帧精确裁剪 .wav 切片
     B->>S: 持久化 session、更新连胜 Streak 与三维雷达 XP、丢弃 90s 原音
-    B-->>U: 返回 4 维仪表盘 + 2 段切片音频 URL + 改写示范（端到端闭环）
+    B-->>U: 返回 4 维仪表盘 + 2 段自适应 .wav 切片 URL + 改写示范（端到端闭环）
 ```
 
 ---
@@ -143,34 +144,31 @@ sequenceDiagram
 
 在 `prototype-py/` 下使用 **Python 3.11 (`uv`) + FastAPI + SQLite + 移动端 Web UI** 完整跑通全部 MVP 业务闭环：
 - **真模型接入**：直接复用根目录 `model_selection.py` 读取 `.env`，调用实测可用的 `qwen3.8-omni-flash`（多模态音频转写 + 语气诊断）与 `deepseek-v4.1-flash`（JSON 结构化评估），并在填入 `ASR_API_KEY` 后无缝启用 StepFun `stepaudio-2.5-asr`。
-- **真声学 DSP 基准**：通过 `ffmpeg` + `numpy` 实现 16kHz 单声道标准解码、自适应噪声门限 VAD、简化自相关/YIN 基频 `F0` 估计、RMS 能量动态方差与静音谷底吸附切片裁剪（输出真实可播放的 `.wav`/`.mp3` 切片）。
+- **真声学 DSP 与纯 Python `wave` 切片**：彻底移除 `ffmpeg`，前端直录 16kHz 单声道 WAV，后端通过标准库 `wave` + `numpy` 完成 WAV 归一化、自适应噪声门限 VAD、细粒度停顿谷底（`>= 180ms`）、YIN 基频 `F0`、RMS 能量动态方差与自适应帧精确 `.wav` 切片裁剪（内置 `15ms` 淡入淡出防爆音）。
 - **真全流程移动端 UI**：依据 `design.md` 与 Figma 设计稿实现完整移动端交互闭环：首页每日 3 分钟能量环 & 连胜 & 三维雷达 → 30 秒破冰（M01/M02/M24 三种均可练）→ 瞬时正反馈勋章 → 90 秒即兴实战（M06/M07/M09/M10/M19 五种模式全支持）→ 60 秒 AI 切片反馈（4 项指标 + 红牌检测 + 2 段原声切片播放器 + 改写示范）→ 20 秒微自省归档 → 周度 5 分钟成长对比卡。
 
-### 4.2 阶段二（后续）：EdgeOne Pages（Makers）全栈部署与约束规避
+### 4.2 阶段二（后续）：EdgeOne Makers（`italk.junnianzheng.cc`）全栈部署与约束适配
 
-当阶段一本地验证通过、准备对外灰度种子用户时，将前端与后端平滑迁移至 **EdgeOne Pages + Supabase**：
+作为个人网站 `junnianzheng.cc` 的独立子应用项目部署于 **EdgeOne Makers**（自定义子域名 `italk.junnianzheng.cc`，与主站仓库及 `/api/*` 路由解耦）：
 
-| EdgeOne Makers 能力项 | 免费版官方配额与限制 | 本项目架构规避与适配策略 |
+| EdgeOne Makers 能力项 | 免费版官方配额与限制 | 本项目架构适配策略 |
 | :--- | :--- | :--- |
-| **Cloud Functions** | 支持 Python 3.10 / Node 20；代码包 `≤ 128MB`；请求体 `≤ 6MB`；超时可配至 `120s` | ① 线上函数不打入重型科学计算包，将端侧 VAD/F0 下沉至浏览器 `AudioWorklet`；<br>② 前端音频压缩至 `< 1MB` 上传；<br>③ `edgeone.json` 设置 `maxDuration: 60` |
-| **Edge Functions** | JS 运行时；代码包 `≤ 5MB`；CPU `≤ 200ms` | 仅用于 JWT 鉴权、每日题库下发（KV 缓存）、单 IP 限流 |
-| **自定义域名与地域** | 免费 HTTPS（浏览器麦克风强依赖） | 后端直连 `openclaw.sany.com.cn` / `api.stepfun.com` 均为国内可访问端点，无需海外代理 |
-| **KV & Blob 存储** | KV `1GB`；Blob `1GB` | KV 存每日挑战与限流；Blob/Supabase Storage 仅存 5~10s 切片（~50KB/段） |
-
-> **备选部署通道**：若线上也希望保留服务端 `ffmpeg` 精准切片与 Python 声学分析，可用 EdgeOne Pages 托管静态前端，将 `/api/*` 反向代理至轻量应用服务器运行当前 `prototype-py/` FastAPI 容器，前后端代码零重写。
+| **Cloud Functions** | 支持 Python 3.10 / Node 24；代码包 `≤ 128MB`；请求体 `≤ 6MB`；超时可配至 `120s` | ① 后端已彻底去 `ffmpeg`，仅依赖标准库 `wave` + `numpy`，轻松落在 `128MB` 包体配额内；<br>② 浏览器直录 16kHz Mono WAV（30s ≈ `960KB`、90s ≈ `2.88MB`），天然满足 `≤ 6MB` 请求体上限；<br>③ 路由函数配置合理超时以覆盖多模态评估链路 |
+| **Edge Functions** | JS 运行时；代码包 `≤ 5MB`；CPU `≤ 200ms` | 可用于轻量鉴权、限流与同项目 Blob 预签名上传/读取桥接 |
+| **自定义域名与地域** | 免费自动 SSL（浏览器麦克风强依赖 HTTPS） | 绑定子域名 `italk.junnianzheng.cc`；后端直连 `openclaw.sany.com.cn` / `api.stepfun.com` 均为国内可访问端点 |
+| **PostgreSQL (Beta) & Blob** | PostgreSQL 托管关系表；Blob 默认可用（单对象 `≤ 25MB`、总量 `1GB`，当前仅提供 Node SDK `@edgeone/pages-blob`） | 结构化业务表直接接入 EdgeOne Makers PostgreSQL；自适应 `.wav` 切片（~`120~450KB`/段）可通过同项目轻量 Node Function 接入 `@edgeone/pages-blob` 存储或直返 |
 
 ---
 
 ## 5. 核心业务模块技术实现拆解
 
-### 5.1 浏览器录音跨端兼容性与本地验证支持
+### 5.1 浏览器直录 16kHz PCM WAV 跨端兼容架构（去 `ffmpeg`）
 
-1. **MIME Type 运行时探测优先级**：
-   - 优先 `audio/webm;codecs=opus`（Chrome / Edge / Android），降级 `audio/mp4`（iOS Safari / 微信浏览器），最终兜底 `Web Audio API` 直录 16kHz PCM WAV。
-2. **后端统一转码兜底**：
-   - 阶段一后端通过本地 `ffmpeg` 将任意浏览器上传格式（`.webm` / `.m4a` / `.mp4` / `.ogg` / `.wav`）统一转为 `16kHz / 16bit / Mono WAV`，彻底抹平各端编码差异并满足 `qwen3.8-omni-flash` `data:audio/wav;base64,...` 要求。
-3. **无麦克风测试友好降级**：
-   - 正常支持真实麦克风录音；同时提供“上传本地音频文件”测试入口，方便自动化与离线样本回归验证。
+1. **端侧 Web Audio 统一采集**：
+   - 前端通过 `AudioWorkletNode`（`/static/pcm-recorder-worklet.js`，不可用时自动降级 `ScriptProcessorNode`）直接采集单声道 Float32 PCM 帧；M19 AI 插话期间暂停写入，天然避免 TTS 回声污染。
+   - 停止录音时通过 `OfflineAudioContext`（含盒式低通抗混叠线性降采样兜底）重采样至 `16000 Hz`，前端 5ms 内封装为标准 44 字节头 `16kHz / 16-bit / Mono` RIFF PCM WAV（`audio/wav`）上传。
+2. **后端零 `ffmpeg` 纯 Python `wave` 归一化**：
+   - `audio_dsp.convert_to_wav16k()` 使用 Python 标准库 `wave` 校验 RIFF/WAVE 头；若已是 `16kHz / 16-bit / Mono` 则 0ms 零重采样直通；若接收到其他采样率/位深/立体声 WAV（如 48kHz 立体声），由纯 `wave` + `numpy` 自动降混并抗混叠重采样为 16kHz 单声道 WAV，直接满足 `qwen3.8-omni-flash` `data:audio/wav;base64,...` 规范。
 
 ### 5.2 声学 DSP 引擎指标定义
 
@@ -212,11 +210,16 @@ sequenceDiagram
 | **3. 气场检测** | 规则初筛 + `deepseek-v4.1-flash` 复核 | 双语规则扫描前 15 秒是否命中“预先道歉”模式（中文 `没准备好/有点紧张/不好意思/瞎说`；英文 `sorry/apologize/nervous/didn't prepare/unprepared/winging it`），由 LLM 结合语境确认是否出示**红牌警告** |
 | **4. 声音活力** | 本地 DSP + `qwen3.8-omni-flash` | 自动识别语种分流计算净语速（中文理想区 `165~255 字/分 (CPM)`，英文理想区 `115~185 词/分 (WPM)`），叠加 `f0_iqr_hz`、`rms_cv` 与多模态原生听觉评价 |
 
-#### 2. 精确音频切片截取算法（句号间接索引 + VAD 静音谷底吸附）
+#### 2. 自适应音频切片与音文精准对齐算法
 
-1. 将转写结果按标点与停顿切分为带编号和起止毫秒的句子表：`S[1] (0.4s~4.1s)`, `S[2] (4.5s~9.2s)`……（当使用 `qwen3.8-omni-flash` 兜底转写时，结合 VAD 语音活动段与字数占比做边界锚定，确保时间戳严格落在真实语音段内）。
-2. `deepseek-v4.1-flash` 只返回 **`highlight_sentence_ids`** 与 **`improve_sentence_ids`**，禁止自由捏造秒数。
-3. 后端查表得出原始区间 `[raw_start_ms, raw_end_ms]`，并在 `silence_segments` 中寻找距边界 `±350ms` 内最近的静音谷底作为最终裁剪点 `[clip_start_ms, clip_end_ms]`（保证单段时长在 `4~12s`），再调用 `ffmpeg` 裁剪输出高光与待优化 2 段独立音频文件。
+1. **三层音文时间戳对齐（`split_and_align_sentences`）**：
+   - **通道 A（专用 ASR）**：当 `stepaudio-2.5-asr` 返回真实声学句段时间戳时直接采用。
+   - **通道 B（OMNI + VAD 联合锚定）**：调用 `qwen3.8-omni-flash` 时告知音频精确总时长并请求分句粗时间戳（`segments: [{text, start_s, end_s}]`）；后端首先计算每句的**双语音节权重**（中文汉字/数字 = `1.0`、英文词按元音音节簇 × `0.85`），将其严格映射至**去除句间停顿后的纯有效语音累积时间轴**（`speech_segments`），仅当 OMNI 粗时间戳通过单调性、覆盖率与语速合理性校验时才以 `55%/45%` 融合，最后通过单调停顿谷底吸附把句界锁定到真实 `pause_gaps`（`>= 180ms`）停顿处，彻底解决思考停顿导致的时间戳整体偏移。
+2. **完整语义句自适应跨度（`_select_adaptive_sentence_span`）**：
+   - `deepseek-v4.1-flash` 仍只返回 `highlight_sentence_ids` 与 `improve_sentence_ids`，严禁编造秒数。
+   - 后端将句号自动补齐为连续完整句区间，**取消强制 4~11s 的固定裁剪窗口**：极短碎片（`< 2.2s`）按整句向外微扩 1 句，超长选段（`> 16s`）按整句从尾部收缩，同时同步更新切片展示文本与音频范围，让切片时长自然适配表达内容（如 3s 干脆金句或 13s 完整案例）。
+3. **邻句防串音吸附与纯 Python `wave` 裁剪**：
+   - `snap_clip_bounds()` 结合邻句边界（`prev_end_ms / next_start_ms`）在 `±450ms` 内向真实停顿谷底轻柔吸附（留 `120ms` 句前缓冲与 `160ms` 句尾余音），绝不切进相邻句；最后调用纯 Python `wave` 的 `slice_audio_clip()` 做帧精确裁剪并施加 `15ms` 淡入淡出，直接输出跨浏览器原生可播 `.wav` 切片。
 
 ---
 
@@ -308,7 +311,10 @@ create table analysis_timings (
   - 按 `(task_type, asr_engine)` 维护线性先验 `T_prior(audio_s) = base_s + per_audio_s * audio_s`（区分 `qwen3.8-omni-flash` 与 `stepaudio-2.5-asr`）。
   - 每次分析写入 `analysis_timings`（各组保留最新 30 条）；`get_latency_model()` 对最近 20 条实测/先验倍率 `actual_s / prior_pred_s` 按指数衰减权重 `0.8^age` 与先验伪样本（权重 `k=2.0` 锚定 `1.0`）计算阻尼校准倍率 `scale_factor`，再乘以 `1.08` 安全缓冲系数后随 `/api/bootstrap` 与每次 `/analyze` 下发前端，实现越用越准且偏向略早完成（不死卡 `0s`）的倒计时体验。
 - **每日换一换接口**：`POST /api/daily-combo/reroll` 校验当日 `reroll_count < 1`，随机抽取不同于当前科目的 30s 热身与 90s 实战组合并持久化（超限返回 `409`）；`GET /api/bootstrap` 同步返回当日覆盖组合与 `reroll_remaining`。
-- **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段 5~10 秒切片（单段约 `30~120KB`）。
+- **测试模式与沙盒数据隔离（`test_support.py`）**：
+  - 所有标准业务接口通过请求头 `X-iTALK-User-Id` 支持多账号隔离（受 `ITALK_ALLOW_TEST_MODE` 控制，本地原型默认开启，线上可通过 `ITALK_ALLOW_TEST_MODE=0` 关闭）。测试模式默认指向 `test-sandbox-user`，使测试操作走**完全一致的生产接口与持久化逻辑**，同时与正式账号 `local-mvp-user` 的记录、连胜、成就与切片文件完全隔离。
+  - 新增测试台专用接口：`GET /test`（307 跳转 `/?test=1`）、`GET /api/test/catalog`（返回 `curriculum.py` 未抽样完整题库与随机词池）、`POST /api/test/build-combo`（按指定模式/随机项/自定义参数构建标准用户负载并可选写入当日组合且不消耗换一换次数）、`POST /api/test/synthesize-speech`（安全通过 UTF-8 临时文件调用 Windows SAPI 或节奏波形兜底合成 16kHz Mono WAV，支持句间精确静音插顿）、`POST /api/test/seed`（注入 `fresh` / `completed_today` / `streak_2_ready` / `streak_6_ready` / `weekly_rich` 沙盒场景）、`POST /api/test/reset`（重置换一换次数或清空数据，清空正式账号强制 `confirm_production=true` 保护）及 `POST /api/test/mock-preview`（零 API 成本 UI 状态预览）。
+- **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段自适应时长切片（`.wav`）。
 
 ---
 
@@ -379,7 +385,7 @@ System Prompt 硬性约束：**绝不做“背稿打分”，奖励结构清晰�
 
 ### 8.2 安全与稳定性保障
 
-1. **音频合法性校验**：前后端均校验文件大小（`≤ 10MB` 本地原型 / `≤ 2MB` 线上压缩）与有效语音时长（默认 `≥ 5s`，过短直接提示重录，避免无效消耗模型额度）。
+1. **音频合法性校验**：后端统一校验文件大小（`512B ~ 6MB`，对齐 EdgeOne Makers Cloud Functions 请求体上限）与标准 RIFF/WAVE 头；前端过滤过短无效录音，避免无效消耗模型额度。
 2. **密钥零泄露**：所有模型密钥仅通过 `model_selection.py` 从 `.env` 读取，绝不暴露至前端代码、日志或版本库。
 3. **每日限额与防刷**：线上版通过 EdgeOne 边缘频控 + `profiles.daily_quota_used` 限制单用户免费额度。
 

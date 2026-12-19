@@ -9,22 +9,23 @@ from typing import Any
 # --- Module 1: 30s Warm-ups (M01, M24, M02) ---
 
 WARMUP_M01_CARDS = [
-    {"word": "咖啡杯", "emoji": "☕", "forbidden": ["咖啡", "杯子", "马克杯", "喝水"]},
-    {"word": "雨伞", "emoji": "☂️", "forbidden": ["雨伞", "伞", "下雨", "雨"]},
-    {"word": "键盘", "emoji": "⌨️", "forbidden": ["键盘", "打字", "电脑", "按键"]},
-    {"word": "运动鞋", "emoji": "👟", "forbidden": ["鞋", "运动鞋", "球鞋", "跑步"]},
-    {"word": "绿植", "emoji": "🪴", "forbidden": ["植物", "绿植", "盆栽", "花", "叶子"]},
-    {"word": "耳机", "emoji": "🎧", "forbidden": ["耳机", "听歌", "音乐", "耳朵"]},
-    {"word": "行李箱", "emoji": "🧳", "forbidden": ["行李", "箱子", "旅行", "拉杆箱"]},
-    {"word": "剪刀", "emoji": "✂️", "forbidden": ["剪刀", "剪", "工具", "裁纸"]},
-    {"word": "自行车", "emoji": "🚲", "forbidden": ["自行车", "单车", "骑车", "车"]},
-    {"word": "台灯", "emoji": "💡", "forbidden": ["灯", "台灯", "灯泡", "照明"]},
-    {"word": "书包", "emoji": "🎒", "forbidden": ["书包", "背包", "包", "上学"]},
-    {"word": "闹钟", "emoji": "⏰", "forbidden": ["闹钟", "时钟", "手表", "时间"]},
+    {"id": "m01-1", "word": "咖啡杯", "emoji": "☕", "forbidden": ["咖啡", "杯子", "马克杯", "喝水"]},
+    {"id": "m01-2", "word": "雨伞", "emoji": "☂️", "forbidden": ["雨伞", "伞", "下雨", "雨"]},
+    {"id": "m01-3", "word": "键盘", "emoji": "⌨️", "forbidden": ["键盘", "打字", "电脑", "按键"]},
+    {"id": "m01-4", "word": "运动鞋", "emoji": "👟", "forbidden": ["鞋", "运动鞋", "球鞋", "跑步"]},
+    {"id": "m01-5", "word": "绿植", "emoji": "🪴", "forbidden": ["植物", "绿植", "盆栽", "花", "叶子"]},
+    {"id": "m01-6", "word": "耳机", "emoji": "🎧", "forbidden": ["耳机", "听歌", "音乐", "耳朵"]},
+    {"id": "m01-7", "word": "行李箱", "emoji": "🧳", "forbidden": ["行李", "箱子", "旅行", "拉杆箱"]},
+    {"id": "m01-8", "word": "剪刀", "emoji": "✂️", "forbidden": ["剪刀", "剪", "工具", "裁纸"]},
+    {"id": "m01-9", "word": "自行车", "emoji": "🚲", "forbidden": ["自行车", "单车", "骑车", "车"]},
+    {"id": "m01-10", "word": "台灯", "emoji": "💡", "forbidden": ["灯", "台灯", "灯泡", "照明"]},
+    {"id": "m01-11", "word": "书包", "emoji": "🎒", "forbidden": ["书包", "背包", "包", "上学"]},
+    {"id": "m01-12", "word": "闹钟", "emoji": "⏰", "forbidden": ["闹钟", "时钟", "手表", "时间"]},
 ]
 
 WARMUP_M24_SETS = [
     {
+        "id": "m24-1",
         "title": "今日日程 · 落地收尾朗读",
         "sentences": [
             "上午十点，和研发团队对齐本周核心交付清单。",
@@ -34,6 +35,7 @@ WARMUP_M24_SETS = [
         ],
     },
     {
+        "id": "m24-2",
         "title": "职场状态 · 落地收尾朗读",
         "sentences": [
             "今天的首要任务，是把用户访谈提炼成三条明确结论。",
@@ -46,16 +48,19 @@ WARMUP_M24_SETS = [
 
 WARMUP_M02_TWISTERS = [
     {
+        "id": "m02-1",
         "title": "经典四声咬字",
         "text": "四是四，十是十，十四是十四，四十是四十。",
         "target_reps": 3,
     },
     {
+        "id": "m02-2",
         "title": "平翘舌聚焦",
         "text": "吃葡萄不吐葡萄皮，不吃葡萄倒吐葡萄皮。",
         "target_reps": 3,
     },
     {
+        "id": "m02-3",
         "title": "唇齿爆破开嗓",
         "text": "八百标兵奔北坡，炮兵并排北边跑。",
         "target_reps": 3,
@@ -360,3 +365,127 @@ def get_studio_catalog() -> dict[str, Any]:
         "warmups": [get_warmup_payload(code) for code in ("M01", "M24", "M02")],
         "practices": [get_practice_payload(code) for code in ("M07", "M06", "M09", "M10", "M19")],
     }
+
+
+def get_full_test_catalog() -> dict[str, Any]:
+    """Return the complete, unsampled curriculum bank for Test Mode inspection & selection."""
+    return {
+        "warmup_order": ["M01", "M24", "M02"],
+        "practice_order": ["M06", "M07", "M09", "M10", "M19"],
+        "warmups": {
+            "M01": {
+                **WARMUP_META["M01"],
+                "default_interval_ms": 2500,
+                "default_card_count": 10,
+                "items": [dict(c) for c in WARMUP_M01_CARDS],
+            },
+            "M24": {
+                **WARMUP_META["M24"],
+                "items": [dict(s) for s in WARMUP_M24_SETS],
+            },
+            "M02": {
+                **WARMUP_META["M02"],
+                "items": [dict(t) for t in WARMUP_M02_TWISTERS],
+            },
+        },
+        "practices": {
+            code: {
+                **PRACTICE_META[code],
+                "items": [dict(item) for item in PRACTICE_BANK[code]],
+            }
+            for code in ("M06", "M07", "M09", "M10", "M19")
+        },
+        "daily_tips": list(DAILY_TIPS),
+        "inject_word_suggestions": [
+            "咖啡杯",
+            "登山杖",
+            "指南针",
+            "热气球",
+            "旧唱片",
+            *[c["word"] for c in WARMUP_M01_CARDS if c["word"] != "咖啡杯"],
+        ],
+    }
+
+
+def build_warmup_payload(
+    code: str,
+    *,
+    item_id: str | None = None,
+    card_ids: list[str] | None = None,
+    interval_ms: int | None = None,
+    custom_text: str | None = None,
+    custom_title: str | None = None,
+    target_reps: int | None = None,
+) -> dict[str, Any]:
+    """Construct an exact user-format warm-up payload from specific Test Mode selections."""
+    norm = (code or "M01").upper()
+    meta = WARMUP_META.get(norm)
+    if not meta:
+        norm = "M01"
+        meta = WARMUP_META["M01"]
+
+    if norm == "M01":
+        by_id = {c["id"]: dict(c) for c in WARMUP_M01_CARDS}
+        if card_ids:
+            chosen_cards = [by_id[cid] for cid in card_ids if cid in by_id]
+        else:
+            chosen_cards = [dict(c) for c in WARMUP_M01_CARDS[:10]]
+        if not chosen_cards:
+            chosen_cards = [dict(c) for c in WARMUP_M01_CARDS[:10]]
+        safe_interval = max(800, min(6000, int(interval_ms))) if interval_ms else 2500
+        return {**meta, "cards": chosen_cards, "interval_ms": safe_interval}
+
+    if norm == "M24":
+        chosen = next((s for s in WARMUP_M24_SETS if s["id"] == item_id), WARMUP_M24_SETS[0])
+        return {**meta, **dict(chosen)}
+
+    # M02 Tongue Twister
+    chosen = next((t for t in WARMUP_M02_TWISTERS if t["id"] == item_id), WARMUP_M02_TWISTERS[0])
+    result = {**meta, **dict(chosen)}
+    if custom_text and custom_text.strip():
+        result["id"] = "m02-custom"
+        result["title"] = (custom_title or "自定义绕口令").strip()
+        result["text"] = custom_text.strip()
+    if target_reps is not None:
+        result["target_reps"] = max(1, min(6, int(target_reps)))
+    return result
+
+
+def build_practice_payload(
+    code: str,
+    *,
+    item_id: str | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Construct an exact user-format practice payload from specific Test Mode selections."""
+    norm = (code or "M07").upper()
+    meta = PRACTICE_META.get(norm)
+    if not meta:
+        norm = "M07"
+        meta = PRACTICE_META["M07"]
+
+    bank = PRACTICE_BANK[norm]
+    chosen = next((item for item in bank if item["id"] == item_id), bank[0])
+    result = {**meta, **dict(chosen)}
+    ov = overrides or {}
+
+    if norm == "M06" and ov.get("keyword"):
+        kw = str(ov["keyword"]).strip()
+        if kw:
+            result["keyword"] = kw
+            result["title"] = f"盲盒词：【{kw}】"
+            result["prompt"] = f"用 90 秒围绕「{kw}」即兴展开：可以直接讲一个片段故事，或提炼一个生活观点。前 10 秒请直接切入（降落伞切入）。"
+    if norm == "M10":
+        if ov.get("inject_word"):
+            result["inject_word"] = str(ov["inject_word"]).strip()
+        if ov.get("inject_at_sec") is not None:
+            result["inject_at_sec"] = max(3, min(80, int(ov["inject_at_sec"])))
+    if norm == "M19":
+        if ov.get("interrupt_at_sec") is not None:
+            result["interrupt_at_sec"] = max(3, min(80, int(ov["interrupt_at_sec"])))
+        if ov.get("interrupt_speaker"):
+            result["interrupt_speaker"] = str(ov["interrupt_speaker"]).strip()
+        if ov.get("interrupt_text"):
+            result["interrupt_text"] = str(ov["interrupt_text"]).strip()
+
+    return result

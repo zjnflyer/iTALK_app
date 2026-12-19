@@ -1,0 +1,804 @@
+/* ==========================================================================
+   iTALK Test Mode Workbench Styles
+   Strictly scoped outside .phone-shell so the user UI inside #app-shell
+   remains 100% pixel-identical to the production user build.
+   ========================================================================== */
+
+body.is-test-mode .app-viewport {
+  gap: 24px;
+  padding: 20px 24px;
+  align-items: center;
+  justify-content: center;
+}
+
+body.is-test-mode .phone-shell {
+  width: var(--test-phone-width, 420px);
+  max-width: var(--test-phone-width, 420px);
+  flex-shrink: 0;
+  transition: width 0.2s ease, max-width 0.2s ease;
+}
+
+.test-workbench {
+  width: 520px;
+  max-width: calc(100vw - 472px);
+  min-width: 360px;
+  height: min(864px, calc(100vh - 40px));
+  background: var(--bg);
+  border: 1.5px solid var(--line-strong);
+  border-radius: 22px;
+  box-shadow: var(--shadow-phone);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+
+/* Workbench Header */
+.tw-header {
+  padding: 12px 16px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tw-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tw-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tw-badge-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  background: var(--terra-soft);
+  color: var(--terra-ink);
+}
+
+.tw-badge-env {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--sage-soft);
+  color: var(--sage-ink);
+  cursor: pointer;
+  border: none;
+}
+
+.tw-badge-env.is-prod {
+  background: var(--spot-gold-soft);
+  color: var(--spot-gold);
+}
+
+.tw-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tw-mini-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.tw-mini-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-mini-btn.is-active {
+  background: var(--terra-soft);
+  border-color: var(--terra);
+  color: var(--terra-ink);
+}
+
+.tw-mini-btn.is-danger {
+  color: var(--spot-danger);
+  border-color: var(--spot-danger);
+}
+
+.tw-mini-btn.is-danger:hover {
+  background: var(--spot-danger-soft);
+}
+
+.tw-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.tw-status-left,
+.tw-status-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tw-pill-group {
+  display: inline-flex;
+  background: var(--bg-side);
+  padding: 2px;
+  border-radius: 8px;
+  gap: 2px;
+}
+
+.tw-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tw-seg-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.tw-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  display: inline-block;
+}
+
+.tw-live-dot.is-rec {
+  background: var(--spot-danger);
+  box-shadow: 0 0 0 3px var(--spot-danger-soft);
+}
+
+.tw-live-dot.is-ok {
+  background: var(--spot-success);
+}
+
+/* Workbench Tabs */
+.tw-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 8px 12px;
+  background: var(--bg-side);
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.tw-tab-btn {
+  height: 34px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.tw-tab-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-tab-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--terra-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+/* Scrollable Body */
+.tw-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.tw-card {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tw-card.is-accent {
+  border-color: var(--terra);
+  background: var(--terra-soft);
+}
+
+.tw-card.is-warn {
+  border-color: var(--spot-gold);
+  background: var(--spot-gold-soft);
+}
+
+.tw-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tw-section-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+
+.tw-sub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin: 0;
+}
+
+/* Mode Selector Pills */
+.tw-mode-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tw-mode-pill {
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.tw-mode-pill:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-mode-pill.is-active {
+  background: var(--terra);
+  border-color: var(--terra);
+  color: var(--on-terra);
+}
+
+.tw-mode-pill code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+
+/* Random Item List & Cards */
+.tw-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.tw-item-card {
+  text-align: left;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1.5px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.tw-item-card:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.tw-item-card.is-selected {
+  border-color: var(--terra);
+  background: var(--terra-soft);
+}
+
+.tw-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tw-item-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.tw-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 700;
+  background: var(--bg-side);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.tw-tag.is-terra {
+  background: var(--terra-soft);
+  color: var(--terra-ink);
+}
+
+.tw-tag.is-sage {
+  background: var(--sage-soft);
+  color: var(--sage-ink);
+}
+
+.tw-tag.is-gold {
+  background: var(--spot-gold-soft);
+  color: var(--spot-gold);
+}
+
+.tw-tag.is-danger {
+  background: var(--spot-danger-soft);
+  color: var(--spot-danger);
+}
+
+.tw-item-desc {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.tw-roadsigns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.tw-sentences-preview {
+  margin: 4px 0 0;
+  padding-left: 16px;
+  font-size: 11.5px;
+  color: var(--ink-2);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* M01 12-Card Pool Grid */
+.tw-m01-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tw-m01-card {
+  padding: 8px 9px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+}
+
+.tw-m01-card.is-selected {
+  border-color: var(--terra);
+  background: var(--terra-soft);
+}
+
+.tw-m01-card:not(.is-selected) {
+  opacity: 0.62;
+}
+
+.tw-m01-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.tw-m01-word {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tw-m01-order {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--terra);
+  color: var(--on-terra);
+}
+
+.tw-m01-forbidden {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tw-m01-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 1px;
+}
+
+.tw-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--terra-ink);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 0;
+  cursor: pointer;
+}
+
+.tw-link-btn:hover {
+  text-decoration: underline;
+}
+
+/* Action Buttons & Form Inputs */
+.tw-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.tw-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+}
+
+.tw-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.tw-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.tw-btn.is-primary {
+  background: var(--terra);
+  border-color: var(--terra);
+  color: var(--on-terra);
+}
+
+.tw-btn.is-primary:hover:not(:disabled) {
+  background: var(--terra-hover);
+}
+
+.tw-btn.is-sage {
+  background: var(--sage);
+  border-color: var(--sage);
+  color: var(--on-sage);
+}
+
+.tw-btn.is-slate {
+  background: var(--slate);
+  border-color: var(--slate);
+  color: var(--on-slate);
+}
+
+.tw-btn.is-danger {
+  border-color: var(--spot-danger);
+  color: var(--spot-danger);
+}
+
+.tw-btn.is-danger:hover:not(:disabled) {
+  background: var(--spot-danger-soft);
+}
+
+.tw-btn.is-flex {
+  flex: 1;
+  min-width: 110px;
+}
+
+.tw-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 120px;
+}
+
+.tw-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.tw-input,
+.tw-textarea,
+.tw-select {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1.5px solid var(--line-control);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.tw-textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+
+.tw-input:focus,
+.tw-textarea:focus,
+.tw-select:focus {
+  outline: none;
+  border-color: var(--terra);
+}
+
+.tw-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tw-chip {
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tw-chip:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tw-chip.is-active {
+  border-color: var(--terra);
+  background: var(--terra-soft);
+  color: var(--terra-ink);
+}
+
+/* Diagnostics Grid & Alignment Table */
+.tw-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.tw-kv {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tw-kv-label {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  font-weight: 700;
+}
+
+.tw-kv-val {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.tw-align-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.tw-align-table th,
+.tw-align-table td {
+  padding: 6px 7px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.tw-align-table th {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--ink-3);
+  background: var(--bg-side);
+}
+
+.tw-align-table tr.is-hi td {
+  background: var(--sage-soft);
+}
+
+.tw-align-table tr.is-imp td {
+  background: var(--spot-gold-soft);
+}
+
+.tw-json-pre {
+  margin: 6px 0 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-side);
+  color: var(--ink-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tw-audio {
+  width: 100%;
+  height: 34px;
+  display: block;
+}
+
+.tw-combo-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tw-combo-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+/* Floating Drawer FAB (collapsed desktop or narrow viewport) */
+.test-drawer-fab {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 95;
+  height: 42px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--terra);
+  background: var(--terra);
+  color: var(--on-terra);
+  box-shadow: 0 8px 24px rgba(34, 32, 30, 0.24);
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.test-drawer-fab:hover {
+  background: var(--terra-hover);
+}
+
+/* Narrow viewports: convert external workbench to slide-over sheet without modifying phone shell */
+@media (max-width: 960px) {
+  body.is-test-mode .app-viewport {
+    padding: 12px;
+  }
+
+  .test-workbench {
+    position: fixed;
+    right: 12px;
+    top: 12px;
+    bottom: 12px;
+    width: min(460px, calc(100vw - 24px));
+    max-width: none;
+    min-width: 0;
+    height: auto;
+    z-index: 100;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.36);
+  }
+}
+
+@media (max-width: 520px) {
+  body.is-test-mode .app-viewport {
+    padding: 0;
+  }
+
+  body.is-test-mode .phone-shell {
+    width: 100%;
+    max-width: 100%;
+  }
+}

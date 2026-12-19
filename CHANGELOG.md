@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+### Added（外挂式测试模式 Test Mode）
+- **100% 保持用户版 UI 交互一致的外挂测试台（[test-mode.js](prototype-py/app/static/test-mode.js)、[test-mode.css](prototype-py/app/static/test-mode.css)）**：
+  - 严格挂载于 `.phone-shell` 外部（桌面端并排展示、支持一键收起为浮标与窄屏抽屉），用户版界面 DOM/样式/交互零入侵，支持通过 `/test`、`/?test=1`、环境变量 `ITALK_TEST_MODE=1`、快捷键 `Ctrl+Shift+T` 或点击首页标题 5 次快速开启/退出。
+  - **全量模式与随机项浏览器（`GET /api/test/catalog`、`POST /api/test/build-combo`）**：支持任选 3 项 30s 热身（`M01` 全部 12 张闪卡勾选/置顶首张/自定义切换间隔、`M24` 全部 2 组短句预览、`M02` 全部 3 条绕口令 + 中英自定义绕口令）与 5 项 90s 实战（`M06` / `M07` / `M09` / `M10` / `M19` 全部题库，支持自定义盲盒词、M10 突发词与 5s 快测触发时间、M19 插话人/文案/触发时间及每日贴士库），支持「应用到首页（完整串行）」「直达热身」「直达实战」。
+  - **免麦实测与零 API 状态快览（[test_support.py](prototype-py/app/test_support.py)）**：支持本地任意浏览器可解码音频（`.wav/.mp3/.m4a/.webm/.ogg`）前端自动重采样 16kHz WAV 后走真实用户版评估接口；提供 `POST /api/test/synthesize-speech` 按当前所选题目一键合成中/英文语音（支持句间精确静音插顿）并直提真实后端管线；提供 `POST /api/test/mock-preview` 零模型消耗秒验热身弹窗、红牌/纯净反馈页、XP/金色成就弹窗与麦克风异常卡。
+  - **实时诊断检视器与沙盒隔离（`X-iTALK-User-Id`）**：内置模型配置状态、EWMA 耗时校准对比、声学 DSP 物理量与逐句音文对齐明细表（标注高光/优化/红牌句与切片吸附边界）及完整响应 JSON 复制；默认隔离在 `test-sandbox-user` 测试沙盒，提供 5 套一键场景预设（含 `streak_2_ready`、`streak_6_ready`、`weekly_rich`）与换一换重置工具，零污染正式本地数据。
+  - 新增 3 组测试模式端到端自动化用例（完整题库与自定义负载、沙盒隔离与预设重置、语音合成停顿检测与零 API 预览），总测试套件 `11/11` 通过，并完成真实浏览器全路径验收（0 控制台报错、0 网络失败请求）。
+
+### Changed（EdgeOne Makers 音频管线去 `ffmpeg` 与音文自适应切片）
+- **端到端去 `ffmpeg` 纯 `wave` 架构（为 `italk.junnianzheng.cc` 部署就绪）**：
+  - 前端新增 [pcm-recorder-worklet.js](prototype-py/app/static/pcm-recorder-worklet.js) 与 Web Audio PCM 采集管线（`AudioWorklet` + `ScriptProcessor` 兜底 + `OfflineAudioContext` 抗混叠重采样），浏览器直接产出 `16kHz / 16-bit / Mono` 标准 PCM WAV（30s ≈ `960 KB`、90s ≈ `2.88 MB`，远低于 EdgeOne Makers Cloud Functions `6 MB` 请求体上限）。
+  - 后端 [audio_dsp.py](prototype-py/app/audio_dsp.py) 彻底移除 `ffmpeg` 二进制依赖，改用 Python 标准库 `wave` + `numpy` 完成任意位深/采样率 PCM WAV 归一化与毫秒级帧精确裁剪（内置 `15ms` 淡入淡出防爆音），直接输出跨端原生可播 `.wav` 切片。
+- **自适应时长切片 + 音文精准对齐（[evaluator.py](prototype-py/app/evaluator.py)、[ai_clients.py](prototype-py/app/ai_clients.py)）**：
+  - 取消原先强制拉齐 4~11s 的固定裁剪窗口，切片时长改为完全跟随所选完整语义句自然伸缩（`_select_adaptive_sentence_span()` 保证句号连续、仅在极短碎片 `< 2.2s` 或超长 `> 16s` 时按整句微调，并同步更新音频与展示文本）。
+  - 升级 `split_and_align_sentences()`：使用中英双语音节时长权重映射至**去除句间停顿后的纯有效语音时间轴**，结合 `qwen3.8-omni-flash` 校验后的粗时间戳与真实 VAD 停顿谷底（`pause_gaps >= 180ms`）做单调吸附，并在左右边界增加邻句防串音保护（`prev_end_ms / next_start_ms`）。
+  - 反馈页「唯一优化切片」同步展示高亮填充词的原话转录，方便对照音频回听。
+
 ### Changed（UI v3.0 单主色克制重塑）
 - **设计系统升级至 `v3.0`（[design.md](./design.md)）**：保留 `junnianzheng.cc` 暖象牙白/深炭墨/陶土赤褐同源基调，参考 Duolingo 页面视觉克制语言重构全站配色与版面细节：
   - **单页唯一主色（90/9/1）**：通过 `#app-shell[data-view]` 动态注入页面主色——`今日 / 30s 热身 / 90s 实战` 统一使用陶土赤褐，`表达反馈` 使用鼠尾草绿，`本周复盘` 使用石板青蓝；暖赭金与朱砂红严格收敛为 `< 2%` 语义微点缀（已点亮连胜火焰、`+XP`、突发词/插话警示、填充词微高亮、预先道歉红牌与里程碑解锁弹窗）。
@@ -33,6 +50,7 @@
 - `uv.lock` 使用阿里云 PyPI 镜像，README 补充国内镜像安装及 Windows 复用本机 `ffmpeg` 的启动方式。
 
 ### Verified
+- 2026-12-19 在 Windows / Python 3.11.8 环境运行完整端到端测试套件（`tests/test_mvp_e2e.py`），**`11 passed`**（含中/英文真实语音闭环、去 `ffmpeg` 纯 `wave` 重采样与音文停顿谷底对齐、测试模式完整题库/沙盒隔离/语音合成停顿/零 API 预览验证）；并在真实浏览器完成正常模式与测试模式全路径验收（`/test` 跳转、亮/暗主题切换、M01/M02/M10 选词与串行、红牌反馈与弹窗预览、音文对齐表检视、沙盒注入/清空、收起浮标重展开与退出恢复），**0 控制台报错、0 网络失败请求**。
 - 2026-12-03 在 Windows / Python 3.11.8 环境运行 `uv run pytest -v -s tests/test_mvp_e2e.py`，`5 passed`（含中英文真实语音、OMNI 转写、TEXT 结构化反馈、MP3 切片、自省与周报）。
 - 前端 JavaScript 语法检查通过；以 Node 模拟 `NotAllowedError` 与授权恢复，验证权限引导卡和重试状态正确。Windows 当前用户及系统级麦克风隐私开关实测均为 `Allow`；物理设备收音仍需用户授权后实测。
 

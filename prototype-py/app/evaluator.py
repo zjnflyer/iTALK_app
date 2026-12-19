@@ -97,21 +97,107 @@ def detect_fillers(text: str) -> dict[str, Any]:
     return {"filler_words_count": total, "filler_details": details, "counts_map": counts}
 
 
+def _spoken_weight(text: str) -> float:
+    """Estimate spoken syllable/duration weight accurately for Chinese, English, or mixed text."""
+    cjk_cnt = len(re.findall(r"[\u4e00-\u9fff]", text))
+    digit_cnt = len(re.findall(r"\d", text))
+    en_words = re.findall(r"[A-Za-z]+", text)
+    en_syllables = 0.0
+    for w in en_words:
+        # Approximate English syllable count via vowel clusters
+        groups = re.findall(r"[aeiouy]+", w.lower())
+        syl = max(1, len(groups))
+        if w.lower().endswith("e") and syl > 1:
+            syl -= 1
+        en_syllables += syl * 0.85
+    minor_punct = len(re.findall(r"[，,、；;：:]", text)) * 0.55
+    return max(1.5, cjk_cnt + digit_cnt + en_syllables + minor_punct)
+
+
+def _voiced_to_wall_ms(target_voiced_ms: float, speech_segs: list[list[int]]) -> int:
+    """Map cumulative active-speech time (excluding pauses) back to exact wall-clock ms."""
+    if not speech_segs:
+        return int(round(max(0.0, target_voiced_ms)))
+    rem = max(0.0, target_voiced_ms)
+    for s, e in speech_segs:
+        span = max(0, e - s)
+        if rem <= span:
+            return int(round(s + rem))
+        rem -= span
+    return int(speech_segs[-1][1])
+
+
+def _wall_to_voiced_ms(wall_ms: float, speech_segs: list[list[int]]) -> float:
+    """Map wall-clock ms to cumulative active-speech ms."""
+    if not speech_segs:
+        return max(0.0, wall_ms)
+    acc = 0.0
+    for s, e in speech_segs:
+        if wall_ms <= s:
+            return acc
+        if wall_ms <= e:
+            return acc + (wall_ms - s)
+        acc += max(0, e - s)
+    return acc
+
+
+def _validate_omni_timestamps(
+    raw_segments: list[dict[str, Any]],
+    duration_ms: int,
+    speech_segs: list[list[int]],
+) -> list[tuple[int, int]] | None:
+    """Verify whether OMNI self-reported timestamps are monotonic and consistent with VAD."""
+    if len(raw_segments) < 2:
+        return None
+    if not all("start_s" in s and "end_s" in s and s.get("text") for s in raw_segments):
+        return None
+    bounds: list[tuple[int, int]] = []
+    prev_end = -1
+    for seg in raw_segments:
+        try:
+            s_ms = int(round(float(seg["start_s"]) * 1000))
+            e_ms = int(round(float(seg["end_s"]) * 1000))
+        except (TypeError, ValueError):
+            return None
+        if s_ms < 0 or e_ms <= s_ms + 150 or e_ms > duration_ms + 800:
+            return None
+        if prev_end >= 0 and s_ms < prev_end - 250:
+            return None
+        s_ms = max(prev_end if prev_end >= 0 else 0, s_ms)
+        e_ms = min(duration_ms, max(s_ms + 200, e_ms))
+        bounds.append((s_ms, e_ms))
+        prev_end = e_ms
+
+    active_start = speech_segs[0][0] if speech_segs else 0
+    active_end = speech_segs[-1][1] if speech_segs else duration_ms
+    active_span = max(1000, active_end - active_start)
+    omni_span = bounds[-1][1] - bounds[0][0]
+    if omni_span < active_span * 0.55:
+        return None
+    return bounds
+
+
 def split_and_align_sentences(
     transcript: str,
     raw_segments: list[dict[str, Any]],
     acoustics: dict[str, Any],
+    timestamp_source: str = "none",
 ) -> list[dict[str, Any]]:
-    """Build numbered sentence list with deterministic timestamps anchored to VAD speech segments."""
+    """Build numbered sentence list with precision VAD active-speech + pause-gap alignment."""
     duration_ms = max(1000, int(acoustics.get("duration_ms") or 1000))
     speech_segs: list[list[int]] = acoustics.get("speech_segments") or [[0, duration_ms]]
+    pause_gaps: list[list[int]] = acoustics.get("pause_gaps") or acoustics.get("silence_segments") or []
 
-    # 1. If dedicated ASR already gave valid start_s/end_s timestamps, normalize them
-    if raw_segments and all("start_s" in s and "end_s" in s and s.get("text") for s in raw_segments):
+    # 1. Dedicated acoustic ASR (e.g. StepFun) with verified acoustic timestamps
+    if (
+        timestamp_source == "asr"
+        and raw_segments
+        and all("start_s" in s and "end_s" in s and s.get("text") for s in raw_segments)
+    ):
         result = []
         for idx, seg in enumerate(raw_segments, start=1):
             start_ms = max(0, int(round(float(seg["start_s"]) * 1000)))
-            end_ms = min(duration_ms, max(start_ms + 500, int(round(float(seg["end_s"]) * 1000))))
+            end_ms = min(duration_ms, max(start_ms + 300, int(round(float(seg["end_s"]) * 1000))))
             result.append(
                 {
                     "id": idx,
@@ -119,15 +205,18 @@ def split_and_align_sentences(
                     "end_ms": end_ms,
                     "start_s": round(start_ms / 1000.0, 2),
                     "end_s": round(end_ms / 1000.0, 2),
-                    "text": seg["text"],
+                    "text": str(seg["text"]).strip(),
                 }
             )
         return result
 
-    # 2. Extract clean sentence texts (either from OMNI sentences list or punctuation split)
+    # 2. Extract clean sentence texts (from OMNI segments or punctuation splitting)
     texts: list[str] = []
+    omni_valid_bounds: list[tuple[int, int]] | None = None
     if raw_segments and all(s.get("text") for s in raw_segments):
         texts = [str(s["text"]).strip() for s in raw_segments if str(s.get("text", "")).strip()]
+        if timestamp_source == "omni" and len(texts) == len(raw_segments):
+            omni_valid_bounds = _validate_omni_timestamps(raw_segments, duration_ms, speech_segs)
     if not texts and transcript:
         parts = re.split(r"(?<=[。！？!?；;\n])", transcript.strip())
         texts = [p.strip() for p in parts if p.strip()]
@@ -146,43 +235,160 @@ def split_and_align_sentences(
             if merged:
                 texts = merged
 
+    active_start = speech_segs[0][0] if speech_segs else 0
+    active_end = speech_segs[-1][1] if speech_segs else duration_ms
+
     if not texts:
         return [
             {
                 "id": 1,
-                "start_ms": speech_segs[0][0] if speech_segs else 0,
-                "end_ms": speech_segs[-1][1] if speech_segs else duration_ms,
-                "start_s": round((speech_segs[0][0] if speech_segs else 0) / 1000.0, 2),
-                "end_s": round((speech_segs[-1][1] if speech_segs else duration_ms) / 1000.0, 2),
+                "start_ms": active_start,
+                "end_ms": active_end,
+                "start_s": round(active_start / 1000.0, 2),
+                "end_s": round(active_end / 1000.0, 2),
                 "text": transcript or "（未检测到清晰语音文本）",
             }
         ]
 
-    # Map proportional character lengths across active speech timeline
-    active_start = speech_segs[0][0] if speech_segs else 0
-    active_end = speech_segs[-1][1] if speech_segs else duration_ms
-    active_span = max(1000, active_end - active_start)
-    weights = [max(4, len(t)) for t in texts]
+    if len(texts) == 1:
+        return [
+            {
+                "id": 1,
+                "start_ms": active_start,
+                "end_ms": active_end,
+                "start_s": round(active_start / 1000.0, 2),
+                "end_s": round(active_end / 1000.0, 2),
+                "text": texts[0],
+            }
+        ]
+
+    # 3. Map bilingual spoken-syllable weights strictly onto active VAD speech timeline (excluding pauses!)
+    total_voiced_ms = max(400.0, float(sum(max(0, e - s) for s, e in speech_segs)))
+    weights = [_spoken_weight(t) for t in texts]
     total_w = sum(weights)
 
-    cursor = active_start
+    # Expected cumulative voiced ms at each internal boundary b = 1 .. N-1
+    target_voiced_bounds: list[float] = []
+    cum_w = 0.0
+    for idx in range(len(texts) - 1):
+        cum_w += weights[idx]
+        vad_voiced = total_voiced_ms * (cum_w / total_w)
+        if omni_valid_bounds is not None:
+            # Blend validated OMNI boundary with VAD syllable-rate boundary
+            omni_mid_wall = 0.5 * (omni_valid_bounds[idx][1] + omni_valid_bounds[idx + 1][0])
+            omni_voiced = _wall_to_voiced_ms(omni_mid_wall, speech_segs)
+            # Only blend if OMNI boundary is reasonably close to syllable estimate (within 22% of voiced span)
+            if abs(omni_voiced - vad_voiced) <= max(1600.0, total_voiced_ms * 0.22):
+                vad_voiced = 0.55 * omni_voiced + 0.45 * vad_voiced
+        target_voiced_bounds.append(vad_voiced)
+
+    # 4. Collect internal pause gaps (>= 180ms) with their exact cumulative voiced position
+    internal_gaps: list[tuple[int, int, float, int]] = []
+    for gs, ge in pause_gaps:
+        if gs > active_start + 150 and ge < active_end - 150:
+            v_pos = _wall_to_voiced_ms(0.5 * (gs + ge), speech_segs)
+            internal_gaps.append((int(gs), int(ge), v_pos, int(ge - gs)))
+
+    # 5. Monotonic greedy/DP pause-gap snapping for internal boundaries
+    # Each boundary snaps to the best unused real pause gap within tolerance
+    snap_tol_voiced = max(1100.0, min(2600.0, total_voiced_ms * 0.16))
+    chosen_bounds: list[tuple[int, int]] = []  # (prev_sentence_end_ms, next_sentence_start_ms)
+    last_gap_idx = -1
+    last_wall_ms = active_start + 250
+
+    for b_idx, target_v in enumerate(target_voiced_bounds):
+        best_gap_i = -1
+        best_score = float("inf")
+        for gi in range(last_gap_idx + 1, len(internal_gaps)):
+            gs, ge, g_v, g_dur = internal_gaps[gi]
+            if gs <= last_wall_ms:
+                continue
+            dist = abs(g_v - target_v)
+            if dist > snap_tol_voiced:
+                continue
+            # Longer breath pauses (>= 350ms) strongly indicate real sentence breaks
+            pause_bonus = min(450.0, g_dur * 0.55)
+            score = dist - pause_bonus
+            if score < best_score:
+                best_score = score
+                best_gap_i = gi
+
+        if best_gap_i != -1:
+            gs, ge, _, _ = internal_gaps[best_gap_i]
+            chosen_bounds.append((gs, ge))
+            last_gap_idx = best_gap_i
+            last_wall_ms = ge + 200
+        else:
+            wall = max(last_wall_ms, _voiced_to_wall_ms(target_v, speech_segs))
+            wall = min(active_end - 250, wall)
+            chosen_bounds.append((wall, wall))
+            last_wall_ms = wall + 200
+
+    # 6. Assemble aligned sentence intervals
     aligned: list[dict[str, Any]] = []
-    for idx, (txt, w) in enumerate(zip(texts, weights), start=1):
-        seg_ms = int(round(active_span * (w / total_w)))
-        s_ms = cursor
-        e_ms = active_end if idx == len(texts) else min(active_end, s_ms + max(600, seg_ms))
-        cursor = e_ms
+    for idx, txt in enumerate(texts, start=1):
+        s_ms = active_start if idx == 1 else chosen_bounds[idx - 2][1]
+        e_ms = active_end if idx == len(texts) else chosen_bounds[idx - 1][0]
+        if e_ms < s_ms + 250:
+            e_ms = min(duration_ms, s_ms + 250)
         aligned.append(
             {
                 "id": idx,
-                "start_ms": s_ms,
-                "end_ms": e_ms,
+                "start_ms": int(s_ms),
+                "end_ms": int(e_ms),
                 "start_s": round(s_ms / 1000.0, 2),
                 "end_s": round(e_ms / 1000.0, 2),
                 "text": txt,
             }
         )
     return aligned
+
+
+def _select_adaptive_sentence_span(
+    selected_ids: list[int],
+    sentences: list[dict[str, Any]],
+    min_ms: int = 2200,
+    max_ms: int = 16000,
+) -> list[int]:
+    """Ensure contiguous complete sentence IDs with adaptive duration matching the transcript text.
+
+    - Never slices inside a sentence or forces a rigid 10s duration.
+    - Expands by a complete adjacent sentence only if the selection is a tiny fragment (< 2.2s).
+    - Trims whole sentences from the tail if multi-sentence selection exceeds 16s.
+    """
+    if not sentences:
+        return []
+    id_to_idx = {s["id"]: i for i, s in enumerate(sentences)}
+    valid = [i for i in selected_ids if i in id_to_idx]
+    if not valid:
+        return [sentences[0]["id"]]
+
+    # Make contiguous [lo_idx .. hi_idx] so audio and displayed text match 1:1
+    lo = min(id_to_idx[i] for i in valid)
+    hi = max(id_to_idx[i] for i in valid)
+
+    def span_ms(a: int, b: int) -> int:
+        return int(sentences[b]["end_ms"] - sentences[a]["start_ms"])
+
+    # Trim whole sentences from the tail if too long (always keep at least 1 complete sentence)
+    while hi > lo and span_ms(lo, hi) > max_ms:
+        hi -= 1
+
+    # Gently expand tiny fragments (< 2.2s) by 1 adjacent complete sentence if it stays reasonable
+    if span_ms(lo, hi) < min_ms and len(sentences) > 1:
+        can_right = hi + 1 < len(sentences) and span_ms(lo, hi + 1) <= max_ms
+        can_left = lo - 1 >= 0 and span_ms(lo - 1, hi) <= max_ms
+        if can_right and can_left:
+            if span_ms(lo, hi + 1) <= span_ms(lo - 1, hi):
+                hi += 1
+            else:
+                lo -= 1
+        elif can_right:
+            hi += 1
+        elif can_left:
+            lo -= 1
+
+    return [sentences[i]["id"] for i in range(lo, hi + 1)]
 
 
 def detect_pre_apology_candidates(sentences: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -225,6 +431,7 @@ async def evaluate_warmup(
     warmup_type: str,
     payload: dict[str, Any],
     events: dict[str, Any],
+    user_id: str = db.DEFAULT_USER_ID,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     acoustics = audio_dsp.analyze_acoustics(wav_path)
@@ -240,9 +447,19 @@ async def evaluate_warmup(
             audio_duration_s=duration_s,
             total_ms=elapsed_ms,
         )
-        xp_award = db.award_warmup_xp(warmup_type, res_dict["score"])
+        xp_award = db.award_warmup_xp(warmup_type, res_dict["score"], user_id=user_id)
         return {
             **res_dict,
+            "elapsed_ms": elapsed_ms,
+            "acoustics": {
+                "duration_ms": acoustics["duration_ms"],
+                "effective_speech_ms": acoustics["effective_speech_ms"],
+                "first_speech_latency_ms": acoustics["first_speech_latency_ms"],
+                "speech_segments_count": len(acoustics["speech_segments"]),
+                "silence_segments_count": len(acoustics["silence_segments"]),
+                "valid_pause_count": acoustics["valid_pause_count"],
+                "valid_pause_ratio": acoustics["valid_pause_ratio"],
+            },
             "xp_gains": xp_award["xp_gains"],
             "dimension_label": xp_award["dimension_label"],
             "gain": xp_award["gain"],
@@ -383,7 +600,7 @@ PRACTICE_SYSTEM_PROMPT = """你是斯坦福即兴沟通教练 Matt Abrahams 风�
 【核心红线（绝对遵守）】
 1. 绝不做“背稿打分”！禁止要求用户像背诵标准答案一样说话，重点奖励结构清晰度、临场自然度、真实感染力与有效停顿。
 2. 严禁自己编造音频秒数！必须且只能从输入的 `sentences` 列表中挑选 `sentence_id` 填进 `clips.highlight.sentence_ids` 和 `clips.improve.sentence_ids`。
-3. 每次只挑 1 处高光切片（必给，鼓励为主，合并约 1~2 个相邻句子）和 1 处唯一最值得改的优化切片（1~2 个相邻句子），并给出可直接开口跟读的“精简改写示范”。
+3. 每次只挑 1 处高光切片（必给，鼓励为主，选取 1~2 个相邻完整句子构成自然语义片段，时长随句子自适应，不截断句子）和 1 处唯一最值得改的优化切片（1~2 个相邻完整句子），并给出可直接开口跟读的“精简改写示范”。
 4. 气场红牌（pre_apology_alert）：若用户开场前 15 秒说了“不好意思/没准备好/有点紧张/可能讲不好/瞎说”等预先道歉的话，务必触发红牌并温柔指出原因。
 5. 所有输出必须使用自然、具体、有鼓励感的中文，严格返回 JSON 对象。
 
@@ -434,6 +651,7 @@ async def evaluate_practice(
     events: dict[str, Any],
     warmup_type: str | None = None,
     warmup_metrics: dict[str, Any] | None = None,
+    user_id: str = db.DEFAULT_USER_ID,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     # 1. Local Acoustic DSP Ground Truth
@@ -452,7 +670,12 @@ async def evaluate_practice(
     vocal_diag = asr_res.get("vocal_diag") or {}
 
     # 3. Deterministic Rule Layer: sentences alignment, language, filler words, speech rate, pre-apology
-    sentences = split_and_align_sentences(transcript, asr_res.get("raw_segments") or [], acoustics)
+    sentences = split_and_align_sentences(
+        transcript,
+        asr_res.get("raw_segments") or [],
+        acoustics,
+        timestamp_source=asr_res.get("timestamp_source") or "none",
+    )
     language = detect_speech_language(transcript)
     word_count = count_chinese_and_words(transcript)
     eff_minutes = max(effective_ms / 60000.0, duration_ms / 60000.0 * 0.6, 0.08)
@@ -580,37 +803,62 @@ async def evaluate_practice(
         "omni_vocal_diag": vocal_diag,
     }
 
-    # 5. Map LLM sentence_ids -> exact timestamps -> VAD Silence-Valley Snapping -> ffmpeg real MP3 slices!
+    # 5. Map LLM sentence_ids -> adaptive complete-sentence span -> VAD pause snapping -> pure-Python WAV slices
     valid_ids = {s["id"]: s for s in sentences}
+    id_to_idx = {s["id"]: i for i, s in enumerate(sentences)}
     clips = ai_feedback.setdefault("clips", {})
     hi_obj = clips.setdefault("highlight", {})
     imp_obj = clips.setdefault("improve", {})
 
-    hi_ids = [i for i in (hi_obj.get("sentence_ids") or []) if i in valid_ids]
-    if not hi_ids:
-        hi_ids = [sentences[-1]["id"]] if len(sentences) > 1 else [sentences[0]["id"]]
-    imp_ids = [i for i in (imp_obj.get("sentence_ids") or []) if i in valid_ids]
-    if not imp_ids:
-        imp_ids = [sentences[0]["id"]]
-    if imp_ids == hi_ids and len(sentences) > 1:
-        imp_ids = [sentences[0]["id"]] if hi_ids[0] != sentences[0]["id"] else [sentences[-1]["id"]]
+    raw_hi_ids = [i for i in (hi_obj.get("sentence_ids") or []) if i in valid_ids]
+    if not raw_hi_ids:
+        raw_hi_ids = [sentences[-1]["id"]] if len(sentences) > 1 else [sentences[0]["id"]]
+    raw_imp_ids = [i for i in (imp_obj.get("sentence_ids") or []) if i in valid_ids]
+    if not raw_imp_ids:
+        raw_imp_ids = [sentences[0]["id"]]
+    if raw_imp_ids == raw_hi_ids and len(sentences) > 1:
+        raw_imp_ids = [sentences[0]["id"]] if raw_hi_ids[0] != sentences[0]["id"] else [sentences[-1]["id"]]
+
+    hi_ids = _select_adaptive_sentence_span(raw_hi_ids, sentences)
+    imp_ids = _select_adaptive_sentence_span(raw_imp_ids, sentences)
+
+    def _neighbor_guards(span_ids: list[int]) -> tuple[int | None, int | None]:
+        lo_i = id_to_idx[span_ids[0]]
+        hi_i = id_to_idx[span_ids[-1]]
+        prev_end = sentences[lo_i - 1]["end_ms"] if lo_i > 0 else None
+        next_start = sentences[hi_i + 1]["start_ms"] if hi_i + 1 < len(sentences) else None
+        return prev_end, next_start
 
     hi_raw_start = min(valid_ids[i]["start_ms"] for i in hi_ids)
     hi_raw_end = max(valid_ids[i]["end_ms"] for i in hi_ids)
     imp_raw_start = min(valid_ids[i]["start_ms"] for i in imp_ids)
     imp_raw_end = max(valid_ids[i]["end_ms"] for i in imp_ids)
 
+    snap_silences = acoustics.get("pause_gaps") or acoustics["silence_segments"]
+    hi_prev_end, hi_next_start = _neighbor_guards(hi_ids)
+    imp_prev_end, imp_next_start = _neighbor_guards(imp_ids)
+
     hi_s, hi_e = audio_dsp.snap_clip_bounds(
-        hi_raw_start, hi_raw_end, acoustics["silence_segments"], duration_ms
+        hi_raw_start,
+        hi_raw_end,
+        snap_silences,
+        duration_ms,
+        prev_end_ms=hi_prev_end,
+        next_start_ms=hi_next_start,
     )
     imp_s, imp_e = audio_dsp.snap_clip_bounds(
-        imp_raw_start, imp_raw_end, acoustics["silence_segments"], duration_ms
+        imp_raw_start,
+        imp_raw_end,
+        snap_silences,
+        duration_ms,
+        prev_end_ms=imp_prev_end,
+        next_start_ms=imp_next_start,
     )
 
     db.ensure_dirs()
     clip_uid = uuid.uuid4().hex[:10]
-    hi_filename = f"hi_{clip_uid}.mp3"
-    imp_filename = f"imp_{clip_uid}.mp3"
+    hi_filename = f"hi_{clip_uid}.wav"
+    imp_filename = f"imp_{clip_uid}.wav"
     hi_url: str | None = None
     imp_url: str | None = None
     try:
@@ -628,14 +876,14 @@ async def evaluate_practice(
     hi_obj["start_ms"] = hi_s
     hi_obj["end_ms"] = hi_e
     hi_obj["duration_s"] = round((hi_e - hi_s) / 1000.0, 1)
-    hi_obj["text"] = "".join(valid_ids[i]["text"] for i in hi_ids)
+    hi_obj["text"] = " ".join(valid_ids[i]["text"] for i in hi_ids) if language == "en" else "".join(valid_ids[i]["text"] for i in hi_ids)
     hi_obj["clip_url"] = hi_url
 
     imp_obj["sentence_ids"] = imp_ids
     imp_obj["start_ms"] = imp_s
     imp_obj["end_ms"] = imp_e
     imp_obj["duration_s"] = round((imp_e - imp_s) / 1000.0, 1)
-    imp_obj["text"] = "".join(valid_ids[i]["text"] for i in imp_ids)
+    imp_obj["text"] = " ".join(valid_ids[i]["text"] for i in imp_ids) if language == "en" else "".join(valid_ids[i]["text"] for i in imp_ids)
     imp_obj["clip_url"] = imp_url
 
     # 6. Persist session & update Streak + 3D Ability XP (raw 90s upload will be deleted by caller!)
@@ -649,6 +897,7 @@ async def evaluate_practice(
         improve_clip_url=imp_url,
         warmup_type=warmup_type,
         warmup_metrics=warmup_metrics,
+        user_id=user_id,
     )
 
     elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
@@ -671,6 +920,16 @@ async def evaluate_practice(
         "xp_gains": saved["xp_gains"],
         "profile": saved["profile"],
         "latency_model": db.get_latency_model(asr_res["engine"]),
+        "elapsed_ms": elapsed_ms,
+        "rule_diagnostics": {
+            "timestamp_source": asr_res.get("timestamp_source") or "none",
+            "pre_apology_candidates": pre_apology_candidates,
+            "baseline_fluency": rule_fluency,
+            "baseline_vocal": rule_vocal,
+            "vad_speech_segments_count": len(acoustics["speech_segments"]),
+            "vad_pause_gaps_count": len(acoustics.get("pause_gaps") or []),
+            "events_received": events,
+        },
     }
 
 
@@ -739,8 +998,11 @@ def _fallback_feedback(
 # WEEKLY 5-MINUTE GROWTH REPORT GENERATOR
 # =========================================================================
 
-async def build_weekly_report(force_refresh: bool = False) -> dict[str, Any]:
-    week_start_str, sessions = db.get_week_sessions()
+async def build_weekly_report(
+    force_refresh: bool = False,
+    user_id: str = db.DEFAULT_USER_ID,
+) -> dict[str, Any]:
+    week_start_str, sessions = db.get_week_sessions(user_id=user_id)
     if not sessions:
         return {
             "week_start": week_start_str,
@@ -750,10 +1012,10 @@ async def build_weekly_report(force_refresh: bool = False) -> dict[str, Any]:
             "highlight_compare": None,
             "ai_weekly_advice": "本周还没有练习记录。完成首次 3 分钟即兴闭环后，这里会自动生成你的周初 vs 周末切片对比卡！",
             "recent_sessions": [],
-            "achievements": db.list_achievements(),
+            "achievements": db.list_achievements(user_id=user_id),
         }
 
-    cached = None if force_refresh else db.get_cached_weekly_report(week_start_str)
+    cached = None if force_refresh else db.get_cached_weekly_report(week_start_str, user_id=user_id)
     practiced_days = sorted({s["session_date"] for s in sessions})
 
     first = sessions[0]
@@ -824,6 +1086,7 @@ async def build_weekly_report(force_refresh: bool = False) -> dict[str, Any]:
             summary_metrics=summary_metrics,
             highlight_compare=highlight_compare,
             ai_weekly_advice=advice,
+            user_id=user_id,
         )
 
     return {
@@ -834,7 +1097,7 @@ async def build_weekly_report(force_refresh: bool = False) -> dict[str, Any]:
         "highlight_compare": highlight_compare,
         "ai_weekly_advice": advice,
         "recent_sessions": list(reversed(sessions[-10:])),
-        "achievements": db.list_achievements(),
+        "achievements": db.list_achievements(user_id=user_id),
     }
 
 

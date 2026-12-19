@@ -16,6 +16,21 @@ CLIPS_DIR = DATA_DIR / "clips"
 DB_PATH = DATA_DIR / "italk.db"
 
 DEFAULT_USER_ID = "local-mvp-user"
+TEST_SANDBOX_USER_ID = "test-sandbox-user"
+
+
+def _ensure_profile(conn: sqlite3.Connection, user_id: str) -> None:
+    nickname = "测试沙盒" if user_id == TEST_SANDBOX_USER_ID else "即席练习者"
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO profiles (
+          id, nickname, current_streak, longest_streak, streak_freeze_left,
+          xp_agility, xp_structure, xp_composure, quota_reset_date
+        )
+        VALUES (?, ?, 0, 0, 1, 0, 0, 0, ?)
+        """,
+        (user_id, nickname, date.today().isoformat()),
+    )
 
 
 def ensure_dirs() -> None:
@@ -124,11 +139,11 @@ def init_db() -> None:
 
 
 def get_profile(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
+    init_db()
     with get_conn() as conn:
+        _ensure_profile(conn, user_id)
+        conn.commit()
         row = conn.execute("SELECT * FROM profiles WHERE id = ?", (user_id,)).fetchone()
-        if row is None:
-            init_db()
-            row = conn.execute("SELECT * FROM profiles WHERE id = ?", (user_id,)).fetchone()
         profile = dict(row)
         today_str = date.today().isoformat()
         completed_today = (
@@ -187,7 +202,9 @@ def save_practice_session(
     if practice_type in ("M09", "M19"):
         composure_gain += 6
 
+    init_db()
     with get_conn() as conn:
+        _ensure_profile(conn, user_id)
         conn.execute(
             """
             INSERT INTO practice_sessions (
@@ -453,15 +470,117 @@ def save_daily_combo_override(
     return {"reroll_count": next_count, "combo": combo}
 
 
-def reset_local_data(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
-    """Clear all local practice sessions, weekly reports, daily overrides, achievements, timings, clips, and reset profile XP/streak to zero."""
+def set_daily_combo_override(
+    *,
+    combo_date: str,
+    warmup_code: str,
+    practice_code: str,
+    combo: dict[str, Any],
+    reroll_count: int = 0,
+    user_id: str = DEFAULT_USER_ID,
+) -> dict[str, Any]:
+    """Explicitly set a daily combo override (used by Test Mode without burning reroll quota)."""
     init_db()
     with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO daily_combo_overrides (user_id, combo_date, warmup_code, practice_code, reroll_count, combo_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, combo_date) DO UPDATE SET
+              warmup_code = excluded.warmup_code,
+              practice_code = excluded.practice_code,
+              reroll_count = excluded.reroll_count,
+              combo_json = excluded.combo_json,
+              created_at = CURRENT_TIMESTAMP
+            """,
+            (
+                user_id,
+                combo_date,
+                warmup_code,
+                practice_code,
+                max(0, int(reroll_count)),
+                json.dumps(combo, ensure_ascii=False),
+            ),
+        )
+        conn.commit()
+    return {"reroll_count": max(0, int(reroll_count)), "combo": combo}
+
+
+def reset_daily_reroll(
+    combo_date: str | None = None,
+    user_id: str = DEFAULT_USER_ID,
+) -> None:
+    """Clear today's daily combo override so the user can test daily reroll again."""
+    init_db()
+    d_str = combo_date or date.today().isoformat()
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM daily_combo_overrides WHERE user_id = ? AND combo_date = ?",
+            (user_id, d_str),
+        )
+        conn.commit()
+
+
+def get_user_stats_summary(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
+    """Return compact state metrics for the Test Mode workbench."""
+    profile = get_profile(user_id)
+    today_str = date.today().isoformat()
+    override = get_daily_combo_override(today_str, user_id=user_id)
+    reroll_remaining = max(0, 1 - int(override.get("reroll_count") or 0)) if override else 1
+    with get_conn() as conn:
+        total_sessions = conn.execute(
+            "SELECT COUNT(*) FROM practice_sessions WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()[0]
+    achievements = list_achievements(user_id)
+    unlocked_count = sum(1 for a in achievements if a.get("unlocked"))
+    return {
+        "user_id": user_id,
+        "is_sandbox": user_id == TEST_SANDBOX_USER_ID,
+        "profile": profile,
+        "total_sessions": total_sessions,
+        "reroll_remaining": reroll_remaining,
+        "unlocked_achievements": unlocked_count,
+        "total_achievements": len(achievements),
+    }
+
+
+def reset_local_data(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    clear_timings: bool | None = None,
+) -> dict[str, Any]:
+    """Clear practice sessions, weekly reports, overrides, achievements, clips, and reset XP/streak for user_id."""
+    init_db()
+    should_clear_timings = (user_id == DEFAULT_USER_ID) if clear_timings is None else bool(clear_timings)
+    clip_names_to_remove: set[str] = set()
+    other_clip_names: set[str] = set()
+
+    with get_conn() as conn:
+        _ensure_profile(conn, user_id)
+        for row in conn.execute(
+            "SELECT highlight_clip_url, improve_clip_url FROM practice_sessions WHERE user_id = ?",
+            (user_id,),
+        ).fetchall():
+            for col in ("highlight_clip_url", "improve_clip_url"):
+                url = row[col]
+                if url:
+                    clip_names_to_remove.add(Path(url).name)
+        for row in conn.execute(
+            "SELECT highlight_clip_url, improve_clip_url FROM practice_sessions WHERE user_id != ?",
+            (user_id,),
+        ).fetchall():
+            for col in ("highlight_clip_url", "improve_clip_url"):
+                url = row[col]
+                if url:
+                    other_clip_names.add(Path(url).name)
+
         conn.execute("DELETE FROM practice_sessions WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM weekly_reports WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM daily_combo_overrides WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM user_achievements WHERE user_id = ?", (user_id,))
-        conn.execute("DELETE FROM analysis_timings")
+        if should_clear_timings:
+            conn.execute("DELETE FROM analysis_timings")
         conn.execute(
             """
             UPDATE profiles
@@ -480,9 +599,13 @@ def reset_local_data(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
         )
         conn.commit()
     ensure_dirs()
-    for clip_file in CLIPS_DIR.glob("*"):
-        if clip_file.is_file():
-            clip_file.unlink()
+    for clip_name in clip_names_to_remove - other_clip_names:
+        clip_path = CLIPS_DIR / clip_name
+        if clip_path.is_file():
+            try:
+                clip_path.unlink()
+            except OSError:
+                pass
     return get_profile(user_id)
 
 
@@ -543,6 +666,7 @@ def award_warmup_xp(
 
     init_db()
     with get_conn() as conn:
+        _ensure_profile(conn, user_id)
         conn.execute(
             f"UPDATE profiles SET {col} = {col} + ? WHERE id = ?",
             (gain, user_id),

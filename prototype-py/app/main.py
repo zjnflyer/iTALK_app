@@ -9,13 +9,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from urllib.parse import urlencode
 
-from . import ai_clients, audio_dsp, curriculum, db, evaluator
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import ai_clients, audio_dsp, curriculum, db, evaluator, test_support
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -50,6 +52,60 @@ class ReflectionRequest(BaseModel):
     reflection_next_focus: str = ""
 
 
+class TestBuildComboRequest(BaseModel):
+    warmup_code: str = "M01"
+    warmup_item_id: str | None = None
+    warmup_card_ids: list[str] | None = None
+    warmup_interval_ms: int | None = None
+    warmup_custom_text: str | None = None
+    warmup_custom_title: str | None = None
+    warmup_target_reps: int | None = None
+    practice_code: str = "M07"
+    practice_item_id: str | None = None
+    practice_overrides: dict[str, Any] = Field(default_factory=dict)
+    tip_index: int | None = None
+    persist_daily_combo: bool = False
+
+
+class TestSynthesizeRequest(BaseModel):
+    text: str = ""
+    lang: str = "zh"
+    mode: str = "sapi"
+    pause_ms: int = 0
+
+
+class TestResetRequest(BaseModel):
+    scope: str = "all"  # all | reroll_only
+    target_user: str = "sandbox"  # sandbox | production
+    confirm_production: bool = False
+
+
+class TestSeedRequest(BaseModel):
+    preset: str = "fresh"
+
+
+class TestMockPreviewRequest(BaseModel):
+    kind: str = "feedback_clean"
+    warmup_payload: dict[str, Any] | None = None
+    practice_payload: dict[str, Any] | None = None
+
+
+def _resolve_user_id(
+    x_italk_user_id: str | None = Header(default=None, alias="X-iTALK-User-Id"),
+) -> str:
+    if (
+        x_italk_user_id == db.TEST_SANDBOX_USER_ID
+        and test_support.is_test_mode_allowed()
+    ):
+        return db.TEST_SANDBOX_USER_ID
+    return db.DEFAULT_USER_ID
+
+
+def _require_test_mode() -> None:
+    if not test_support.is_test_mode_allowed():
+        raise HTTPException(status_code=403, detail="当前环境未开启测试模式（ITALK_ALLOW_TEST_MODE=0）。")
+
+
 @app.get("/")
 async def index():
     index_html = STATIC_DIR / "index.html"
@@ -58,18 +114,28 @@ async def index():
     return FileResponse(index_html)
 
 
+@app.get("/test")
+async def test_mode_entry(request: Request):
+    _require_test_mode()
+    params = dict(request.query_params)
+    params["test"] = "1"
+    return RedirectResponse(url=f"/?{urlencode(params)}", status_code=307)
+
+
 @app.get("/api/health")
 async def health():
     return {
         "status": "ok",
         "models": ai_clients.get_model_status(),
+        "test_mode_allowed": test_support.is_test_mode_allowed(),
+        "test_mode_default": test_support.is_test_mode_default(),
     }
 
 
 @app.get("/api/bootstrap")
-async def bootstrap():
+async def bootstrap(user_id: str = Depends(_resolve_user_id)):
     today_str = date.today().isoformat()
-    override = db.get_daily_combo_override(today_str)
+    override = db.get_daily_combo_override(today_str, user_id=user_id)
     if override:
         daily_combo = override["combo"]
         reroll_remaining = max(0, 1 - int(override.get("reroll_count") or 0))
@@ -78,20 +144,26 @@ async def bootstrap():
         reroll_remaining = 1
     model_status = ai_clients.get_model_status()
     return {
-        "profile": db.get_profile(),
+        "profile": db.get_profile(user_id=user_id),
         "daily_combo": daily_combo,
         "reroll_remaining": reroll_remaining,
         "studio": curriculum.get_studio_catalog(),
         "models": model_status,
-        "achievements": db.list_achievements(),
+        "achievements": db.list_achievements(user_id=user_id),
         "latency_model": db.get_latency_model(model_status["asr"]["active_engine"]),
+        "test_mode": {
+            "allowed": test_support.is_test_mode_allowed(),
+            "default_enabled": test_support.is_test_mode_default(),
+            "active_user_id": user_id,
+            "is_sandbox": user_id == db.TEST_SANDBOX_USER_ID,
+        },
     }
 
 
 @app.post("/api/daily-combo/reroll")
-async def reroll_daily_combo():
+async def reroll_daily_combo(user_id: str = Depends(_resolve_user_id)):
     today_str = date.today().isoformat()
-    override = db.get_daily_combo_override(today_str)
+    override = db.get_daily_combo_override(today_str, user_id=user_id)
     if override and int(override.get("reroll_count") or 0) >= 1:
         raise HTTPException(status_code=409, detail="今日换一换次数已用完，明天再来试试吧")
     base_combo = override["combo"] if override else curriculum.get_daily_combo()
@@ -104,6 +176,7 @@ async def reroll_daily_combo():
         warmup_code=next_combo["warmup"]["code"],
         practice_code=next_combo["practice"]["code"],
         combo=next_combo,
+        user_id=user_id,
     )
     return {
         "daily_combo": next_combo,
@@ -125,16 +198,16 @@ async def _save_upload_and_transcode(audio: UploadFile, tmp_dir: Path) -> Path:
     raw_bytes = await audio.read()
     if len(raw_bytes) < 512:
         raise HTTPException(status_code=400, detail="录音文件过小或为空，请重新录制。")
-    if len(raw_bytes) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="音频文件超过 15MB 限制。")
-    suffix = Path(audio.filename or "recording.webm").suffix or ".webm"
+    if len(raw_bytes) > 6 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="音频文件超过 6MB 限制。")
+    suffix = Path(audio.filename or "recording.wav").suffix or ".wav"
     raw_path = tmp_dir / f"upload{suffix}"
     raw_path.write_bytes(raw_bytes)
     wav_path = tmp_dir / "normalized_16k.wav"
     try:
         audio_dsp.convert_to_wav16k(raw_path, wav_path)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"无法解析音频格式: {exc}") from exc
+        raise HTTPException(status_code=400, detail=f"无法解析 WAV 音频格式: {exc}") from exc
     return wav_path
 
 
@@ -153,6 +226,7 @@ async def analyze_warmup(
     warmup_type: str = Form("M01"),
     payload_json: str = Form("{}"),
     events_json: str = Form("{}"),
+    user_id: str = Depends(_resolve_user_id),
 ):
     payload = _parse_json_form(payload_json, {})
     events = _parse_json_form(events_json, {})
@@ -163,6 +237,7 @@ async def analyze_warmup(
             warmup_type=warmup_type.upper(),
             payload=payload,
             events=events,
+            user_id=user_id,
         )
 
 
@@ -174,6 +249,7 @@ async def analyze_practice(
     events_json: str = Form("{}"),
     warmup_type: str | None = Form(None),
     warmup_metrics_json: str | None = Form(None),
+    user_id: str = Depends(_resolve_user_id),
 ):
     payload = _parse_json_form(payload_json, {})
     events = _parse_json_form(events_json, {})
@@ -188,29 +264,191 @@ async def analyze_practice(
             events=events,
             warmup_type=warmup_type.upper() if warmup_type else None,
             warmup_metrics=warmup_metrics,
+            user_id=user_id,
         )
 
 
 @app.post("/api/sessions/{session_id}/reflect")
-async def reflect_session(session_id: str, body: ReflectionRequest):
+async def reflect_session(
+    session_id: str,
+    body: ReflectionRequest,
+    user_id: str = Depends(_resolve_user_id),
+):
+    if session_id.startswith("mock-preview-") and test_support.is_test_mode_allowed():
+        all_ach = db.list_achievements(user_id=user_id)
+        return {
+            "saved": True,
+            "is_mock_preview": True,
+            "session": {
+                "id": session_id,
+                "reflection_good": body.reflection_good,
+                "reflection_next_focus": body.reflection_next_focus,
+            },
+            "profile": db.get_profile(user_id=user_id),
+            "newly_unlocked_achievements": all_ach[:1],
+            "achievements": all_ach,
+        }
     updated = db.save_reflection(session_id, body.reflection_good, body.reflection_next_focus)
     if not updated:
         raise HTTPException(status_code=404, detail="未找到对应的练习记录。")
-    newly_unlocked, all_achievements = db.evaluate_and_unlock_achievements(session_id)
+    newly_unlocked, all_achievements = db.evaluate_and_unlock_achievements(session_id, user_id=user_id)
     return {
         "saved": True,
         "session": updated,
-        "profile": db.get_profile(),
+        "profile": db.get_profile(user_id=user_id),
         "newly_unlocked_achievements": newly_unlocked,
         "achievements": all_achievements,
     }
 
 
 @app.get("/api/weekly-report")
-async def weekly_report(refresh: bool = False):
-    return await evaluator.build_weekly_report(force_refresh=refresh)
+async def weekly_report(refresh: bool = False, user_id: str = Depends(_resolve_user_id)):
+    return await evaluator.build_weekly_report(force_refresh=refresh, user_id=user_id)
 
 
 @app.get("/api/sessions")
-async def list_sessions(limit: int = 14):
-    return {"sessions": db.list_recent_sessions(limit=limit)}
+async def list_sessions(limit: int = 14, user_id: str = Depends(_resolve_user_id)):
+    return {"sessions": db.list_recent_sessions(limit=limit, user_id=user_id)}
+
+
+# =========================================================================
+# TEST MODE API ROUTES (External Test Workbench — zero impact on user UI)
+# =========================================================================
+
+
+@app.get("/api/test/catalog")
+async def test_catalog(
+    user_id: str = Depends(_resolve_user_id),
+    _: None = Depends(_require_test_mode),
+):
+    model_status = ai_clients.get_model_status()
+    return {
+        "catalog": curriculum.get_full_test_catalog(),
+        "models": model_status,
+        "latency_model": db.get_latency_model(model_status["asr"]["active_engine"]),
+        "active_user_id": user_id,
+        "sandbox_summary": db.get_user_stats_summary(db.TEST_SANDBOX_USER_ID),
+        "production_summary": db.get_user_stats_summary(db.DEFAULT_USER_ID),
+        "test_mode_default": test_support.is_test_mode_default(),
+    }
+
+
+@app.post("/api/test/build-combo")
+async def test_build_combo(
+    body: TestBuildComboRequest,
+    user_id: str = Depends(_resolve_user_id),
+    _: None = Depends(_require_test_mode),
+):
+    warmup = curriculum.build_warmup_payload(
+        body.warmup_code,
+        item_id=body.warmup_item_id,
+        card_ids=body.warmup_card_ids,
+        interval_ms=body.warmup_interval_ms,
+        custom_text=body.warmup_custom_text,
+        custom_title=body.warmup_custom_title,
+        target_reps=body.warmup_target_reps,
+    )
+    practice = curriculum.build_practice_payload(
+        body.practice_code,
+        item_id=body.practice_item_id,
+        overrides=body.practice_overrides,
+    )
+    today = date.today()
+    tips = curriculum.DAILY_TIPS
+    tip_idx = (
+        max(0, min(len(tips) - 1, int(body.tip_index)))
+        if body.tip_index is not None
+        else (today.toordinal() % len(tips))
+    )
+    combo = {
+        "date": today.isoformat(),
+        "theme_title": f"{warmup['name']} × {practice['name']}",
+        "warmup": warmup,
+        "practice": practice,
+        "tip": tips[tip_idx],
+    }
+    reroll_remaining = 1
+    if body.persist_daily_combo:
+        saved = db.set_daily_combo_override(
+            combo_date=today.isoformat(),
+            warmup_code=warmup["code"],
+            practice_code=practice["code"],
+            combo=combo,
+            reroll_count=0,
+            user_id=user_id,
+        )
+        reroll_remaining = max(0, 1 - int(saved["reroll_count"]))
+    return {
+        "daily_combo": combo,
+        "reroll_remaining": reroll_remaining,
+    }
+
+
+@app.post("/api/test/synthesize-speech")
+async def test_synthesize_speech(
+    body: TestSynthesizeRequest,
+    _: None = Depends(_require_test_mode),
+):
+    wav_bytes, engine = test_support.synthesize_speech_wav(
+        body.text,
+        lang=body.lang,
+        mode=body.mode,
+        pause_ms=body.pause_ms,
+    )
+    return Response(
+        content=wav_bytes,
+        media_type="audio/wav",
+        headers={
+            "X-iTALK-TTS-Engine": engine,
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.post("/api/test/reset")
+async def test_reset(
+    body: TestResetRequest,
+    _: None = Depends(_require_test_mode),
+):
+    target_uid = db.DEFAULT_USER_ID if body.target_user == "production" else db.TEST_SANDBOX_USER_ID
+    if target_uid == db.DEFAULT_USER_ID and body.scope == "all" and not body.confirm_production:
+        raise HTTPException(
+            status_code=400,
+            detail="清空正式账号数据需要明确确认（confirm_production=true）。",
+        )
+    if body.scope == "reroll_only":
+        db.reset_daily_reroll(user_id=target_uid)
+    else:
+        db.reset_local_data(user_id=target_uid, clear_timings=(target_uid == db.DEFAULT_USER_ID))
+    return {
+        "ok": True,
+        "target_user": body.target_user,
+        "scope": body.scope,
+        "summary": db.get_user_stats_summary(target_uid),
+    }
+
+
+@app.post("/api/test/seed")
+async def test_seed(
+    body: TestSeedRequest,
+    _: None = Depends(_require_test_mode),
+):
+    try:
+        result = test_support.seed_sandbox_preset(body.preset, user_id=db.TEST_SANDBOX_USER_ID)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return result
+
+
+@app.post("/api/test/mock-preview")
+async def test_mock_preview(
+    body: TestMockPreviewRequest,
+    user_id: str = Depends(_resolve_user_id),
+    _: None = Depends(_require_test_mode),
+):
+    return test_support.build_mock_preview(
+        body.kind,
+        warmup_payload=body.warmup_payload,
+        practice_payload=body.practice_payload,
+        user_id=user_id,
+    )

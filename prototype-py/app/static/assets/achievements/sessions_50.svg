@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256" fill="none">
+  <defs>
+    <clipPath id="sh_sessions_50_plate">
+      <path d="M 60.9 21.7 Q 64.0 19.9 67.1 21.7 L 98.3 33.5 Q 102.4 35.1 102.2 39.8 C 101.4 67.3 96.0 86.9 67.1 104.6 Q 64.0 106.4 60.9 104.6 C 32.0 86.9 26.6 67.3 25.8 39.8 Q 25.6 35.1 29.7 33.5 Z"/>
+    </clipPath>
+  </defs>
+  <!-- 3D Extruded Bottom Rim Depth -->
+  <path d="M 60.2 16.4 Q 64.0 14.2 67.8 16.4 L 106.4 31.0 Q 111.4 33.0 111.1 38.8 C 110.2 72.7 103.5 97.0 67.8 118.8 Q 64.0 121.0 60.2 118.8 C 24.5 97.0 17.8 72.7 16.9 38.8 Q 16.6 33.0 21.6 31.0 Z" fill="#3D216E"/>
+  <!-- Main Sculpted Shield Body -->
+  <path d="M 60.2 12.2 Q 64.0 10.0 67.8 12.2 L 106.4 26.8 Q 111.4 28.8 111.1 34.6 C 110.2 68.5 103.5 92.8 67.8 114.6 Q 64.0 116.8 60.2 114.6 C 24.5 92.8 17.8 68.5 16.9 34.6 Q 16.6 28.8 21.6 26.8 Z" fill="#764FB4"/>
+  <!-- Top-Left Luminous Chamfer Bevel -->
+  <path d="M 64.0 10.0 Q 62.0 10.6 60.2 12.2 L 21.6 26.8 Q 16.6 28.8 16.9 34.6 C 17.8 68.5 24.5 92.8 60.2 114.6 Q 62.1 115.8 64.0 116.8 L 64.0 106.5 C 34.2 88.2 26.8 67.2 25.8 39.2 Q 25.6 34.8 29.6 33.2 L 64.0 20.2 Z" fill="#BA98EE" opacity="0.52"/>
+  <!-- Right-Side Subtle Deep Bevel -->
+  <path d="M 64.0 10.0 Q 66.0 10.6 67.8 12.2 L 106.4 26.8 Q 111.4 28.8 111.1 34.6 C 110.2 68.5 103.5 92.8 67.8 114.6 Q 65.9 115.8 64.0 116.8 L 64.0 106.5 C 93.8 88.2 101.2 67.2 102.2 39.2 Q 102.4 34.8 98.4 33.2 L 64.0 20.2 Z" fill="#5A3794" opacity="0.34"/>
+  <!-- Specular Rim Glint (Top-Left Edge) -->
+  <path d="M 25.5 29.0 L 58.0 16.8" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" opacity="0.48"/>
+  <!-- Recessed Warm-Ivory Inner Medallion Plate -->
+  <path d="M 60.9 21.7 Q 64.0 19.9 67.1 21.7 L 98.3 33.5 Q 102.4 35.1 102.2 39.8 C 101.4 67.3 96.0 86.9 67.1 104.6 Q 64.0 106.4 60.9 104.6 C 32.0 86.9 26.6 67.3 25.8 39.8 Q 25.6 35.1 29.7 33.5 Z" fill="#F7F3FD"/>
+  <!-- Subtle Top Recessed Inner Shadow & Soft Plate Wash -->
+  <g clip-path="url(#sh_sessions_50_plate)">
+    <path d="M 60.9 25.7 Q 64.0 23.9 67.1 25.7 L 98.3 37.5 Q 102.4 39.1 102.2 43.8 C 101.4 71.3 96.0 90.9 67.1 108.6 Q 64.0 110.4 60.9 108.6 C 32.0 90.9 26.6 71.3 25.8 43.8 Q 25.6 39.1 29.7 37.5 Z" fill="#EAE0FA" opacity="0.55"/>
+    <path d="M 60.9 29.2 Q 64.0 27.4 67.1 29.2 L 98.3 41.0 Q 102.4 42.6 102.2 47.3 C 101.4 74.8 96.0 94.4 67.1 112.1 Q 64.0 113.9 60.9 112.1 C 32.0 94.4 26.6 74.8 25.8 47.3 Q 25.6 42.6 29.7 41.0 Z" fill="#F7F3FD"/>
+    <circle cx="64" cy="60" r="36" fill="#EAE0FA" opacity="0.28"/>
+  </g>
+  <path d="M 60.8 20.2 Q 64.0 18.3 67.2 20.2 L 99.6 32.4 Q 103.8 34.1 103.6 39.0 C 102.8 67.5 97.2 87.9 67.2 106.2 Q 64.0 108.0 60.8 106.2 C 30.8 87.9 25.2 67.5 24.4 39.0 Q 24.2 34.1 28.4 32.4 Z" fill="none" stroke="#EAB646" stroke-width="1.6" opacity="0.72"/>
+  <!-- Bespoke Minimalist Contour & Negative-Space Emblem -->
+  
+      <!-- Radiant warm-gold forge rays behind crystal -->
+      <path d="M 64 29 V 35 M 40 42 L 45 46 M 88 42 L 83 46 M 37 64 H 43 M 91 64 H 85" stroke="#EAB646" stroke-width="3.0" stroke-linecap="round"/>
+      <!-- Sculpted hexagonal crystal outer silhouette -->
+      <path d="M 64 36 L 82 50 L 79 77 L 64 90 L 49 77 L 46 50 Z" fill="#3A1E6B"/>
+      <!-- Geometric facet cuts (high-contrast cel + contour feel) -->
+      <path d="M 64 36 L 46 50 L 56 54 L 64 46 Z" fill="#C9B0F5"/>
+      <path d="M 64 36 L 82 50 L 72 54 L 64 46 Z" fill="#835AC7"/>
+      <path d="M 64 46 L 72 54 L 71 73 L 64 80 L 57 73 L 56 54 Z" fill="#835AC7"/>
+      <path d="M 64 46 L 72 54 L 56 54 Z" fill="#C9B0F5" opacity="0.72"/>
+      <!-- Crisp inner white/gold specular stroke -->
+      <path d="M 54 51 L 61 44" stroke="#F7F3FD" stroke-width="2.8" stroke-linecap="round"/>
+    
+  <!-- Elegant Pop-Out Accents -->
+  
+      <path d="M 64.0 8.4 Q 64.8 14.2 70.6 15.0 Q 64.8 15.8 64.0 21.6 Q 63.2 15.8 57.4 15.0 Q 63.2 14.2 64.0 8.4 Z" fill="#EAB646"/>
+      <path d="M 95.0 17.6 Q 95.5 21.5 99.4 22.0 Q 95.5 22.5 95.0 26.4 Q 94.5 22.5 90.6 22.0 Q 94.5 21.5 95.0 17.6 Z" fill="#EAB646"/>
+      <path d="M 33.0 17.6 Q 33.5 21.5 37.4 22.0 Q 33.5 22.5 33.0 26.4 Q 32.5 22.5 28.6 22.0 Q 32.5 21.5 33.0 17.6 Z" fill="#EAB646"/>
+    
+</svg>

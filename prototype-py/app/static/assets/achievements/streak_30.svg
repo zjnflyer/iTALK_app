@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256" fill="none">
+  <defs>
+    <clipPath id="sh_streak_30_plate">
+      <path d="M 60.9 21.7 Q 64.0 19.9 67.1 21.7 L 98.3 33.5 Q 102.4 35.1 102.2 39.8 C 101.4 67.3 96.0 86.9 67.1 104.6 Q 64.0 106.4 60.9 104.6 C 32.0 86.9 26.6 67.3 25.8 39.8 Q 25.6 35.1 29.7 33.5 Z"/>
+    </clipPath>
+  </defs>
+  <!-- 3D Extruded Bottom Rim Depth -->
+  <path d="M 60.2 16.4 Q 64.0 14.2 67.8 16.4 L 106.4 31.0 Q 111.4 33.0 111.1 38.8 C 110.2 72.7 103.5 97.0 67.8 118.8 Q 64.0 121.0 60.2 118.8 C 24.5 97.0 17.8 72.7 16.9 38.8 Q 16.6 33.0 21.6 31.0 Z" fill="#3D216E"/>
+  <!-- Main Sculpted Shield Body -->
+  <path d="M 60.2 12.2 Q 64.0 10.0 67.8 12.2 L 106.4 26.8 Q 111.4 28.8 111.1 34.6 C 110.2 68.5 103.5 92.8 67.8 114.6 Q 64.0 116.8 60.2 114.6 C 24.5 92.8 17.8 68.5 16.9 34.6 Q 16.6 28.8 21.6 26.8 Z" fill="#764FB4"/>
+  <!-- Top-Left Luminous Chamfer Bevel -->
+  <path d="M 64.0 10.0 Q 62.0 10.6 60.2 12.2 L 21.6 26.8 Q 16.6 28.8 16.9 34.6 C 17.8 68.5 24.5 92.8 60.2 114.6 Q 62.1 115.8 64.0 116.8 L 64.0 106.5 C 34.2 88.2 26.8 67.2 25.8 39.2 Q 25.6 34.8 29.6 33.2 L 64.0 20.2 Z" fill="#BA98EE" opacity="0.52"/>
+  <!-- Right-Side Subtle Deep Bevel -->
+  <path d="M 64.0 10.0 Q 66.0 10.6 67.8 12.2 L 106.4 26.8 Q 111.4 28.8 111.1 34.6 C 110.2 68.5 103.5 92.8 67.8 114.6 Q 65.9 115.8 64.0 116.8 L 64.0 106.5 C 93.8 88.2 101.2 67.2 102.2 39.2 Q 102.4 34.8 98.4 33.2 L 64.0 20.2 Z" fill="#5A3794" opacity="0.34"/>
+  <!-- Specular Rim Glint (Top-Left Edge) -->
+  <path d="M 25.5 29.0 L 58.0 16.8" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" opacity="0.48"/>
+  <!-- Recessed Warm-Ivory Inner Medallion Plate -->
+  <path d="M 60.9 21.7 Q 64.0 19.9 67.1 21.7 L 98.3 33.5 Q 102.4 35.1 102.2 39.8 C 101.4 67.3 96.0 86.9 67.1 104.6 Q 64.0 106.4 60.9 104.6 C 32.0 86.9 26.6 67.3 25.8 39.8 Q 25.6 35.1 29.7 33.5 Z" fill="#F7F3FD"/>
+  <!-- Subtle Top Recessed Inner Shadow & Soft Plate Wash -->
+  <g clip-path="url(#sh_streak_30_plate)">
+    <path d="M 60.9 25.7 Q 64.0 23.9 67.1 25.7 L 98.3 37.5 Q 102.4 39.1 102.2 43.8 C 101.4 71.3 96.0 90.9 67.1 108.6 Q 64.0 110.4 60.9 108.6 C 32.0 90.9 26.6 71.3 25.8 43.8 Q 25.6 39.1 29.7 37.5 Z" fill="#EAE0FA" opacity="0.55"/>
+    <path d="M 60.9 29.2 Q 64.0 27.4 67.1 29.2 L 98.3 41.0 Q 102.4 42.6 102.2 47.3 C 101.4 74.8 96.0 94.4 67.1 112.1 Q 64.0 113.9 60.9 112.1 C 32.0 94.4 26.6 74.8 25.8 47.3 Q 25.6 42.6 29.7 41.0 Z" fill="#F7F3FD"/>
+    <circle cx="64" cy="60" r="36" fill="#EAE0FA" opacity="0.28"/>
+  </g>
+  <path d="M 60.8 20.2 Q 64.0 18.3 67.2 20.2 L 99.6 32.4 Q 103.8 34.1 103.6 39.0 C 102.8 67.5 97.2 87.9 67.2 106.2 Q 64.0 108.0 60.8 106.2 C 30.8 87.9 25.2 67.5 24.4 39.0 Q 24.2 34.1 28.4 32.4 Z" fill="none" stroke="#EAB646" stroke-width="1.6" opacity="0.72"/>
+  <!-- Bespoke Minimalist Contour & Negative-Space Emblem -->
+  
+      <!-- Graceful left & right wreath stems -->
+      <path d="M 55 86 C 38 79 33 61 40 46 C 43 40 48 36 53 34" stroke="#3A1E6B" stroke-width="2.8" stroke-linecap="round"/>
+      <path d="M 73 86 C 90 79 95 61 88 46 C 85 40 80 36 75 34" stroke="#3A1E6B" stroke-width="2.8" stroke-linecap="round"/>
+      <!-- Sculpted organic teardrop laurel leaves (left side) -->
+      <path d="M 41 44 C 36 42 34 37 37 33 C 41 35 43 40 41 44 Z" fill="#835AC7"/>
+      <path d="M 37 56 C 31 55 29 50 32 45 C 36 48 39 52 37 56 Z" fill="#835AC7"/>
+      <path d="M 38 69 C 32 69 30 64 33 59 C 37 61 39 65 38 69 Z" fill="#835AC7"/>
+      <path d="M 45 80 C 39 81 36 77 38 72 C 43 74 46 76 45 80 Z" fill="#835AC7"/>
+      <!-- Sculpted organic teardrop laurel leaves (right side) -->
+      <path d="M 87 44 C 92 42 94 37 91 33 C 87 35 85 40 87 44 Z" fill="#835AC7"/>
+      <path d="M 91 56 C 97 55 99 50 96 45 C 92 48 89 52 91 56 Z" fill="#835AC7"/>
+      <path d="M 90 69 C 96 69 98 64 95 59 C 91 61 89 65 90 69 Z" fill="#835AC7"/>
+      <path d="M 83 80 C 89 81 92 77 90 72 C 85 74 82 76 83 80 Z" fill="#835AC7"/>
+      <!-- Eternal flame sculpted inside wreath -->
+      <path d="M 65.5 39 C 72 48 77 55 77 65 C 77 73 71.2 79 64 79 C 56.8 79 51 73 51 65 C 51 58 55 52 58.5 48 C 59 53 61 55 63.5 56 C 62 50 63 44 65.5 39 Z" fill="#3A1E6B"/>
+      <path d="M 64.5 56 C 67.5 60 69.5 63.5 69.5 67.5 A 5.5 5.5 0 1 1 58.5 67.5 C 58.5 63.5 61.5 60 64.5 56 Z" fill="#EAB646"/>
+      <!-- Warm gold bottom ribbon tie -->
+      <path d="M 56 87 L 64 82 L 72 87" stroke="#EAB646" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+    
+  <!-- Elegant Pop-Out Accents -->
+  
+      <path d="M 64.0 6.8 Q 64.9 13.1 71.2 14.0 Q 64.9 14.9 64.0 21.2 Q 63.1 14.9 56.8 14.0 Q 63.1 13.1 64.0 6.8 Z" fill="#EAB646"/>
+      <path d="M 32.0 17.8 Q 32.5 21.5 36.2 22.0 Q 32.5 22.5 32.0 26.2 Q 31.5 22.5 27.8 22.0 Q 31.5 21.5 32.0 17.8 Z" fill="#EAB646"/>
+      <path d="M 96.0 17.8 Q 96.5 21.5 100.2 22.0 Q 96.5 22.5 96.0 26.2 Q 95.5 22.5 91.8 22.0 Q 95.5 21.5 96.0 17.8 Z" fill="#EAB646"/>
+    
+</svg>

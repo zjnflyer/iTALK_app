@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256" fill="none">
+  <defs>
+    <clipPath id="sh_high_score_90_plate">
+      <path d="M 60.9 21.7 Q 64.0 19.9 67.1 21.7 L 98.3 33.5 Q 102.4 35.1 102.2 39.8 C 101.4 67.3 96.0 86.9 67.1 104.6 Q 64.0 106.4 60.9 104.6 C 32.0 86.9 26.6 67.3 25.8 39.8 Q 25.6 35.1 29.7 33.5 Z"/>
+    </clipPath>
+  </defs>
+  <!-- 3D Extruded Bottom Rim Depth -->
+  <path d="M 60.2 16.4 Q 64.0 14.2 67.8 16.4 L 106.4 31.0 Q 111.4 33.0 111.1 38.8 C 110.2 72.7 103.5 97.0 67.8 118.8 Q 64.0 121.0 60.2 118.8 C 24.5 97.0 17.8 72.7 16.9 38.8 Q 16.6 33.0 21.6 31.0 Z" fill="#784B07"/>
+  <!-- Main Sculpted Shield Body -->
+  <path d="M 60.2 12.2 Q 64.0 10.0 67.8 12.2 L 106.4 26.8 Q 111.4 28.8 111.1 34.6 C 110.2 68.5 103.5 92.8 67.8 114.6 Q 64.0 116.8 60.2 114.6 C 24.5 92.8 17.8 68.5 16.9 34.6 Q 16.6 28.8 21.6 26.8 Z" fill="#CE8D1E"/>
+  <!-- Top-Left Luminous Chamfer Bevel -->
+  <path d="M 64.0 10.0 Q 62.0 10.6 60.2 12.2 L 21.6 26.8 Q 16.6 28.8 16.9 34.6 C 17.8 68.5 24.5 92.8 60.2 114.6 Q 62.1 115.8 64.0 116.8 L 64.0 106.5 C 34.2 88.2 26.8 67.2 25.8 39.2 Q 25.6 34.8 29.6 33.2 L 64.0 20.2 Z" fill="#F6CA66" opacity="0.52"/>
+  <!-- Right-Side Subtle Deep Bevel -->
+  <path d="M 64.0 10.0 Q 66.0 10.6 67.8 12.2 L 106.4 26.8 Q 111.4 28.8 111.1 34.6 C 110.2 68.5 103.5 92.8 67.8 114.6 Q 65.9 115.8 64.0 116.8 L 64.0 106.5 C 93.8 88.2 101.2 67.2 102.2 39.2 Q 102.4 34.8 98.4 33.2 L 64.0 20.2 Z" fill="#A86D10" opacity="0.34"/>
+  <!-- Specular Rim Glint (Top-Left Edge) -->
+  <path d="M 25.5 29.0 L 58.0 16.8" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round" opacity="0.48"/>
+  <!-- Recessed Warm-Ivory Inner Medallion Plate -->
+  <path d="M 60.9 21.7 Q 64.0 19.9 67.1 21.7 L 98.3 33.5 Q 102.4 35.1 102.2 39.8 C 101.4 67.3 96.0 86.9 67.1 104.6 Q 64.0 106.4 60.9 104.6 C 32.0 86.9 26.6 67.3 25.8 39.8 Q 25.6 35.1 29.7 33.5 Z" fill="#FDF8EC"/>
+  <!-- Subtle Top Recessed Inner Shadow & Soft Plate Wash -->
+  <g clip-path="url(#sh_high_score_90_plate)">
+    <path d="M 60.9 25.7 Q 64.0 23.9 67.1 25.7 L 98.3 37.5 Q 102.4 39.1 102.2 43.8 C 101.4 71.3 96.0 90.9 67.1 108.6 Q 64.0 110.4 60.9 108.6 C 32.0 90.9 26.6 71.3 25.8 43.8 Q 25.6 39.1 29.7 37.5 Z" fill="#F8E9C5" opacity="0.55"/>
+    <path d="M 60.9 29.2 Q 64.0 27.4 67.1 29.2 L 98.3 41.0 Q 102.4 42.6 102.2 47.3 C 101.4 74.8 96.0 94.4 67.1 112.1 Q 64.0 113.9 60.9 112.1 C 32.0 94.4 26.6 74.8 25.8 47.3 Q 25.6 42.6 29.7 41.0 Z" fill="#FDF8EC"/>
+    <circle cx="64" cy="60" r="36" fill="#F8E9C5" opacity="0.28"/>
+  </g>
+  <path d="M 60.8 20.2 Q 64.0 18.3 67.2 20.2 L 99.6 32.4 Q 103.8 34.1 103.6 39.0 C 102.8 67.5 97.2 87.9 67.2 106.2 Q 64.0 108.0 60.8 106.2 C 30.8 87.9 25.2 67.5 24.4 39.0 Q 24.2 34.1 28.4 32.4 Z" fill="none" stroke="#F6CA66" stroke-width="1.3" opacity="0.78"/>
+  <!-- Bespoke Minimalist Contour & Negative-Space Emblem -->
+  
+      <!-- Delicate symmetrical laurel arcs embracing trophy -->
+      <path d="M 41 79 C 33 68 33 53 41 42" stroke="#D49322" stroke-width="3.0" stroke-linecap="round"/>
+      <path d="M 87 79 C 95 68 95 53 87 42" stroke="#D49322" stroke-width="3.0" stroke-linecap="round"/>
+      <!-- Tiny laurel leaves -->
+      <path d="M 35 62 L 40 59 M 36 52 L 41 51 M 93 62 L 88 59 M 92 52 L 87 51" stroke="#D49322" stroke-width="2.6" stroke-linecap="round"/>
+      <!-- Twin graceful goblet handles -->
+      <path d="M 48 44 H 41 C 41 55 46 61 52 62" stroke="#6E4204" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M 80 44 H 87 C 87 55 82 61 76 62" stroke="#6E4204" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+      <!-- Sculpted chalice cup -->
+      <path d="M 48 39 H 80 V 55 C 80 64.5 73 71 64 71 C 55 71 48 64.5 48 55 Z" fill="#6E4204"/>
+      <!-- Negative-space cup highlight & inner star -->
+      <path d="M 54 45 V 55 C 54 59 56 62 59 64" stroke="#FDF8EC" stroke-width="2.6" stroke-linecap="round"/>
+      <!-- Pedestal stem & base -->
+      <path d="M 64 71 V 83 M 52 86 C 56 82 72 82 76 86 Z" fill="#6E4204" stroke="#6E4204" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+    
+  <!-- Elegant Pop-Out Accents -->
+  
+      <path d="M 64.0 10.2 Q 64.7 15.3 69.8 16.0 Q 64.7 16.7 64.0 21.8 Q 63.3 16.7 58.2 16.0 Q 63.3 15.3 64.0 10.2 Z" fill="#E5A733"/>
+      <path d="M 89.0 20.4 Q 89.4 23.6 92.6 24.0 Q 89.4 24.4 89.0 27.6 Q 88.6 24.4 85.4 24.0 Q 88.6 23.6 89.0 20.4 Z" fill="#F6CA66"/>
+      <path d="M 39.0 20.4 Q 39.4 23.6 42.6 24.0 Q 39.4 24.4 39.0 27.6 Q 38.6 24.4 35.4 24.0 Q 38.6 23.6 39.0 20.4 Z" fill="#F6CA66"/>
+    
+</svg>

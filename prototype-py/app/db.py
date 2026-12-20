@@ -28,6 +28,7 @@ SHIELD_START_GIFT = 1
 SHIELD_MAX = 2
 SHIELD_PRICE = 5
 ENERGY_PRICE_PER_POINT = 1
+VALID_PRACTICE_LANGUAGES = ("zh", "random", "en")
 
 
 def compute_ability_metrics(
@@ -58,9 +59,10 @@ def _ensure_profile(conn: sqlite3.Connection, user_id: str, today: date | None =
         INSERT OR IGNORE INTO profiles (
           id, nickname, current_streak, longest_streak, streak_freeze_left,
           xp_agility, xp_structure, xp_composure, quota_reset_date,
-          amethysts, energy, energy_reset_date, ability_reward_level, streak_protected_date
+          amethysts, energy, energy_reset_date, ability_reward_level, streak_protected_date,
+          practice_language
         )
-        VALUES (?, ?, 0, 0, ?, 0, 0, 0, ?, ?, ?, ?, 1, NULL)
+        VALUES (?, ?, 0, 0, ?, 0, 0, 0, ?, ?, ?, ?, 1, NULL, 'zh')
         """,
         (
             user_id,
@@ -111,6 +113,8 @@ def init_db() -> None:
               energy_reset_date TEXT,
               ability_reward_level INT DEFAULT 1,
               streak_protected_date TEXT,
+              practice_language TEXT DEFAULT 'zh',
+              best_twister_3rep_s REAL,
               created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
 
@@ -181,6 +185,8 @@ def init_db() -> None:
             ("energy_reset_date", "ALTER TABLE profiles ADD COLUMN energy_reset_date TEXT"),
             ("ability_reward_level", "ALTER TABLE profiles ADD COLUMN ability_reward_level INT DEFAULT 1"),
             ("streak_protected_date", "ALTER TABLE profiles ADD COLUMN streak_protected_date TEXT"),
+            ("practice_language", "ALTER TABLE profiles ADD COLUMN practice_language TEXT DEFAULT 'zh'"),
+            ("best_twister_3rep_s", "ALTER TABLE profiles ADD COLUMN best_twister_3rep_s REAL"),
         ]
         migrated_any = False
         for col_name, ddl in migrations:
@@ -191,7 +197,7 @@ def init_db() -> None:
         today_str = date.today().isoformat()
         if migrated_any:
             rows = conn.execute(
-                "SELECT id, xp_agility, xp_structure, xp_composure, amethysts, energy, energy_reset_date, ability_reward_level, streak_freeze_left FROM profiles"
+                "SELECT id, xp_agility, xp_structure, xp_composure, amethysts, energy, energy_reset_date, ability_reward_level, streak_freeze_left, practice_language FROM profiles"
             ).fetchall()
             for r in rows:
                 ab = compute_ability_metrics(r["xp_agility"], r["xp_structure"], r["xp_composure"])
@@ -202,7 +208,8 @@ def init_db() -> None:
                         energy = COALESCE(energy, ?),
                         energy_reset_date = COALESCE(energy_reset_date, ?),
                         ability_reward_level = COALESCE(ability_reward_level, ?),
-                        streak_freeze_left = MIN(?, MAX(0, COALESCE(streak_freeze_left, ?)))
+                        streak_freeze_left = MIN(?, MAX(0, COALESCE(streak_freeze_left, ?))),
+                        practice_language = COALESCE(practice_language, 'zh')
                     WHERE id = ?
                     """,
                     (
@@ -259,6 +266,8 @@ def _reconcile_daily_state(
     )
     if p.get("ability_reward_level") is None:
         updates["ability_reward_level"] = ab["ability_int"]
+    if p.get("practice_language") not in VALID_PRACTICE_LANGUAGES:
+        updates["practice_language"] = "zh"
 
     # 3. Automatic Streak Shield protection for missed full days before today
     streak = int(p.get("current_streak") or 0)
@@ -370,6 +379,8 @@ def _enrich_profile(
     profile["ability_int"] = ab["ability_int"]
     profile["next_ability_int"] = ab["next_ability_int"]
     profile["ability_progress"] = ab["ability_progress"]
+    lang_val = profile.get("practice_language")
+    profile["practice_language"] = lang_val if lang_val in VALID_PRACTICE_LANGUAGES else "zh"
     profile["levels"] = {
         "agility": _xp_to_level(profile["xp_agility"]),
         "structure": _xp_to_level(profile["xp_structure"]),
@@ -388,6 +399,27 @@ def get_profile(
         profile = _reconcile_daily_state(conn, user_id, today=today)
         conn.commit()
         return _enrich_profile(conn, profile, user_id, today=today)
+
+
+def update_user_settings(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    practice_language: str | None = None,
+) -> dict[str, Any]:
+    """Update persisted user preferences (currently practice_language: zh | random | en)."""
+    init_db()
+    if practice_language is not None:
+        norm = str(practice_language).strip().lower()
+        if norm not in VALID_PRACTICE_LANGUAGES:
+            raise ValueError(f"不支持的练习语言选项：{practice_language}")
+        with get_conn() as conn:
+            _reconcile_daily_state(conn, user_id)
+            conn.execute(
+                "UPDATE profiles SET practice_language = ? WHERE id = ?",
+                (norm, user_id),
+            )
+            conn.commit()
+    return get_profile(user_id)
 
 
 def list_shop_items(
@@ -1006,7 +1038,9 @@ def reset_local_data(
                 amethysts = ?,
                 energy = ?,
                 energy_reset_date = ?,
-                ability_reward_level = 1
+                ability_reward_level = 1,
+                practice_language = 'zh',
+                best_twister_3rep_s = NULL
             WHERE id = ?
             """,
             (
@@ -1031,46 +1065,679 @@ def reset_local_data(
 
 
 # =========================================================================
-# WARM-UP XP & MVP ACHIEVEMENT MILESTONES
+# WARM-UP XP & DUOLINGO-STYLE 28-ACHIEVEMENT TREE (5 BRANCHES · 28 NODES)
 # =========================================================================
 
-ACHIEVEMENT_CATALOG: list[dict[str, str]] = [
+ACHIEVEMENT_BRANCHES: list[dict[str, str]] = [
+    {
+        "key": "streak",
+        "title": "习惯连胜",
+        "subtitle": "每天三分钟，把表达炼成肌肉记忆",
+        "icon": "flame",
+    },
+    {
+        "key": "fluency",
+        "title": "气场流畅",
+        "subtitle": "戒除自我贬低，用停顿取代口头禅",
+        "icon": "shield",
+    },
+    {
+        "key": "mastery",
+        "title": "巅峰表现",
+        "subtitle": "结论先行，追求结构与气场的高光输出",
+        "icon": "trophy",
+    },
+    {
+        "key": "arena",
+        "title": "实战图鉴",
+        "subtitle": "解锁全题型、绕口令竞速与高压控场，双语游刃有余",
+        "icon": "layers",
+    },
+    {
+        "key": "growth",
+        "title": "自省精进",
+        "subtitle": "坚持微自省与长期沉淀，完成表达重塑",
+        "icon": "sparkles",
+    },
+]
+
+TIER_TONE_MAP: dict[int, str] = {
+    1: "sage",      # T1 入门 -> 绿
+    2: "slate",     # T2 进阶 -> 蓝
+    3: "ochre",     # T3 精通 -> 金
+    4: "amethyst",  # T4 传奇 -> 紫
+}
+
+ACHIEVEMENT_CATALOG: list[dict[str, Any]] = [
+    # --- Branch 1: 习惯连胜 (Habit & Streak · 5) ---
     {
         "key": "first_loop",
+        "branch": "streak",
+        "branch_label": "习惯连胜",
+        "tier": 1,
+        "prereq": None,
         "title": "初次开口",
         "desc": "完成首次 3 分钟即兴表达闭环",
         "icon": "sparkles",
-        "tone": "accent",
+        "tone": "sage",
+        "badge_tag": None,
+        "target": 1,
+        "unit": "场",
     },
     {
+        "key": "streak_3",
+        "branch": "streak",
+        "branch_label": "习惯连胜",
+        "tier": 2,
+        "prereq": "first_loop",
+        "title": "三日连胜",
+        "desc": "连续 3 天完成每日 3 分钟打卡",
+        "icon": "flame",
+        "tone": "slate",
+        "badge_tag": "3",
+        "target": 3,
+        "unit": "天",
+    },
+    {
+        "key": "streak_7",
+        "branch": "streak",
+        "branch_label": "习惯连胜",
+        "tier": 3,
+        "prereq": "streak_3",
+        "title": "七日习惯养成",
+        "desc": "连续 7 天完成每日 3 分钟打卡",
+        "icon": "flame",
+        "tone": "ochre",
+        "badge_tag": "7",
+        "target": 7,
+        "unit": "天",
+    },
+    {
+        "key": "streak_14",
+        "branch": "streak",
+        "branch_label": "习惯连胜",
+        "tier": 3,
+        "prereq": "streak_7",
+        "title": "双周铁人",
+        "desc": "连续 14 天完成每日 3 分钟打卡",
+        "icon": "flame",
+        "tone": "ochre",
+        "badge_tag": "14",
+        "target": 14,
+        "unit": "天",
+    },
+    {
+        "key": "streak_30",
+        "branch": "streak",
+        "branch_label": "习惯连胜",
+        "tier": 4,
+        "prereq": "streak_14",
+        "title": "月度常青",
+        "desc": "连续 30 天完成每日 3 分钟打卡",
+        "icon": "trophy",
+        "tone": "amethyst",
+        "badge_tag": "30",
+        "target": 30,
+        "unit": "天",
+    },
+    # --- Branch 2: 气场流畅 (Presence & Fluency · 5) ---
+    {
         "key": "zero_apology",
+        "branch": "fluency",
+        "branch_label": "气场流畅",
+        "tier": 1,
+        "prereq": None,
         "title": "气场全开",
         "desc": "单场实战零「预先道歉」红牌",
         "icon": "shield",
         "tone": "sage",
+        "badge_tag": None,
+        "target": 1,
+        "unit": "场",
+    },
+    {
+        "key": "zero_apology_5",
+        "branch": "fluency",
+        "branch_label": "气场流畅",
+        "tier": 2,
+        "prereq": "zero_apology",
+        "title": "笃定开场",
+        "desc": "累计 5 场实战零「预先道歉」红牌",
+        "icon": "shield",
+        "tone": "slate",
+        "badge_tag": "5",
+        "target": 5,
+        "unit": "场",
+    },
+    {
+        "key": "zero_filler",
+        "branch": "fluency",
+        "branch_label": "气场流畅",
+        "tier": 2,
+        "prereq": "zero_apology",
+        "title": "纯净表达",
+        "desc": "单场实战口语填充词为 0 次",
+        "icon": "wind",
+        "tone": "slate",
+        "badge_tag": "0",
+        "target": 1,
+        "unit": "场",
+    },
+    {
+        "key": "breath_master",
+        "branch": "fluency",
+        "branch_label": "气场流畅",
+        "tier": 3,
+        "prereq": "zero_filler",
+        "title": "呼吸节拍师",
+        "desc": "累计 5 场达成自然句间停顿节奏",
+        "icon": "wind",
+        "tone": "ochre",
+        "badge_tag": "5",
+        "target": 5,
+        "unit": "场",
+    },
+    {
+        "key": "vocal_charm",
+        "branch": "fluency",
+        "branch_label": "气场流畅",
+        "tier": 3,
+        "prereq": "breath_master",
+        "title": "声音感染力",
+        "desc": "单场声音活力 ≥ 90 分且语调有起伏",
+        "icon": "activity",
+        "tone": "ochre",
+        "badge_tag": "90+",
+        "target": 1,
+        "unit": "场",
+    },
+    # --- Branch 3: 巅峰表现 (Structure & Mastery · 5) ---
+    {
+        "key": "bluf_ace",
+        "branch": "mastery",
+        "branch_label": "巅峰表现",
+        "tier": 1,
+        "prereq": None,
+        "title": "结论先行",
+        "desc": "单场前 10 秒直接切题且结构分 ≥ 80",
+        "icon": "target",
+        "tone": "sage",
+        "badge_tag": None,
+        "target": 1,
+        "unit": "场",
     },
     {
         "key": "high_score_85",
+        "branch": "mastery",
+        "branch_label": "巅峰表现",
+        "tier": 2,
+        "prereq": "bluf_ace",
         "title": "高光时刻",
         "desc": "单场实战四维均分达到 85 分以上",
         "icon": "activity",
-        "tone": "ochre",
+        "tone": "slate",
+        "badge_tag": "85",
+        "target": 85,
+        "unit": "分",
     },
     {
-        "key": "streak_3",
-        "title": "三日连胜",
-        "desc": "连续 3 天完成每日 3 分钟打卡",
-        "icon": "flame",
+        "key": "high_score_90",
+        "branch": "mastery",
+        "branch_label": "巅峰表现",
+        "tier": 3,
+        "prereq": "high_score_85",
+        "title": "卓越表达",
+        "desc": "单场实战四维均分达到 90 分以上",
+        "icon": "trophy",
         "tone": "ochre",
+        "badge_tag": "90",
+        "target": 90,
+        "unit": "分",
     },
     {
-        "key": "streak_7",
-        "title": "七日习惯养成",
-        "desc": "连续 7 天完成每日 3 分钟打卡",
-        "icon": "flame",
-        "tone": "accent",
+        "key": "perfect_quad",
+        "branch": "mastery",
+        "branch_label": "巅峰表现",
+        "tier": 4,
+        "prereq": "high_score_90",
+        "title": "全能四维",
+        "desc": "单场流畅、结构、气场、活力全部 ≥ 85 分",
+        "icon": "trophy",
+        "tone": "amethyst",
+        "badge_tag": None,
+        "target": 1,
+        "unit": "场",
+    },
+    {
+        "key": "ability_lv2",
+        "branch": "mastery",
+        "branch_label": "巅峰表现",
+        "tier": 2,
+        "prereq": "high_score_85",
+        "title": "初阶跃升",
+        "desc": "即席能力值首次跃升至 2.0",
+        "icon": "bolt",
+        "tone": "slate",
+        "badge_tag": "2.0",
+        "target": 2.0,
+        "unit": "级",
+    },
+    # --- Branch 4: 实战图鉴 (Arena, Speed-Run & Exploration · 8) ---
+    {
+        "key": "warmup_all",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 2,
+        "prereq": None,
+        "title": "热身全能",
+        "desc": "集齐全部 3 种 30 秒破冰热身训练",
+        "icon": "mouth",
+        "tone": "slate",
+        "badge_tag": "3",
+        "target": 3,
+        "unit": "种",
+    },
+    {
+        "key": "practice_all",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 3,
+        "prereq": "warmup_all",
+        "title": "实战全图鉴",
+        "desc": "集齐全部 5 种 90 秒即兴实战科目",
+        "icon": "layers",
+        "tone": "ochre",
+        "badge_tag": "5",
+        "target": 5,
+        "unit": "种",
+    },
+    {
+        "key": "twist_ace",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 2,
+        "prereq": None,
+        "title": "临危不乱",
+        "desc": "成功通过「突发词无缝接入」实战",
+        "icon": "bolt",
+        "tone": "slate",
+        "badge_tag": None,
+        "target": 1,
+        "unit": "场",
+    },
+    {
+        "key": "reclaim_ace",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 3,
+        "prereq": "twist_ace",
+        "title": "控场大师",
+        "desc": "成功接住「AI 打断控场对练」实战",
+        "icon": "messageAlert",
+        "tone": "ochre",
+        "badge_tag": None,
+        "target": 1,
+        "unit": "场",
+    },
+    {
+        "key": "bilingual_speaker",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 3,
+        "prereq": "practice_all",
+        "title": "双语即席",
+        "desc": "分别完成中文与英文 90 秒即兴实战",
+        "icon": "cube",
+        "tone": "ochre",
+        "badge_tag": "中/EN",
+        "target": 2,
+        "unit": "语",
+    },
+    {
+        "key": "twister_adept",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 2,
+        "prereq": "warmup_all",
+        "title": "绕口令能手",
+        "desc": "10 秒内念完 3 遍绕口令，且准确率 ≥ 99%",
+        "icon": "mouth",
+        "tone": "slate",
+        "badge_tag": "10s",
+        "comparison": "lte",
+        "target": 10.0,
+        "unit": "秒",
+    },
+    {
+        "key": "twister_pro",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 3,
+        "prereq": "twister_adept",
+        "title": "绕口令高手",
+        "desc": "7 秒内念完 3 遍绕口令，且准确率 ≥ 99%",
+        "icon": "mouth",
+        "tone": "ochre",
+        "badge_tag": "7s",
+        "comparison": "lte",
+        "target": 7.0,
+        "unit": "秒",
+    },
+    {
+        "key": "twister_master",
+        "branch": "arena",
+        "branch_label": "实战图鉴",
+        "tier": 4,
+        "prereq": "twister_pro",
+        "title": "绕口令大师",
+        "desc": "5 秒内念完 3 遍绕口令，且准确率 ≥ 99%",
+        "icon": "trophy",
+        "tone": "amethyst",
+        "badge_tag": "5s",
+        "comparison": "lte",
+        "target": 5.0,
+        "unit": "秒",
+    },
+    # --- Branch 5: 自省精进 (Reflection & Milestones · 5) ---
+    {
+        "key": "sessions_5",
+        "branch": "growth",
+        "branch_label": "自省精进",
+        "tier": 1,
+        "prereq": None,
+        "title": "渐入佳境",
+        "desc": "累计完成 5 场完整 3 分钟即兴闭环",
+        "icon": "sparkles",
+        "tone": "sage",
+        "badge_tag": "5",
+        "target": 5,
+        "unit": "场",
+    },
+    {
+        "key": "sessions_20",
+        "branch": "growth",
+        "branch_label": "自省精进",
+        "tier": 2,
+        "prereq": "sessions_5",
+        "title": "开口达人",
+        "desc": "累计完成 20 场完整 3 分钟即兴闭环",
+        "icon": "heart",
+        "tone": "slate",
+        "badge_tag": "20",
+        "target": 20,
+        "unit": "场",
+    },
+    {
+        "key": "sessions_50",
+        "branch": "growth",
+        "branch_label": "自省精进",
+        "tier": 4,
+        "prereq": "sessions_20",
+        "title": "百炼成钢",
+        "desc": "累计完成 50 场完整 3 分钟即兴闭环",
+        "icon": "trophy",
+        "tone": "amethyst",
+        "badge_tag": "50",
+        "target": 50,
+        "unit": "场",
+    },
+    {
+        "key": "reflect_10",
+        "branch": "growth",
+        "branch_label": "自省精进",
+        "tier": 2,
+        "prereq": "sessions_5",
+        "title": "元认知觉察",
+        "desc": "累计保存 10 条练习微自省记录",
+        "icon": "pen",
+        "tone": "slate",
+        "badge_tag": "10",
+        "target": 10,
+        "unit": "条",
+    },
+    {
+        "key": "ability_lv5",
+        "branch": "growth",
+        "branch_label": "自省精进",
+        "tier": 4,
+        "prereq": "ability_lv2",
+        "title": "即席宗师",
+        "desc": "即席能力值达到 5.0 里程碑",
+        "icon": "trophy",
+        "tone": "amethyst",
+        "badge_tag": "5.0",
+        "target": 5.0,
+        "unit": "级",
     },
 ]
+
+
+def record_twister_3rep_best(
+    completion_s: float,
+    *,
+    user_id: str = DEFAULT_USER_ID,
+) -> float | None:
+    """Persist fastest verified 3-rep >=99% M02 tongue-twister completion time (seconds)."""
+    val = round(float(completion_s), 2)
+    if val <= 0:
+        return None
+    init_db()
+    with get_conn() as conn:
+        p = _reconcile_daily_state(conn, user_id)
+        existing = p.get("best_twister_3rep_s")
+        best = val if existing is None or float(existing) <= 0 else min(float(existing), val)
+        conn.execute(
+            "UPDATE profiles SET best_twister_3rep_s = ? WHERE id = ?",
+            (round(best, 2), user_id),
+        )
+        conn.commit()
+    return round(best, 2)
+
+
+def _compute_achievement_stats(
+    conn: sqlite3.Connection,
+    user_id: str,
+    profile: dict[str, Any],
+) -> dict[str, Any]:
+    """Aggregate all historical & profile facts needed to score and track all 28 achievements."""
+    rows = conn.execute(
+        """
+        SELECT warmup_type, warmup_metrics, practice_type, acoustic_summary, ai_feedback,
+               reflection_good, reflection_next_focus
+        FROM practice_sessions
+        WHERE user_id = ?
+        """,
+        (user_id,),
+    ).fetchall()
+
+    total_sessions = len(rows)
+    zero_apology_sessions = 0
+    zero_filler_sessions = 0
+    good_pause_sessions = 0
+    vocal_charm_sessions = 0
+    bluf_ace_sessions = 0
+    max_avg_score = 0.0
+    perfect_quad_sessions = 0
+    distinct_warmups: set[str] = set()
+    distinct_practices: set[str] = set()
+    m10_passed = 0
+    m19_passed = 0
+    distinct_languages: set[str] = set()
+    reflections_count = 0
+
+    best_twister_3rep_s: float | None = None
+    prof_tw = profile.get("best_twister_3rep_s")
+    if prof_tw is not None:
+        try:
+            f_tw = float(prof_tw)
+            if f_tw > 0:
+                best_twister_3rep_s = f_tw
+        except (TypeError, ValueError):
+            pass
+
+    for r in rows:
+        w_type = (r["warmup_type"] or "").upper()
+        if w_type in ("M01", "M24", "M02"):
+            distinct_warmups.add(w_type)
+        p_type = (r["practice_type"] or "").upper()
+        if p_type in ("M06", "M07", "M09", "M10", "M19"):
+            distinct_practices.add(p_type)
+
+        if w_type == "M02" and r["warmup_metrics"]:
+            try:
+                wm = json.loads(r["warmup_metrics"]) if isinstance(r["warmup_metrics"], str) else r["warmup_metrics"]
+            except json.JSONDecodeError:
+                wm = {}
+            if isinstance(wm, dict):
+                reps = int(wm.get("estimated_reps") or 0)
+                acc = float(wm.get("accuracy_pct") or 0.0)
+                cand = wm.get("speech_span_s") or wm.get("completion_s") or wm.get("duration_s")
+                if reps >= 3 and acc >= 99.0 and cand is not None:
+                    try:
+                        cand_s = float(cand)
+                        if cand_s > 0:
+                            best_twister_3rep_s = (
+                                cand_s if best_twister_3rep_s is None else min(best_twister_3rep_s, cand_s)
+                            )
+                    except (TypeError, ValueError):
+                        pass
+
+        try:
+            ac = json.loads(r["acoustic_summary"] or "{}") if isinstance(r["acoustic_summary"], str) else (r["acoustic_summary"] or {})
+        except json.JSONDecodeError:
+            ac = {}
+        try:
+            fb = json.loads(r["ai_feedback"] or "{}") if isinstance(r["ai_feedback"], str) else (r["ai_feedback"] or {})
+        except json.JSONDecodeError:
+            fb = {}
+
+        alert = fb.get("pre_apology_alert") or {}
+        if not alert.get("triggered"):
+            zero_apology_sessions += 1
+
+        if "filler_words_count" in ac and int(ac.get("filler_words_count") or 0) == 0:
+            dur_s = float(ac.get("duration_s") or ac.get("effective_speech_s") or 0)
+            if dur_s >= 2.0 or int(ac.get("word_count") or 0) >= 6:
+                zero_filler_sessions += 1
+
+        valid_pauses = int(ac.get("valid_pause_count") or 0)
+        pause_ratio = float(ac.get("valid_pause_ratio") or 0.0)
+        if valid_pauses >= 2 and 0.05 <= pause_ratio <= 0.25:
+            good_pause_sessions += 1
+
+        scores = fb.get("scores") or {}
+        vals = [int(scores.get(k) or 0) for k in ("fluency", "structure", "presence", "vocal_energy")]
+        if any(vals):
+            avg_s = sum(vals) / 4.0
+            if avg_s > max_avg_score:
+                max_avg_score = avg_s
+            if all(v >= 85 for v in vals):
+                perfect_quad_sessions += 1
+
+        if int(scores.get("vocal_energy") or 0) >= 90 and ac.get("pitch_variation_level") == "balanced":
+            vocal_charm_sessions += 1
+
+        struct = fb.get("structure_check") or {}
+        if struct.get("bluf_first_10s") and int(scores.get("structure") or 0) >= 80:
+            bluf_ace_sessions += 1
+
+        special = fb.get("special_mode_check") or {}
+        if p_type == "M10" and special.get("passed"):
+            m10_passed += 1
+        if p_type == "M19" and special.get("passed"):
+            m19_passed += 1
+
+        lang = (ac.get("language") or "").lower()
+        if lang in ("zh", "en"):
+            distinct_languages.add(lang)
+
+        if (r["reflection_good"] or "").strip() or (r["reflection_next_focus"] or "").strip():
+            reflections_count += 1
+
+    best_streak = max(int(profile.get("current_streak") or 0), int(profile.get("longest_streak") or 0))
+    ability_score = float(profile.get("ability_score") or 1.0)
+
+    return {
+        "total_sessions": total_sessions,
+        "best_streak": best_streak,
+        "zero_apology_sessions": zero_apology_sessions,
+        "zero_filler_sessions": zero_filler_sessions,
+        "good_pause_sessions": good_pause_sessions,
+        "vocal_charm_sessions": vocal_charm_sessions,
+        "bluf_ace_sessions": bluf_ace_sessions,
+        "max_avg_score": max_avg_score,
+        "perfect_quad_sessions": perfect_quad_sessions,
+        "ability_score": ability_score,
+        "distinct_warmups": len(distinct_warmups),
+        "distinct_practices": len(distinct_practices),
+        "m10_passed": m10_passed,
+        "m19_passed": m19_passed,
+        "distinct_languages": len(distinct_languages),
+        "best_twister_3rep_s": round(best_twister_3rep_s, 2) if best_twister_3rep_s is not None else None,
+        "reflections_count": reflections_count,
+    }
+
+
+def _evaluate_achievement_progress(
+    key: str,
+    stats: dict[str, Any],
+    target: int | float,
+) -> tuple[bool, int | float | None, int]:
+    """Return (qualified, progress_current, progress_pct) for a given achievement key."""
+    if key in ("twister_adept", "twister_pro", "twister_master"):
+        best_s = stats.get("best_twister_3rep_s")
+        if best_s is None or float(best_s) <= 0:
+            return False, None, 0
+        best_val = round(float(best_s), 2)
+        if best_val <= float(target) + 1e-9:
+            return True, best_val, 100
+        pct = int(round(max(5.0, min(99.0, (float(target) / best_val) * 100.0))))
+        return False, best_val, pct
+
+    stat_map: dict[str, int | float] = {
+        "first_loop": stats["total_sessions"],
+        "streak_3": stats["best_streak"],
+        "streak_7": stats["best_streak"],
+        "streak_14": stats["best_streak"],
+        "streak_30": stats["best_streak"],
+        "zero_apology": stats["zero_apology_sessions"],
+        "zero_apology_5": stats["zero_apology_sessions"],
+        "zero_filler": stats["zero_filler_sessions"],
+        "breath_master": stats["good_pause_sessions"],
+        "vocal_charm": stats["vocal_charm_sessions"],
+        "bluf_ace": stats["bluf_ace_sessions"],
+        "high_score_85": stats["max_avg_score"],
+        "high_score_90": stats["max_avg_score"],
+        "perfect_quad": stats["perfect_quad_sessions"],
+        "ability_lv2": stats["ability_score"],
+        "warmup_all": stats["distinct_warmups"],
+        "practice_all": stats["distinct_practices"],
+        "twist_ace": stats["m10_passed"],
+        "reclaim_ace": stats["m19_passed"],
+        "bilingual_speaker": stats["distinct_languages"],
+        "sessions_5": stats["total_sessions"],
+        "sessions_20": stats["total_sessions"],
+        "sessions_50": stats["total_sessions"],
+        "reflect_10": stats["reflections_count"],
+        "ability_lv5": stats["ability_score"],
+    }
+    raw = stat_map.get(key, 0)
+    qualified = raw >= target
+
+    if key in ("ability_lv2", "ability_lv5"):
+        span = max(0.1, float(target) - 1.0)
+        pct = int(round(max(0.0, min(1.0, (float(raw) - 1.0) / span)) * 100))
+        cur: int | float = round(min(float(raw), float(target)), 1)
+        return qualified, cur, pct
+
+    if key in ("high_score_85", "high_score_90"):
+        pct = int(round(max(0.0, min(1.0, float(raw) / float(target))) * 100))
+        cur = min(int(round(float(raw))), int(target))
+        return qualified, cur, pct
+
+    pct = int(round(max(0.0, min(1.0, float(raw) / max(1.0, float(target)))) * 100))
+    cur = min(int(raw), int(target))
+    return qualified, cur, pct
 
 
 def award_warmup_xp(
@@ -1109,67 +1776,71 @@ def award_warmup_xp(
     }
 
 
-def list_achievements(user_id: str = DEFAULT_USER_ID) -> list[dict[str, Any]]:
+def list_achievements(
+    user_id: str = DEFAULT_USER_ID,
+    *,
+    profile: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     init_db()
+    prof = profile if profile is not None else get_profile(user_id)
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT achievement_key, unlocked_at FROM user_achievements WHERE user_id = ?",
             (user_id,),
         ).fetchall()
+        stats = _compute_achievement_stats(conn, user_id, prof)
     unlocked_map = {r["achievement_key"]: r["unlocked_at"] for r in rows}
-    return [
-        {
-            **item,
-            "unlocked": item["key"] in unlocked_map,
-            "unlocked_at": unlocked_map.get(item["key"]),
-        }
-        for item in ACHIEVEMENT_CATALOG
-    ]
+    items: list[dict[str, Any]] = []
+    for item in ACHIEVEMENT_CATALOG:
+        key = item["key"]
+        is_unlocked = key in unlocked_map
+        _, cur, pct = _evaluate_achievement_progress(key, stats, item["target"])
+        if is_unlocked:
+            if item.get("comparison") == "lte":
+                cur = cur if cur is not None else item["target"]
+            else:
+                cur = item["target"]
+            pct = 100
+        items.append(
+            {
+                **item,
+                "tone": TIER_TONE_MAP.get(int(item.get("tier") or 1), item.get("tone") or "sage"),
+                "icon_url": f"/static/assets/achievements/{key}.svg",
+                "unlocked": is_unlocked,
+                "unlocked_at": unlocked_map.get(key),
+                "progress_current": cur,
+                "progress_target": item["target"],
+                "progress_pct": pct,
+            }
+        )
+    return items
 
 
 def evaluate_and_unlock_achievements(
-    session_id: str,
+    session_id: str | None = None,
     user_id: str = DEFAULT_USER_ID,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Check milestone criteria after a practice + reflection and persist newly unlocked achievements."""
+    """Check all 28 tree milestones after a practice/warmup and persist newly unlocked achievements."""
+    del session_id  # Evaluated holistically across all user sessions + current profile
     init_db()
     profile = get_profile(user_id)
     with get_conn() as conn:
-        total_sessions = conn.execute(
-            "SELECT COUNT(*) FROM practice_sessions WHERE user_id = ?",
-            (user_id,),
-        ).fetchone()[0]
-        row = conn.execute(
-            "SELECT ai_feedback FROM practice_sessions WHERE id = ? AND user_id = ?",
-            (session_id, user_id),
-        ).fetchone()
+        stats = _compute_achievement_stats(conn, user_id, profile)
         existing_rows = conn.execute(
             "SELECT achievement_key FROM user_achievements WHERE user_id = ?",
             (user_id,),
         ).fetchall()
 
     existing_keys = {r["achievement_key"] for r in existing_rows}
-    qualifies: set[str] = set()
-    if total_sessions >= 1:
-        qualifies.add("first_loop")
+    newly_unlocked_keys: list[str] = []
+    for item in ACHIEVEMENT_CATALOG:
+        key = item["key"]
+        if key in existing_keys:
+            continue
+        qualified, _, _ = _evaluate_achievement_progress(key, stats, item["target"])
+        if qualified:
+            newly_unlocked_keys.append(key)
 
-    if row:
-        fb = json.loads(row["ai_feedback"] or "{}")
-        alert = fb.get("pre_apology_alert") or {}
-        if not alert.get("triggered"):
-            qualifies.add("zero_apology")
-        scores = fb.get("scores") or {}
-        vals = [int(scores.get(k) or 0) for k in ("fluency", "structure", "presence", "vocal_energy")]
-        if vals and (sum(vals) / len(vals)) >= 85:
-            qualifies.add("high_score_85")
-
-    streak = int(profile.get("current_streak") or 0)
-    if streak >= 3:
-        qualifies.add("streak_3")
-    if streak >= 7:
-        qualifies.add("streak_7")
-
-    newly_unlocked_keys = [item["key"] for item in ACHIEVEMENT_CATALOG if item["key"] in qualifies and item["key"] not in existing_keys]
     if newly_unlocked_keys:
         with get_conn() as conn:
             for key in newly_unlocked_keys:
@@ -1179,7 +1850,7 @@ def evaluate_and_unlock_achievements(
                 )
             conn.commit()
 
-    all_items = list_achievements(user_id)
+    all_items = list_achievements(user_id, profile=profile)
     newly_unlocked = [a for a in all_items if a["key"] in set(newly_unlocked_keys)]
     return newly_unlocked, all_items
 

@@ -412,7 +412,7 @@ def test_warmup_xp_achievements_and_latency_calibration(tmp_path: Path):
         newly, all_ach = db.evaluate_and_unlock_achievements(sid)
         keys = {a["key"] for a in newly}
         assert {"first_loop", "zero_apology", "high_score_85"}.issubset(keys)
-        assert len(all_ach) == 5
+        assert len(all_ach) == 28
 
         newly_again, _ = db.evaluate_and_unlock_achievements(sid)
         assert newly_again == []
@@ -521,14 +521,19 @@ def test_test_mode_catalog_and_custom_payloads(tmp_path: Path):
             cat_resp = client.get("/api/test/catalog")
             assert cat_resp.status_code == 200, cat_resp.text
             cat = cat_resp.json()["catalog"]
-            assert len(cat["warmups"]["M01"]["items"]) == 12
-            assert len(cat["warmups"]["M24"]["items"]) == 2
-            assert len(cat["warmups"]["M02"]["items"]) == 3
-            assert len(cat["practices"]["M06"]["items"]) == 3
-            assert len(cat["practices"]["M07"]["items"]) == 3
-            assert len(cat["practices"]["M09"]["items"]) == 2
-            assert len(cat["practices"]["M10"]["items"]) == 2
-            assert len(cat["practices"]["M19"]["items"]) == 2
+            assert len(cat["warmups"]["M01"]["items"]) == 24
+            assert len(cat["warmups"]["M24"]["items"]) == 4
+            assert len(cat["warmups"]["M02"]["items"]) == 20
+            zh_twisters = [t for t in cat["warmups"]["M02"]["items"] if t.get("lang") == "zh"]
+            en_twisters = [t for t in cat["warmups"]["M02"]["items"] if t.get("lang") == "en"]
+            assert len(zh_twisters) == 10
+            assert len(en_twisters) == 10
+            assert any("灰化肥会挥发" in t["text"] for t in zh_twisters)
+            assert len(cat["practices"]["M06"]["items"]) == 6
+            assert len(cat["practices"]["M07"]["items"]) == 6
+            assert len(cat["practices"]["M09"]["items"]) == 4
+            assert len(cat["practices"]["M10"]["items"]) == 4
+            assert len(cat["practices"]["M19"]["items"]) == 4
             assert len(cat["daily_tips"]) == 6
 
             # Build M01 custom ordered subset + M10 custom inject word & fast trigger sec
@@ -738,6 +743,7 @@ def test_economy_energy_amethysts_shields_and_migration(tmp_path: Path):
         assert migrated["streak_freeze_left"] == 1
         assert migrated["ability_score"] == 1.3
         assert migrated["ability_reward_level"] == 1
+        assert migrated["practice_language"] == "zh"
 
         # Reset to clean fresh state for full economy flow testing
         db.reset_local_data()
@@ -905,6 +911,425 @@ def test_economy_energy_amethysts_shields_and_migration(tmp_path: Path):
             assert t6.json()["profile"]["ability_score"] == 2.0
             assert t6.json()["amethyst_reward"]["amethyst_gained"] == 5
             assert t6.json()["profile"]["amethysts"] == 15
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_settings_language_and_28_achievement_tree(tmp_path: Path):
+    """Verify practice_language settings API, bilingual combo routing, and 5-branch 28-achievement tree."""
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_settings_ach.db"
+    db.CLIPS_DIR = tmp_path / "clips_settings_ach"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        with TestClient(app) as client:
+            # 1. Settings API: default zh -> switch en -> random -> invalid rejected
+            boot = client.get("/api/bootstrap").json()
+            assert boot["profile"]["practice_language"] == "zh"
+            assert boot["daily_combo"]["lang"] == "zh"
+            assert len(boot["achievements"]) == 28
+            assert len(boot["achievement_branches"]) == 5
+
+            s_en = client.post("/api/profile/settings", json={"practice_language": "en"})
+            assert s_en.status_code == 200, s_en.text
+            assert s_en.json()["profile"]["practice_language"] == "en"
+            assert s_en.json()["daily_combo"]["lang"] == "en"
+            assert s_en.json()["daily_combo"]["warmup"]["lang"] == "en"
+            assert s_en.json()["daily_combo"]["practice"]["lang"] == "en"
+            assert s_en.json()["reroll_remaining"] == 1
+
+            s_rand = client.post("/api/profile/settings", json={"practice_language": "random"})
+            assert s_rand.status_code == 200
+            assert s_rand.json()["profile"]["practice_language"] == "random"
+            assert s_rand.json()["daily_combo"]["lang"] in ("zh", "en")
+
+            s_bad = client.post("/api/profile/settings", json={"practice_language": "fr"})
+            assert s_bad.status_code == 400
+
+            # Switching language after a reroll updates combo without resetting reroll count
+            rr = client.post("/api/daily-combo/reroll")
+            assert rr.status_code == 200 and rr.json()["reroll_remaining"] == 0
+            s_zh = client.post("/api/profile/settings", json={"practice_language": "zh"})
+            assert s_zh.status_code == 200
+            assert s_zh.json()["daily_combo"]["lang"] == "zh"
+            assert s_zh.json()["reroll_remaining"] == 0
+
+            # 2. 25-Achievement Tree holistic evaluation across all 5 branches
+            combos = [
+                ("M01", "M06", "zh", {"fluency": 92, "structure": 91, "presence": 93, "vocal_energy": 92}, 0),
+                ("M24", "M07", "en", {"fluency": 88, "structure": 86, "presence": 90, "vocal_energy": 88}, 0),
+                ("M02", "M09", "zh", {"fluency": 85, "structure": 84, "presence": 88, "vocal_energy": 86}, 1),
+                ("M01", "M10", "zh", {"fluency": 86, "structure": 85, "presence": 87, "vocal_energy": 85}, 0),
+                ("M02", "M19", "en", {"fluency": 89, "structure": 88, "presence": 91, "vocal_energy": 90}, 0),
+            ]
+            last_sid = ""
+            for idx, (w_code, p_code, lang, sc, fillers) in enumerate(combos):
+                saved = db.save_practice_session(
+                    practice_type=p_code,
+                    prompt_payload={"title": f"Session {idx + 1}", "lang": lang},
+                    transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 6000, "text": "Hello world"}],
+                    acoustic_summary={
+                        "language": lang,
+                        "duration_s": 12.0,
+                        "effective_speech_s": 9.5,
+                        "word_count": 32,
+                        "valid_pause_count": 3,
+                        "valid_pause_ratio": 0.12,
+                        "pitch_variation_level": "balanced",
+                        "filler_words_count": fillers,
+                    },
+                    ai_feedback={
+                        "scores": sc,
+                        "pre_apology_alert": {"triggered": False},
+                        "structure_check": {"bluf_first_10s": True},
+                        "special_mode_check": {"passed": True},
+                    },
+                    highlight_clip_url=None,
+                    improve_clip_url=None,
+                    warmup_type=w_code,
+                )
+                last_sid = saved["session_id"]
+                db.save_reflection(last_sid, "切题清晰", "继续保持停顿")
+
+            newly, all_ach = db.evaluate_and_unlock_achievements(last_sid)
+            assert len(all_ach) == 28
+            by_key = {a["key"]: a for a in all_ach}
+            expected_unlocked = {
+                "first_loop",
+                "zero_apology",
+                "zero_apology_5",
+                "zero_filler",
+                "breath_master",
+                "vocal_charm",
+                "bluf_ace",
+                "high_score_85",
+                "high_score_90",
+                "perfect_quad",
+                "warmup_all",
+                "practice_all",
+                "twist_ace",
+                "reclaim_ace",
+                "bilingual_speaker",
+                "sessions_5",
+            }
+            for k in expected_unlocked:
+                assert by_key[k]["unlocked"] is True, f"Expected {k} to be unlocked"
+                assert by_key[k]["progress_pct"] == 100
+
+            # Still-locked achievements report real partial progress
+            assert by_key["reflect_10"]["unlocked"] is False
+            assert by_key["reflect_10"]["progress_current"] == 5
+            assert by_key["reflect_10"]["progress_pct"] == 50
+            assert by_key["sessions_20"]["progress_current"] == 5
+            assert by_key["sessions_20"]["progress_pct"] == 25
+
+            # Re-evaluating is strictly idempotent
+            newly_again, _ = db.evaluate_and_unlock_achievements(last_sid)
+            assert newly_again == []
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_twister_speed_achievements_and_icon_assets(tmp_path: Path):
+    """Verify 绕口令能手/高手/大师 (10s/7s/5s, 3 reps, >=99%) and all 28 Duolingo badge icon assets."""
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_twister_ach.db"
+    db.CLIPS_DIR = tmp_path / "clips_twister_ach"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        # 1. All 28 achievements have valid static minimalist SVG icon assets served via HTTP 200
+        #    and strictly obey T1->sage(绿), T2->slate(蓝), T3->ochre(金), T4->amethyst(紫)
+        expected_tier_tone = {1: "sage", 2: "slate", 3: "ochre", 4: "amethyst"}
+        assets_dir = Path(__file__).resolve().parent.parent / "app" / "static" / "assets" / "achievements"
+        with TestClient(app) as client:
+            boot = client.get("/api/bootstrap").json()
+            assert len(boot["achievements"]) == 28
+            for ach in boot["achievements"]:
+                icon_file = assets_dir / f"{ach['key']}.svg"
+                assert icon_file.is_file() and icon_file.stat().st_size > 1_000, f"Missing SVG icon for {ach['key']}"
+                assert "<svg" in icon_file.read_text(encoding="utf-8")[:120]
+                assert ach["icon_url"] == f"/static/assets/achievements/{ach['key']}.svg"
+                assert ach["tone"] == expected_tier_tone[ach["tier"]], f"Tier/tone mismatch for {ach['key']}"
+            # Spot-check static serving across all 4 tiers + tongue-twister series
+            for key in ("first_loop", "twister_adept", "twister_pro", "twister_master", "ability_lv5"):
+                resp = client.get(f"/static/assets/achievements/{key}.svg")
+                assert resp.status_code == 200
+                assert "image/svg+xml" in resp.headers["content-type"]
+
+        # 2. Sub-threshold M02 sessions (2 reps or <99% accuracy) must NOT unlock twister badges
+        db.save_practice_session(
+            practice_type="M07",
+            prompt_payload={"title": "Twister 2 reps only"},
+            transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 3000, "text": "test"}],
+            acoustic_summary={"duration_s": 3.0},
+            ai_feedback={"scores": {"fluency": 80, "structure": 80, "presence": 80, "vocal_energy": 80}},
+            highlight_clip_url=None,
+            improve_clip_url=None,
+            warmup_type="M02",
+            warmup_metrics={"duration_s": 4.2, "speech_span_s": 3.9, "accuracy_pct": 100, "estimated_reps": 2},
+        )
+        db.save_practice_session(
+            practice_type="M07",
+            prompt_payload={"title": "Twister 98% accuracy"},
+            transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 3000, "text": "test"}],
+            acoustic_summary={"duration_s": 3.0},
+            ai_feedback={"scores": {"fluency": 80, "structure": 80, "presence": 80, "vocal_energy": 80}},
+            highlight_clip_url=None,
+            improve_clip_url=None,
+            warmup_type="M02",
+            warmup_metrics={"duration_s": 4.5, "speech_span_s": 4.1, "accuracy_pct": 98, "estimated_reps": 3},
+        )
+        _, all_ach = db.evaluate_and_unlock_achievements()
+        by_key = {a["key"]: a for a in all_ach}
+        for k in ("twister_adept", "twister_pro", "twister_master"):
+            assert by_key[k]["unlocked"] is False
+            assert by_key[k]["progress_pct"] == 0
+            assert by_key[k]["progress_current"] is None
+
+        # 3. 12.0s (3 reps, 99%) records best time & reports monotonic partial progress without unlocking
+        db.record_twister_3rep_best(12.0)
+        _, all_ach = db.evaluate_and_unlock_achievements()
+        by_key = {a["key"]: a for a in all_ach}
+        assert by_key["twister_adept"]["unlocked"] is False
+        assert by_key["twister_adept"]["progress_current"] == 12.0
+        assert by_key["twister_adept"]["progress_pct"] == 83
+        assert by_key["twister_pro"]["progress_pct"] == 58
+        assert by_key["twister_master"]["progress_pct"] == 42
+
+        # 4. 8.5s -> unlocks 绕口令能手 (<=10s), leaves 高手 (<=7s) & 大师 (<=5s) locked
+        db.record_twister_3rep_best(8.5)
+        newly_1, all_ach = db.evaluate_and_unlock_achievements()
+        assert {a["key"] for a in newly_1} == {"twister_adept"}
+        by_key = {a["key"]: a for a in all_ach}
+        assert by_key["twister_adept"]["unlocked"] is True
+        assert by_key["twister_pro"]["unlocked"] is False
+        assert by_key["twister_pro"]["progress_pct"] == 82
+        assert by_key["twister_master"]["unlocked"] is False
+
+        # 5. 6.4s -> unlocks 绕口令高手 (<=7s)
+        db.record_twister_3rep_best(6.4)
+        newly_2, all_ach = db.evaluate_and_unlock_achievements()
+        assert {a["key"] for a in newly_2} == {"twister_pro"}
+        by_key = {a["key"]: a for a in all_ach}
+        assert by_key["twister_pro"]["unlocked"] is True
+        assert by_key["twister_master"]["unlocked"] is False
+        assert by_key["twister_master"]["progress_pct"] == 78
+
+        # 6. 4.6s -> unlocks 绕口令大师 (<=5s) and stays idempotent
+        db.record_twister_3rep_best(4.6)
+        newly_3, all_ach = db.evaluate_and_unlock_achievements()
+        assert {a["key"] for a in newly_3} == {"twister_master"}
+        by_key = {a["key"]: a for a in all_ach}
+        assert by_key["twister_master"]["unlocked"] is True
+        assert by_key["twister_master"]["progress_current"] == 4.6
+        assert by_key["twister_master"]["progress_pct"] == 100
+        newly_dup, _ = db.evaluate_and_unlock_achievements()
+        assert newly_dup == []
+
+        # 7. Non-gating single-shot unlock via practice_sessions.warmup_metrics (fresh sandbox user hitting 4.9s)
+        db.reset_local_data(user_id=db.TEST_SANDBOX_USER_ID)
+        db.save_practice_session(
+            practice_type="M06",
+            prompt_payload={"title": "Supersonic Twister Session"},
+            transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 4000, "text": "test"}],
+            acoustic_summary={"duration_s": 4.0},
+            ai_feedback={"scores": {"fluency": 82, "structure": 82, "presence": 82, "vocal_energy": 82}},
+            highlight_clip_url=None,
+            improve_clip_url=None,
+            warmup_type="M02",
+            warmup_metrics={"duration_s": 5.4, "speech_span_s": 4.9, "accuracy_pct": 99, "estimated_reps": 3},
+            user_id=db.TEST_SANDBOX_USER_ID,
+        )
+        newly_sb, _ = db.evaluate_and_unlock_achievements(user_id=db.TEST_SANDBOX_USER_ID)
+        sb_keys = {a["key"] for a in newly_sb}
+        assert {"twister_adept", "twister_pro", "twister_master"}.issubset(sb_keys)
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_asr_completeness_chunked_retry_and_slice_guard(tmp_path: Path, monkeypatch):
+    """Verify Layers 1-4 ASR reliability fallback:
+
+    1. Pause-aligned WAV chunking (`split_wav_on_pauses`)
+    2. Multi-signal completeness gate (`check_asr_completeness`) catches 8d3607ae-like 36 CPM,
+       `finish_reason == "length"`, empty transcript, single-sentence long audio, and low English WPM
+    3. Chunked concurrent retry rescues sparse single-sentence OMNI output into full aligned segments
+    4. Double-failure sets `asr_quality_warning` and Layer 4 slice guard prevents duplicate full-length clips
+    """
+    import asyncio
+    from app import ai_clients
+
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_asr_guard.db"
+    db.CLIPS_DIR = tmp_path / "clips_asr_guard"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        # 1. Build synthetic 76s speech WAV with clear pause gaps every ~6s
+        segs = [(i * 6.0 + 0.4, i * 6.0 + 4.8) for i in range(12)]  # ~52.8s effective speech in ~71.4s
+        long_wav = _make_synthetic_cadence_wav(tmp_path / "long_72s.wav", segs)
+        ac = audio_dsp.analyze_acoustics(long_wav)
+        chunks = audio_dsp.split_wav_on_pauses(
+            long_wav,
+            tmp_path / "chunks",
+            target_chunk_s=24.0,
+            min_chunk_s=12.0,
+            max_chunk_s=32.0,
+            acoustics=ac,
+        )
+        assert 2 <= len(chunks) <= 4
+        assert chunks[0]["start_ms"] == 0
+        assert chunks[-1]["end_ms"] == ac["duration_ms"]
+        for c in chunks:
+            assert c["path"].exists()
+            assert (c["end_ms"] - c["start_ms"]) >= 10_000
+
+        # 2. Completeness gate unit checks
+        # Exact reproduction of sandbox session 8d3607ae (52.3s effective speech, 32 chars, 1 sentence)
+        bad_ac = {"effective_speech_ms": 52300}
+        one_sent = [{"id": 1, "text": "在看了这本书之前，我对佛教的历史，及佛教的一些核心思想总是模模糊糊的。"}]
+        q_bad = evaluator.check_asr_completeness(one_sent[0]["text"], one_sent, bad_ac, {"finish_reason": "stop"})
+        assert q_bad["needs_retry"] is True
+        assert "low_char_coverage" in q_bad["reasons"]
+        assert "single_sentence_long_audio" in q_bad["reasons"]
+
+        # Normal Chinese transcript passes cleanly
+        good_zh = "我想给大家分享一本非常有意思的书叫《佛门史话》。" * 8
+        good_sents = [{"id": i + 1, "text": "我想给大家分享一本非常有意思的书叫《佛门史话》。"} for i in range(8)]
+        q_ok = evaluator.check_asr_completeness(good_zh, good_sents, {"effective_speech_ms": 45000}, {"finish_reason": "stop"})
+        assert q_ok["needs_retry"] is False
+
+        # Truncated finish_reason == "length" always triggers retry
+        q_trunc = evaluator.check_asr_completeness(good_zh, good_sents, {"effective_speech_ms": 45000}, {"finish_reason": "length"})
+        assert q_trunc["needs_retry"] is True
+        assert "output_truncated" in q_trunc["reasons"]
+
+        # Empty transcript with >=3s speech always triggers retry
+        q_empty = evaluator.check_asr_completeness("", [], {"effective_speech_ms": 6000}, {"finish_reason": "stop"})
+        assert q_empty["needs_retry"] is True
+        assert "empty_transcript" in q_empty["reasons"]
+
+        # Low English WPM triggers retry
+        q_en_bad = evaluator.check_asr_completeness(
+            "So basically I want to share a book today.",
+            [{"id": 1, "text": "So basically I want to share a book today."}],
+            {"effective_speech_ms": 30000},
+            {"finish_reason": "stop"},
+        )
+        assert q_en_bad["needs_retry"] is True
+        assert "low_word_coverage" in q_en_bad["reasons"]
+
+        # 3. End-to-end mocked evaluate_practice: sparse initial OMNI -> chunked retry succeeds!
+        async def fake_initial_sparse(*_args, **_kwargs):
+            return {
+                "engine": "qwen3.8-omni-flash (OMNI Audio)",
+                "timestamp_source": "none",
+                "transcript": "在看了这本书之前，我对佛教的历史总是模模糊糊的。",
+                "raw_segments": [{"text": "在看了这本书之前，我对佛教的历史总是模模糊糊的。"}],
+                "vocal_diag": {"tone_energy_score": 76, "sincerity_note": "声音沉稳"},
+                "asr_meta": {"used_dedicated_asr": False, "finish_reason": "stop", "usage": {}},
+            }
+
+        retry_calls = []
+
+        async def fake_chunked_success(chunk_list, **_kwargs):
+            retry_calls.append(len(chunk_list))
+            texts = [
+                ("我想给大家分享一本非常有意思的历史书《佛门史话》。", ["我想给大家分享一本非常有意思的历史书《佛门史话》。", "在看了这本书之前，我对佛教的历史和核心思想总是模模糊糊的。"]),
+                ("我知道释迦牟尼和禅宗等不同宗派，但他们的演变关系非常模糊。", ["我知道释迦牟尼和禅宗等不同宗派，但演变关系很模糊。", "这本书用清晰脉络把大乘小乘以及各宗派兴亡讲得非常透彻。"]),
+                ("如果大家对佛教历史感兴趣，我建议明天就翻开第一章读十分钟。", ["如果大家对佛教历史或思想感兴趣，建议去读一读这本书。", "它语言幽默又好懂，非常适合入门。"]),
+            ]
+            out = []
+            for idx, ch in enumerate(chunk_list):
+                t_full, t_segs = texts[idx % len(texts)]
+                out.append({
+                    "start_ms": ch["start_ms"],
+                    "end_ms": ch["end_ms"],
+                    "path": ch["path"],
+                    "transcript": t_full * 2,
+                    "segments": [{"text": s} for s in (t_segs * 2)],
+                    "finish_reason": "stop",
+                    "usage": {},
+                })
+            return out
+
+        async def fake_text_eval(*, system_prompt, user_payload, max_tokens=2200):
+            del system_prompt, max_tokens
+            sents = user_payload["sentences"]
+            return {
+                "scores": {"fluency": 84, "structure": 86, "presence": 85, "vocal_energy": 82},
+                "overall_summary": "三段结构完整清晰。",
+                "pre_apology_alert": {"triggered": False, "sentence_id": None, "phrase": "", "feedback": ""},
+                "structure_check": {"bluf_first_10s": True, "covered_parts": ["Past", "Present", "Future"], "missing_parts": [], "comment": "完整"},
+                "special_mode_check": {"passed": True, "note": "通过"},
+                "clips": {
+                    "highlight": {"sentence_ids": [sents[-1]["id"]], "reason": "收尾干脆"},
+                    "improve": {"sentence_ids": [sents[0]["id"]], "reason": "可更简洁", "issue": "铺垫略长", "rewrite_demo": "先说结论。"},
+                },
+            }
+
+        monkeypatch.setattr(ai_clients, "transcribe_and_listen", fake_initial_sparse)
+        monkeypatch.setattr(ai_clients, "transcribe_wav_chunked_omni", fake_chunked_success)
+        monkeypatch.setattr(ai_clients, "chat_text_json", fake_text_eval)
+
+        res_ok = asyncio.run(
+            evaluator.evaluate_practice(
+                wav_path=long_wav,
+                practice_type="M07",
+                payload={"code": "M07", "name": "结构框架", "title": "测试书评"},
+                events={},
+                user_id=db.TEST_SANDBOX_USER_ID,
+            )
+        )
+        assert len(retry_calls) == 1 and retry_calls[0] >= 2
+        assert res_ok["rule_diagnostics"]["asr_meta"]["retried"] is True
+        assert res_ok["rule_diagnostics"]["asr_meta"]["retry_accepted"] is True
+        assert res_ok["acoustic_summary"]["asr_quality_warning"] is False
+        assert len(res_ok["sentences"]) >= 6
+        hi_clip = res_ok["ai_feedback"]["clips"]["highlight"]
+        imp_clip = res_ok["ai_feedback"]["clips"]["improve"]
+        assert hi_clip["duration_s"] < 25.0
+        assert imp_clip["duration_s"] < 25.0
+        assert hi_clip["start_ms"] != imp_clip["start_ms"]
+
+        # 4. Double-failure test: retry also stays sparse -> warning=True & Layer 4 prevents identical 72s clips!
+        async def fake_chunked_still_bad(chunk_list, **_kwargs):
+            return [{
+                "start_ms": ch["start_ms"],
+                "end_ms": ch["end_ms"],
+                "path": ch["path"],
+                "transcript": "模模糊糊。" if idx == 0 else "",
+                "segments": [{"text": "模模糊糊。"}] if idx == 0 else [],
+                "finish_reason": "stop",
+                "usage": {},
+            } for idx, ch in enumerate(chunk_list)]
+
+        monkeypatch.setattr(ai_clients, "transcribe_wav_chunked_omni", fake_chunked_still_bad)
+        res_warn = asyncio.run(
+            evaluator.evaluate_practice(
+                wav_path=long_wav,
+                practice_type="M07",
+                payload={"code": "M07", "name": "结构框架", "title": "双失败测试"},
+                events={},
+                user_id=db.TEST_SANDBOX_USER_ID,
+            )
+        )
+        assert res_warn["rule_diagnostics"]["asr_meta"]["retried"] is True
+        assert res_warn["rule_diagnostics"]["asr_meta"]["retry_accepted"] is False
+        assert res_warn["acoustic_summary"]["asr_quality_warning"] is True
+        hi_w = res_warn["ai_feedback"]["clips"]["highlight"]
+        imp_w = res_warn["ai_feedback"]["clips"]["improve"]
+        assert hi_w["duration_s"] <= 20.0
+        assert imp_w["duration_s"] <= 20.0
+        assert hi_w["start_ms"] != imp_w["start_ms"]
     finally:
         db.DB_PATH = orig_db
         db.CLIPS_DIR = orig_clips

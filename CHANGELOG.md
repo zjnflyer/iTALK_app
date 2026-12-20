@@ -6,6 +6,45 @@
 
 ## [Unreleased]
 
+### Fixed（OMNI 长音频转写漏句四层兜底与切片防退化）
+- **定位并修复 90s 长音频偶发漏转导致双切片退化为完整录音的问题（[audio_dsp.py](prototype-py/app/audio_dsp.py)、[ai_clients.py](prototype-py/app/ai_clients.py)、[evaluator.py](prototype-py/app/evaluator.py)、[app.js](prototype-py/app/static/app.js)）**：
+  - 排查沙盒实录 `8d3607ae`（`89.9s` / 有效发声 `52.3s` / 51 段人声）：`qwen3.8-omni-flash` 兜底转写在捆绑“逐字转写 + 估算时间戳 + 声音诊断”且 `max_tokens=2200` 时仅返回 1 句（32 字 / `36 字/分`），导致单句映射为整段 `[3.66s, 89.8s]` 且高光/优化双双导出 86.4s 完整音频。
+  - **层 1（减负 + 扩容）**：移除 OMNI 兜底 Prompt 的时间戳估算要求（由本地 VAD 负责精准对齐），`max_tokens` 提至 `4096`，记录 `finish_reason` 与 `usage`。
+  - **层 2（多信号完整性校验门）**：新增 `check_asr_completeness()`，基于纯有效发声时长 `effective_speech_ms` 拦截输出截断、空文本、中/英过低语速覆盖率（中文 `<105 字/分` / 英文 `<65 WPM`）及 `>=25s` 单句塌缩。
+  - **层 3（VAD 分段并发重试）**：新增 `split_wav_on_pauses()` 与 `transcribe_wav_chunked_omni()`，命中校验门时按真实停顿谷底切为 `2~4` 段并发纯转写并择优合并；双失败时标记 `asr_quality_warning: true` 并在反馈页展示温和提醒卡片。
+  - **层 4（切片硬护栏）**：新增 `_guard_degraded_slice_bounds()`，杜绝单句塌缩或异常超长段导出两段相同的完整录音。
+
+### Added（v3.4 原创极简轮廓风 28 枚分级成就徽章与绕口令 3 阶竞速成就）
+- **全部 28 枚成就图标统一重构为极简轮廓与负空间剪影矢量 SVG（`prototype-py/app/static/assets/achievements/*.svg`、[app.js](prototype-py/app/static/app.js)、[styles.css](prototype-py/app/static/styles.css)、[design.md](./design.md)）**：
+  - 参考 Duolingo 3D 倒角五边形盾牌结构与极简流体轮廓/负空间剪影风格，重新设计并生成全部 **28 枚纯矢量 SVG 徽章**（单枚约 `3.4–5 KB`，昼/夜双模式无损锐利、零白边）。
+  - **严格按难度梯度设色（`T1 绿 → T2 蓝 → T3 金 → T4 紫`）**：直接复用 `design.md` 四大暖调色系——`T1 入门` 鼠尾草绿（4 枚）、`T2 进阶` 石板青蓝（10 枚）、`T3 精通` 暖赭鎏金（9 枚）、`T4 传奇` 皇家绛紫配暖金星芒（5 枚），并同步联动底部数字徽标与成就树阶位标签色彩。
+  - **吉祥物克制点缀 + 23 枚独立意象图腾**：5 枚标志性里程碑保留极简小狐狸负空间剪影（`初次开口`、`初阶跃升`、`双周铁人`、`绕口令大师`、`即席宗师`），其余 23 枚采用与成就内容一一匹配的极简轮廓图腾（箭矢靶心、单线萌芽、流体火焰、双翼徽记、净水露珠、鸣唱青鸟、月桂奖杯、八芒罗盘、指挥棒、羽翼秒表、六棱紫晶等）。
+  - 全面升级「我的」Tab 横向成就滑块、「周复盘」Tab 无框 3×2 徽章网格、成就树底部抽屉（28 节点纵向树链）及即时解锁庆祝弹窗（未解锁态采用低饱和暖石单色剪影 + 统一右上角锁标）。
+- **新增「绕口令能手 / 高手 / 大师」3 阶竞速系列成就（[db.py](prototype-py/app/db.py)、[evaluator.py](prototype-py/app/evaluator.py)、[iTALK_Achievement_System_Design.md](./iTALK_Achievement_System_Design.md)）**：
+  - 挂入 `实战图鉴（arena）` 分支（全站成就由 25 项扩充至 **28 项**）：`绕口令能手`（T2 进阶 · `≤10s`）、`绕口令高手`（T3 精通 · `≤7s`）、`绕口令大师`（T4 传奇 · `≤5s`），均要求单次 `M02` 绕口令连读 `≥3` 遍且咬字准确率 `≥99%`。
+  - `evaluator.py` 升级 `M02` 评分逻辑：支持 `100%` 满分咬字准确率并以 VAD 首尾有效发声跨度 `speech_span_s` 计量真实 3 遍连读耗时（剔除按键前后静默、保留句间真实换气间隙）；达标后即时写入 `profiles.best_twister_3rep_s`（自动幂等迁移）并立即触发成就解锁与热身庆祝链路；未解锁时按 `target / best_s` 展示倒向竞速进度条。
+
+### Added（v3.3 「我的」设置、20 条中英绕口令、25 项 Duolingo 成就树与三份核心设计文档）
+- **「我的」Tab 优化与平铺单选设置（[app.js](prototype-py/app/static/app.js)、[styles.css](prototype-py/app/static/styles.css)、[db.py](prototype-py/app/db.py)、[main.py](prototype-py/app/main.py)）**：
+  - 顶栏左上角统一为品牌声波图标 + `即席`（与其他 Tab 风格一致），去除多余底边线，右侧保持仅展示紫水晶余额。
+  - 文案简化：`我的道具 → 道具`、`成长成就 → 成就`。
+  - 新增「设置」区：提供 **外观（浅色 / 深色 / 系统）** 与 **练习语言（中文 / 随机 / 英文）** 两组平铺 3D 单选按钮（每组仅允许一个点亮）；`profiles` 表自动增量迁移新增 `practice_language` 字段，新增 `POST /api/profile/settings` 持久化并实时对齐当日中/英/随机练习组合（不消耗「换一换」次数）。
+- **绕口令与双语题库扩充（[curriculum.py](prototype-py/app/curriculum.py)、[evaluator.py](prototype-py/app/evaluator.py)）**：
+  - `M02` 绕口令扩充至 **20 条**：包含 **10 条经典中文绕口令**（含“黑化肥发灰，灰化肥发黑。黑化肥发灰会挥发，灰化肥会挥发发黑。”以及扁担板凳、红粉凤凰、刘奶奶买牛奶、石狮涩柿、隔窗撕纸、调到敌岛打特盗等）与 **10 条流传广泛的英文绕口令**（Peter Piper、She Sells Seashells、Woodchuck、Betty Botter、Red Lorry Yellow Lorry、Irish Wristwatch、Unique New York、Fuzzy Wuzzy、Susie's Shoeshine Shop、Sixth Sick Sheikh），并配齐其余热身与实战科目的英文题库；热身舞台支持动态连读圆点与长文本字号自适应。
+- **Duolingo 风格 25 项成就树（[db.py](prototype-py/app/db.py)、[app.js](prototype-py/app/static/app.js)、[iTALK_Achievement_System_Design.md](./iTALK_Achievement_System_Design.md)）**：
+  - 成就总数由 5 项扩充至 **5 大分支 × 5 节点 = 25 项**（习惯连胜 / 气场流畅 / 巅峰表现 / 实战图鉴 / 自省精进），含 `T1 入门` ~ `T4 传奇` 四阶梯度、实时进度条（`progress_current / progress_target / progress_pct`）与完整历史聚合判定；前端新增可按分支筛选的纵向树链成就抽屉（「我的」与「周复盘」均可唤起）。
+- **新增三份核心系统设计文档（SSOT）**：
+  - [iTALK_Achievement_System_Design.md](./iTALK_Achievement_System_Design.md) — 25 项 Duolingo 风格成就树设计文档；
+  - [iTALK_Scoring_XP_Level_Design.md](./iTALK_Scoring_XP_Level_Design.md) — 练习评分、三维经验值与即席能力值等级系统设计文档；
+  - [iTALK_Economy_Items_Energy_Design.md](./iTALK_Economy_Items_Energy_Design.md) — 道具、紫水晶与能量值经济系统设计文档。
+
+### Changed（反馈页去示范 TTS 与全站文案精简）
+- **暂下线反馈页优化示范 TTS 播报（[app.js](prototype-py/app/static/app.js)、[design.md](./design.md)）**：移除「唯一优化切片」中的「听示范」浏览器 TTS 按钮与朗读逻辑，仅保留清晰易读的「优化示范逐字稿」（待后续引入高质量 TTS 模型后再恢复）；M19 实战语音打断与英文作答的英文逐字稿示范保留优化。
+- **首页与弹窗文案精简（[app.js](prototype-py/app/static/app.js)）**：
+  - 首页路径第 3 步文案 `双片段自省 → 切片自省`；
+  - 能量不足时隐藏首页主按钮下方长提示文案（`开始 3 分钟练习需 5 点能量…`），保持主页简洁；
+  - 补充能量底部弹窗移除顶部红色告警框与「每次点击开始 3 分钟练习即消耗 5 点能量；」，仅保留核心标题、图示、当前能量与 24:00 充满、`紫水晶可 1:1 兑换能量值。`、步进器与操作按钮。
+
 ### Added（v3.2 「我的」Tab、顶部三属性状态栏、卡通图标与道具经济体系）
 - **常驻无边框顶部状态栏与原创卡通 SVG 图标（[app.js](prototype-py/app/static/app.js)、[styles.css](prototype-py/app/static/styles.css)、[design.md](./design.md)）**：
   - 参照 Duolingo 视觉节奏与 `design.md` 暖色克制基调，原创设计 4+1 套多层扁平 cel-shaded 卡通矢量图标：**即席能力值**（翡翠声波皇冠徽章）、**能量值**（暖珊瑚红 3D 闪电电池，支持满格/余量/耗尽三态）、**免断签盾牌**（冰蓝纹章盾 + 暖金火花）、**紫水晶**（六面切割双晶簇）与多层**连胜火焰**。
@@ -67,6 +106,10 @@
 - `uv.lock` 使用阿里云 PyPI 镜像，README 补充国内镜像安装及 Windows 复用本机 `ffmpeg` 的启动方式。
 
 ### Verified
+- 2026-12-20（ASR 四层兜底）在 Windows / Python 3.11.8 环境运行完整端到端测试套件（`tests/test_mvp_e2e.py`），**`15 passed`**（新增 `test_asr_completeness_chunked_retry_and_slice_guard`，覆盖停顿分段、完整性校验门、分段并发重试合并与双失败切片护栏）；并对真实 86s 录音 `hi_1087aea887.wav` 完成隔离端到端回放：**`reasoning_tokens` 由 `1257` 降至 `271`（-78%）**，`completion_tokens` 仅 `711/4096`，一次完整转写 `282 字` / `6 句` / `296 字/分`，评分由 `{结构 30, 气场 58}` 恢复为 `{流畅 82, 结构 84, 气场 82, 活力 76}`，双切片分离为 `32.8s / 10.4s`。
+- 2026-12-20（v3.4 极简轮廓分级 SVG 徽章改版）在 Windows / Python 3.11.8 环境运行完整端到端测试套件（`tests/test_mvp_e2e.py`），**`14 passed`**（严格校验全部 28 枚 `.svg` 资产与 `T1 绿 / T2 蓝 / T3 金 / T4 紫` 色板映射）；并在真实浏览器完成亮/暗双模式验收（「我的」成就横滑、「周复盘」无框 3×2 徽章网格、28 节点成就树抽屉「全部 (28)」与「实战图鉴」分支，**28/28 SVG 加载成功、0 控制台报错、0 失败请求**）。
+- 2026-12-20（v3.4 初版）在 Windows / Python 3.11.8 环境运行完整端到端测试套件（`tests/test_mvp_e2e.py`），**`14 passed`**（新增 `test_twister_speed_achievements_and_icon_assets` 覆盖全部 28 枚透明 PNG 静态资源校验、2 遍/<99% 拒绝、12s 倒向进度条、10s/7s/5s 逐阶与单次越阶不卡关解锁及幂等性）；并在真实浏览器完成亮/暗双模式全量验收（「我的」成就横滑、「周复盘」无框 3×2 徽章网格、28 节点成就树抽屉「实战图鉴」分支与「金色成就弹窗」预览，**28/28 徽章图片加载成功、0 控制台报错**）。
+- 2026-12-20（v3.3）在 Windows / Python 3.11.8 环境运行完整端到端测试套件（`tests/test_mvp_e2e.py`），**`13 passed`**（新增 `test_settings_language_and_25_achievement_tree` 覆盖练习语言设置接口、双语组合切换、20 条中英绕口令与 5 大分支 25 项成就树全量聚合及幂等性验证）；并在真实浏览器完成主页「切片自省」与低能量去文案、精简版补充能量弹窗、「我的」顶栏/标题/外观与练习语言平铺单选、25 项成就树抽屉筛选、反馈页去 TTS 按钮及 20 条绕口令题库实测（**0 控制台报错、0 失败请求**）。
 - 2026-12-19（v3.2）在 Windows / Python 3.11.8 环境运行完整端到端测试套件（`tests/test_mvp_e2e.py`），**`12 passed`**（在原有 11 项基础上新增 `test_economy_energy_amethysts_shields_and_migration`，覆盖旧库增量迁移、开局赠送、即席能力值整数升阶 +5 紫水晶、开练立即扣能量与 409 拦截、24:00 跨日充满、商城 1:1 能量与 5 水晶盾牌购买上限、多日自动免断签与测试台原子调参）；并在真实浏览器完成亮/暗双模式像素级左对齐、桌面鼠标拖拽横滑、底部购买弹窗与测试模式全控件验收（**0 控制台报错、0 失败请求**）。
 - 2026-12-19 在 Windows / Python 3.11.8 环境运行完整端到端测试套件（`tests/test_mvp_e2e.py`），**`11 passed`**（含中/英文真实语音闭环、去 `ffmpeg` 纯 `wave` 重采样与音文停顿谷底对齐、测试模式完整题库/沙盒隔离/语音合成停顿/零 API 预览验证）；并在真实浏览器完成正常模式与测试模式全路径验收（`/test` 跳转、亮/暗主题切换、M01/M02/M10 选词与串行、红牌反馈与弹窗预览、音文对齐表检视、沙盒注入/清空、收起浮标重展开与退出恢复），**0 控制台报错、0 网络失败请求**。
 - 2026-12-03 在 Windows / Python 3.11.8 环境运行 `uv run pytest -v -s tests/test_mvp_e2e.py`，`5 passed`（含中英文真实语音、OMNI 转写、TEXT 结构化反馈、MP3 切片、自省与周报）。

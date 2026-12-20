@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -421,6 +422,141 @@ def _levenshtein(a: str | list[str], b: str | list[str]) -> int:
     return prev[-1]
 
 
+def check_asr_completeness(
+    transcript: str,
+    sentences: list[dict[str, Any]],
+    acoustics: dict[str, Any],
+    asr_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Layer 2: Multi-signal ASR coverage & truncation gate based on active VAD speech duration."""
+    clean_text = (transcript or "").strip()
+    effective_s = round(max(0.0, float(acoustics.get("effective_speech_ms") or 0) / 1000.0), 1)
+    language = detect_speech_language(clean_text) if clean_text else "zh"
+    word_count = count_chinese_and_words(clean_text) if clean_text else 0
+    eff_rate = (word_count / max(effective_s / 60.0, 0.05)) if word_count > 0 else 0.0
+    finish_reason = str((asr_meta or {}).get("finish_reason") or "").lower()
+
+    reasons: list[str] = []
+    if finish_reason == "length":
+        reasons.append("output_truncated")
+    if effective_s >= 3.0 and word_count == 0:
+        reasons.append("empty_transcript")
+    elif effective_s >= 8.0:
+        if language == "en" and eff_rate < 65.0:
+            reasons.append("low_word_coverage")
+        elif language != "en" and eff_rate < 105.0:
+            reasons.append("low_char_coverage")
+    if effective_s >= 25.0 and len(sentences) <= 1:
+        reasons.append("single_sentence_long_audio")
+
+    return {
+        "needs_retry": bool(reasons),
+        "reasons": reasons,
+        "language": language,
+        "word_count": word_count,
+        "effective_speech_s": effective_s,
+        "effective_rate": round(eff_rate, 1),
+        "sentence_count": len(sentences),
+        "finish_reason": finish_reason,
+    }
+
+
+def _align_chunked_transcript(
+    chunk_results: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Merge VAD pause-aligned chunk transcripts and anchor sentences inside each chunk's real timeline."""
+    merged_texts: list[str] = []
+    merged_raw_segs: list[dict[str, Any]] = []
+    aligned_sentences: list[dict[str, Any]] = []
+    next_id = 1
+
+    for ch in chunk_results:
+        ch_text = (ch.get("transcript") or "").strip()
+        if not ch_text:
+            continue
+        merged_texts.append(ch_text)
+
+        ch_start_ms = int(ch["start_ms"])
+        ch_end_ms = int(ch["end_ms"])
+        ch_dur_ms = max(600, ch_end_ms - ch_start_ms)
+        ch_segs = ch.get("segments") or [{"text": ch_text}]
+        merged_raw_segs.extend(ch_segs)
+
+        try:
+            ch_ac = audio_dsp.analyze_acoustics(ch["path"])
+        except Exception:
+            ch_ac = {
+                "duration_ms": ch_dur_ms,
+                "speech_segments": [[0, ch_dur_ms]],
+                "pause_gaps": [],
+                "silence_segments": [],
+            }
+        local_aligned = split_and_align_sentences(
+            ch_text,
+            ch_segs,
+            ch_ac,
+            timestamp_source="none",
+        )
+        for seg in local_aligned:
+            s_ms = ch_start_ms + int(seg["start_ms"])
+            e_ms = min(ch_end_ms, ch_start_ms + int(seg["end_ms"]))
+            if e_ms < s_ms + 250:
+                e_ms = min(ch_end_ms, s_ms + 250)
+            aligned_sentences.append(
+                {
+                    "id": next_id,
+                    "start_ms": s_ms,
+                    "end_ms": e_ms,
+                    "start_s": round(s_ms / 1000.0, 2),
+                    "end_s": round(e_ms / 1000.0, 2),
+                    "text": seg["text"],
+                }
+            )
+            next_id += 1
+
+    # Join Chinese without extra spaces; join English chunks with spaces
+    if not merged_texts:
+        return "", [], []
+    is_en = detect_speech_language(" ".join(merged_texts)) == "en"
+    full_transcript = (" ".join(merged_texts) if is_en else "".join(merged_texts)).strip()
+    return full_transcript, merged_raw_segs, aligned_sentences
+
+
+def _guard_degraded_slice_bounds(
+    raw_start_ms: int,
+    raw_end_ms: int,
+    acoustics: dict[str, Any],
+    duration_ms: int,
+    *,
+    role: str,
+    max_slice_ms: int = 18000,
+) -> tuple[int, int]:
+    """Layer 4: Prevent exporting duplicate full-length ~86s clips when ASR collapsed to 1 mega-sentence."""
+    span = raw_end_ms - raw_start_ms
+    if span <= 25000:
+        return raw_start_ms, raw_end_ms
+
+    speech_segs: list[list[int]] = acoustics.get("speech_segments") or []
+    active_start = speech_segs[0][0] if speech_segs else raw_start_ms
+    active_end = speech_segs[-1][1] if speech_segs else raw_end_ms
+    active_span = max(1000, active_end - active_start)
+    if active_span <= 25000:
+        return active_start, active_end
+
+    target_len = min(max_slice_ms, max(8000, int(active_span * 0.25)))
+    if role == "improve":
+        win_s = active_start
+        win_e = min(active_end, win_s + target_len)
+    else:
+        # Highlight window targets the middle/later steady portion so it never duplicates improve
+        win_s = active_start + max(target_len + 2000, int((active_span - target_len) * 0.55))
+        win_e = min(active_end, win_s + target_len)
+        if win_e - win_s < 6000:
+            win_s = max(active_start, active_end - target_len)
+            win_e = active_end
+    return int(win_s), int(win_e)
+
+
 # =========================================================================
 # MODULE 1: 30s WARM-UP EVALUATOR (M01 / M24 / M02)
 # =========================================================================
@@ -438,7 +574,12 @@ async def evaluate_warmup(
     duration_s = round(acoustics["duration_ms"] / 1000.0, 1)
     effective_s = round(acoustics["effective_speech_ms"] / 1000.0, 1)
 
-    def _finalize_warmup(res_dict: dict[str, Any]) -> dict[str, Any]:
+    def _finalize_warmup(
+        res_dict: dict[str, Any],
+        *,
+        newly_unlocked_achievements: list[dict[str, Any]] | None = None,
+        all_achievements: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         engine = res_dict.get("asr_engine") or ""
         db.record_analysis_timing(
@@ -448,7 +589,7 @@ async def evaluate_warmup(
             total_ms=elapsed_ms,
         )
         xp_award = db.award_warmup_xp(warmup_type, res_dict["score"], user_id=user_id)
-        return {
+        out = {
             **res_dict,
             "elapsed_ms": elapsed_ms,
             "acoustics": {
@@ -467,6 +608,11 @@ async def evaluate_warmup(
             "profile": xp_award["profile"],
             "latency_model": db.get_latency_model(engine),
         }
+        if newly_unlocked_achievements is not None:
+            out["newly_unlocked_achievements"] = newly_unlocked_achievements
+        if all_achievements is not None:
+            out["achievements"] = all_achievements
+        return out
 
     if warmup_type == "M24":
         # M24 Land the Phrase: primarily instant VAD-driven pause detection!
@@ -528,12 +674,13 @@ async def evaluate_warmup(
             420, min(1450, acoustics["first_speech_latency_ms"] or 760)
         )
 
-        # Check forbidden words from shown cards
+        # Check forbidden words from shown cards (case-insensitive for bilingual support)
         cards = payload.get("cards") or []
+        transcript_low = transcript.lower()
         forbidden_hits: list[str] = []
         for c in cards[: max(1, len(card_times) or len(cards))]:
             for fw in c.get("forbidden") or []:
-                if fw and fw in transcript:
+                if fw and fw.lower() in transcript_low:
                     forbidden_hits.append(fw)
         forbidden_hits = list(dict.fromkeys(forbidden_hits))
         score = min(98, max(72, 96 - max(0, (avg_latency_ms - 650) // 40) - len(forbidden_hits) * 5))
@@ -566,31 +713,57 @@ async def evaluate_warmup(
     # M02 Tongue Twister Focus (bilingual: Chinese characters + English words)
     target_tokens = _tokenize_for_twister(payload.get("text") or "")
     spoken_tokens = _tokenize_for_twister(transcript)
+    speech_segs = acoustics.get("speech_segments") or []
+    if speech_segs:
+        span_ms = max(0, int(speech_segs[-1][1]) - int(speech_segs[0][0]))
+        speech_span_s = round(span_ms / 1000.0, 2) if span_ms > 0 else duration_s
+    else:
+        speech_span_s = duration_s
+
     if target_tokens and spoken_tokens:
-        max_reps = int(payload.get("target_reps") or 3)
         reps = max(1, round(len(spoken_tokens) / max(len(target_tokens), 1)))
-        expected = target_tokens * min(max(max_reps, 3), max(1, reps))
-        dist = _levenshtein(spoken_tokens[: len(expected) + 4], expected)
-        accuracy = max(0.55, min(0.99, 1.0 - dist / max(len(expected), 1)))
+        expected = target_tokens * reps
+        dist = _levenshtein(spoken_tokens, expected)
+        accuracy = max(0.55, min(1.0, 1.0 - dist / max(len(expected), 1)))
     else:
         reps = 1
         accuracy = 0.85 if effective_s >= 3.0 else 0.72
     pct = int(round(accuracy * 100))
-    return _finalize_warmup({
-        "warmup_type": "M02",
-        "passed": True,
-        "score": max(75, pct),
-        "badge_title": f"咬字清晰度 {pct}%，口腔与专注力已激活！",
-        "highlight_metric": f"清晰度 {pct}% · 约完成 {reps} 遍",
-        "detail": f"有效发声 {effective_s}s，注意力已成功拉回当下，趁热开启 90 秒实战！",
-        "transcript": transcript,
-        "asr_engine": asr_res["engine"],
-        "metrics": {
-            "duration_s": duration_s,
-            "accuracy_pct": pct,
-            "estimated_reps": reps,
+
+    newly_unlocked_twister: list[dict[str, Any]] | None = None
+    all_ach_after_twister: list[dict[str, Any]] | None = None
+    if reps >= 3 and pct >= 99 and speech_span_s > 0:
+        db.record_twister_3rep_best(speech_span_s, user_id=user_id)
+        newly_unlocked_twister, all_ach_after_twister = db.evaluate_and_unlock_achievements(
+            user_id=user_id
+        )
+
+    highlight_metric = (
+        f"清晰度 {pct}% · 完成 {reps} 遍 · {speech_span_s:.1f}s"
+        if reps >= 3
+        else f"清晰度 {pct}% · 约完成 {reps} 遍"
+    )
+    return _finalize_warmup(
+        {
+            "warmup_type": "M02",
+            "passed": True,
+            "score": max(75, min(100, pct)),
+            "badge_title": f"咬字清晰度 {pct}%，口腔与专注力已激活！",
+            "highlight_metric": highlight_metric,
+            "detail": f"有效发声 {effective_s}s（连读耗时 {speech_span_s:.1f}s），注意力已成功拉回当下，趁热开启 90 秒实战！",
+            "transcript": transcript,
+            "asr_engine": asr_res["engine"],
+            "metrics": {
+                "duration_s": duration_s,
+                "speech_span_s": speech_span_s,
+                "completion_s": speech_span_s,
+                "accuracy_pct": pct,
+                "estimated_reps": reps,
+            },
         },
-    })
+        newly_unlocked_achievements=newly_unlocked_twister,
+        all_achievements=all_ach_after_twister,
+    )
 
 
 # =========================================================================
@@ -603,7 +776,7 @@ PRACTICE_SYSTEM_PROMPT = """你是斯坦福即兴沟通教练 Matt Abrahams 风�
 2. 严禁自己编造音频秒数！必须且只能从输入的 `sentences` 列表中挑选 `sentence_id` 填进 `clips.highlight.sentence_ids` 和 `clips.improve.sentence_ids`。
 3. 每次只挑 1 处高光切片（必给，鼓励为主，选取 1~2 个相邻完整句子构成自然语义片段，时长随句子自适应，不截断句子）和 1 处唯一最值得改的优化切片（1~2 个相邻完整句子），并给出可直接开口跟读的“精简改写示范”。
 4. 气场红牌（pre_apology_alert）：若用户开场前 15 秒说了“不好意思/没准备好/有点紧张/可能讲不好/瞎说”等预先道歉的话，务必触发红牌并温柔指出原因。
-5. 所有输出必须使用自然、具体、有鼓励感的中文，严格返回 JSON 对象。
+5. 所有点评输出必须使用自然、具体、有鼓励感的中文，严格返回 JSON 对象；若用户使用英文作答，`clips.improve.rewrite_demo` 请使用自然地道的英文给出精简改写逐字稿。
 
 必须严格返回以下 JSON Schema：
 {
@@ -669,14 +842,86 @@ async def evaluate_practice(
     )
     transcript = asr_res["transcript"]
     vocal_diag = asr_res.get("vocal_diag") or {}
+    asr_meta: dict[str, Any] = dict(asr_res.get("asr_meta") or {})
 
-    # 3. Deterministic Rule Layer: sentences alignment, language, filler words, speech rate, pre-apology
+    # 3. Deterministic Rule Layer: initial sentence alignment + Layer 2 completeness gate
     sentences = split_and_align_sentences(
         transcript,
         asr_res.get("raw_segments") or [],
         acoustics,
         timestamp_source=asr_res.get("timestamp_source") or "none",
     )
+    quality = check_asr_completeness(transcript, sentences, acoustics, asr_meta)
+    asr_meta["initial_check"] = quality
+    asr_meta["retried"] = False
+    asr_meta["retry_mode"] = None
+    asr_meta["chunks_count"] = 1
+
+    # Layer 3: Pause-aligned concurrent chunked retry when initial transcript is truncated or abnormally sparse
+    if quality["needs_retry"] and not asr_meta.get("used_dedicated_asr"):
+        asr_meta["retried"] = True
+        with tempfile.TemporaryDirectory(prefix="italk_asr_retry_") as retry_td:
+            chunks = audio_dsp.split_wav_on_pauses(
+                wav_path,
+                Path(retry_td),
+                target_chunk_s=25.0,
+                min_chunk_s=12.0,
+                max_chunk_s=34.0,
+                acoustics=acoustics,
+            )
+            asr_meta["chunks_count"] = len(chunks)
+            if len(chunks) > 1:
+                asr_meta["retry_mode"] = "chunked_omni"
+                chunk_results = await ai_clients.transcribe_wav_chunked_omni(
+                    chunks,
+                    context_hint=context_hint,
+                    max_concurrency=3,
+                )
+                r_transcript, _r_raw, r_sentences = _align_chunked_transcript(chunk_results)
+                chunk_finishes = [str(c.get("finish_reason") or "") for c in chunk_results]
+                retry_finish = "length" if "length" in chunk_finishes else (chunk_finishes[0] if chunk_finishes else "")
+            else:
+                asr_meta["retry_mode"] = "single_pure_omni"
+                retry_one = await ai_clients.transcribe_chunk_omni(
+                    wav_path,
+                    context_hint=context_hint,
+                    chunk_index=1,
+                    chunk_total=1,
+                    max_tokens=3072,
+                )
+                r_transcript = (retry_one.get("transcript") or "").strip()
+                r_raw_segs = retry_one.get("segments") or []
+                r_sentences = split_and_align_sentences(
+                    r_transcript,
+                    r_raw_segs,
+                    acoustics,
+                    timestamp_source="none",
+                )
+                retry_finish = str(retry_one.get("finish_reason") or "")
+
+            r_word_count = count_chinese_and_words(r_transcript) if r_transcript else 0
+            orig_word_count = quality["word_count"]
+            asr_meta["retry_word_count"] = r_word_count
+            asr_meta["retry_finish_reason"] = retry_finish
+
+            # Keep strictly richer result so retry can never degrade transcription quality
+            if r_word_count > orig_word_count and r_sentences:
+                transcript = r_transcript
+                sentences = r_sentences
+                asr_meta["retry_accepted"] = True
+                asr_res["engine"] = f"{asr_res['engine']} + retry:{asr_meta['retry_mode']}"
+                quality = check_asr_completeness(
+                    transcript,
+                    sentences,
+                    acoustics,
+                    {"finish_reason": retry_finish},
+                )
+            else:
+                asr_meta["retry_accepted"] = False
+
+    asr_quality_warning = bool(quality["needs_retry"])
+    asr_quality_reasons = list(quality["reasons"])
+
     language = detect_speech_language(transcript)
     word_count = count_chinese_and_words(transcript)
     eff_minutes = max(effective_ms / 60000.0, duration_ms / 60000.0 * 0.6, 0.08)
@@ -722,6 +967,8 @@ async def evaluate_practice(
         "filler_words_count": fillers["filler_words_count"],
         "filler_details": fillers["filler_details"],
         "asr_engine": asr_res["engine"],
+        "asr_quality_warning": asr_quality_warning,
+        "asr_quality_reasons": asr_quality_reasons,
         "omni_vocal_diag": vocal_diag,
     }
 
@@ -835,9 +1082,26 @@ async def evaluate_practice(
     imp_raw_start = min(valid_ids[i]["start_ms"] for i in imp_ids)
     imp_raw_end = max(valid_ids[i]["end_ms"] for i in imp_ids)
 
+    # Layer 4: Hard guardrail so a degraded single-sentence transcript (or runaway span > 35s)
+    # never outputs duplicate full-length ~86s clips
+    hi_guarded = (hi_raw_end - hi_raw_start) > 25000 and (
+        len(sentences) <= 1 or asr_quality_warning or (hi_raw_end - hi_raw_start) > 35000
+    )
+    imp_guarded = (imp_raw_end - imp_raw_start) > 25000 and (
+        len(sentences) <= 1 or asr_quality_warning or (imp_raw_end - imp_raw_start) > 35000
+    )
+    if hi_guarded:
+        hi_raw_start, hi_raw_end = _guard_degraded_slice_bounds(
+            hi_raw_start, hi_raw_end, acoustics, duration_ms, role="highlight"
+        )
+    if imp_guarded:
+        imp_raw_start, imp_raw_end = _guard_degraded_slice_bounds(
+            imp_raw_start, imp_raw_end, acoustics, duration_ms, role="improve"
+        )
+
     snap_silences = acoustics.get("pause_gaps") or acoustics["silence_segments"]
-    hi_prev_end, hi_next_start = _neighbor_guards(hi_ids)
-    imp_prev_end, imp_next_start = _neighbor_guards(imp_ids)
+    hi_prev_end, hi_next_start = (None, None) if hi_guarded else _neighbor_guards(hi_ids)
+    imp_prev_end, imp_next_start = (None, None) if imp_guarded else _neighbor_guards(imp_ids)
 
     hi_s, hi_e = audio_dsp.snap_clip_bounds(
         hi_raw_start,
@@ -925,6 +1189,9 @@ async def evaluate_practice(
         "elapsed_ms": elapsed_ms,
         "rule_diagnostics": {
             "timestamp_source": asr_res.get("timestamp_source") or "none",
+            "asr_meta": asr_meta,
+            "asr_quality_warning": asr_quality_warning,
+            "asr_quality_reasons": asr_quality_reasons,
             "pre_apology_candidates": pre_apology_candidates,
             "baseline_fluency": rule_fluency,
             "baseline_vocal": rule_vocal,
@@ -1015,6 +1282,7 @@ async def build_weekly_report(
             "ai_weekly_advice": "本周还没有练习记录。完成首次 3 分钟即兴闭环后，这里会自动生成你的周初 vs 周末切片对比卡！",
             "recent_sessions": [],
             "achievements": db.list_achievements(user_id=user_id),
+            "achievement_branches": db.ACHIEVEMENT_BRANCHES,
         }
 
     cached = None if force_refresh else db.get_cached_weekly_report(week_start_str, user_id=user_id)
@@ -1100,6 +1368,7 @@ async def build_weekly_report(
         "ai_weekly_advice": advice,
         "recent_sessions": list(reversed(sessions[-10:])),
         "achievements": db.list_achievements(user_id=user_id),
+        "achievement_branches": db.ACHIEVEMENT_BRANCHES,
     }
 
 

@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import re
@@ -73,6 +74,141 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"Could not parse JSON object from content: {text[:160]}")
 
 
+def _wav_duration_s(wav_path: Path) -> float:
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            return round(wf.getnframes() / max(wf.getframerate(), 1), 1)
+    except Exception:
+        return 0.0
+
+
+def _normalize_segment_texts(parsed: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract clean text-only segments from OMNI JSON (ignores hallucinated timestamps)."""
+    out: list[dict[str, Any]] = []
+    for key in ("segments", "sentences"):
+        raw = parsed.get(key)
+        if not isinstance(raw, list) or not raw:
+            continue
+        for item in raw:
+            if isinstance(item, dict):
+                txt = str(item.get("text") or "").strip()
+            else:
+                txt = str(item).strip()
+            if txt:
+                out.append({"text": txt})
+        if out:
+            break
+    return out
+
+
+async def transcribe_chunk_omni(
+    wav_path: Path,
+    *,
+    context_hint: str = "",
+    chunk_index: int = 1,
+    chunk_total: int = 1,
+    max_tokens: int = 2400,
+) -> dict[str, Any]:
+    """Focused pure-verbatim transcription call for a single audio clip/chunk (zero timestamps/vocal diag)."""
+    if not ms.omni.api_key:
+        return {"transcript": "", "segments": [], "finish_reason": "missing_key", "usage": {}}
+
+    wav_dur_s = _wav_duration_s(wav_path)
+    audio_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
+    data_uri = f"data:audio/wav;base64,{audio_b64}"
+    part_hint = f"这是完整录音的第 {chunk_index}/{chunk_total} 段，" if chunk_total > 1 else ""
+    dur_hint = f"时长约 {wav_dur_s} 秒。" if wav_dur_s > 0 else ""
+
+    prompt = (
+        "你是一位严谨的逐字语音转写助手。\n"
+        f"{part_hint}{dur_hint}请从头到尾完整逐字转写这段音频中的全部人声内容，不要遗漏开头、结尾或任何一句话，也不要输出时间戳。\n"
+        "【铁律】绝不要润色或删掉口语填充词！必须如实保留所有“嗯、呃、啊、那个、然后、就是、其实、um、uh、like、you know”以及重复词和卡顿。\n"
+        f"练习背景：{context_hint or '即兴口语表达练习'}\n\n"
+        "严格只输出一个 JSON 对象：\n"
+        "{\n"
+        '  "transcript": "完整逐字转写文本（保留填充词与自然标点；无有效人声则填空字符串）",\n'
+        '  "segments": ["按自然停顿拆分出的第1句", "第2句"]\n'
+        "}"
+    )
+    body = {
+        "model": ms.omni.model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_audio", "input_audio": {"data": data_uri, "format": "wav"}},
+                    {"type": "text", "text": prompt},
+                ],
+            }
+        ],
+        "max_tokens": max_tokens,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            resp = await client.post(
+                f"{ms.omni.base_url.rstrip('/')}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {ms.omni.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+            )
+            resp.raise_for_status()
+            res_json = resp.json()
+            choice = res_json["choices"][0]
+            finish_reason = str(choice.get("finish_reason") or "")
+            usage = res_json.get("usage") or {}
+            content = choice["message"].get("content") or ""
+            parsed = _extract_json_object(content)
+            transcript = (parsed.get("transcript") or "").strip()
+            segments = _normalize_segment_texts(parsed)
+            if not segments and transcript:
+                segments = [{"text": transcript}]
+            return {
+                "transcript": transcript,
+                "segments": segments,
+                "finish_reason": finish_reason,
+                "usage": usage,
+            }
+    except Exception as exc:
+        return {
+            "transcript": "",
+            "segments": [],
+            "finish_reason": "error",
+            "usage": {},
+            "error": str(exc)[:200],
+        }
+
+
+async def transcribe_wav_chunked_omni(
+    chunks: list[dict[str, Any]],
+    *,
+    context_hint: str = "",
+    max_concurrency: int = 3,
+) -> list[dict[str, Any]]:
+    """Transcribe pause-aligned WAV chunks concurrently via qwen3.8-omni-flash."""
+    sem = asyncio.Semaphore(max(1, max_concurrency))
+    total = len(chunks)
+
+    async def _run_one(idx: int, ch: dict[str, Any]) -> dict[str, Any]:
+        async with sem:
+            res = await transcribe_chunk_omni(
+                ch["path"],
+                context_hint=context_hint,
+                chunk_index=idx + 1,
+                chunk_total=total,
+                max_tokens=2400,
+            )
+            return {
+                "start_ms": int(ch["start_ms"]),
+                "end_ms": int(ch["end_ms"]),
+                "path": ch["path"],
+                **res,
+            }
+
+    return await asyncio.gather(*(_run_one(i, ch) for i, ch in enumerate(chunks)))
+
+
 async def transcribe_and_listen(
     wav_path: Path,
     *,
@@ -84,9 +220,11 @@ async def transcribe_and_listen(
     Returns:
       {
         "engine": str,
+        "timestamp_source": str,         # "asr" | "none"
         "transcript": str,               # Verbatim transcript preserving filler words
-        "raw_segments": list[dict],      # Optional [{start_s, end_s, text}]
+        "raw_segments": list[dict],      # Text segments (with timestamps when dedicated ASR is active)
         "vocal_diag": dict,              # Native OMNI vocal/tone assessment
+        "asr_meta": dict,                # finish_reason, usage, used_dedicated_asr
       }
     """
     transcript = ""
@@ -94,6 +232,11 @@ async def transcribe_and_listen(
     vocal_diag: dict[str, Any] = {}
     engine_used = "fallback"
     timestamp_source = "none"
+    asr_meta: dict[str, Any] = {
+        "used_dedicated_asr": False,
+        "finish_reason": "",
+        "usage": {},
+    }
 
     # Path A: Dedicated StepFun ASR when ASR_API_KEY is configured
     if ms.asr.api_key:
@@ -116,6 +259,8 @@ async def transcribe_and_listen(
                             }
                         )
                     engine_used = ms.asr.model
+                    asr_meta["used_dedicated_asr"] = True
+                    asr_meta["finish_reason"] = "stop"
                     if raw_segments:
                         timestamp_source = "asr"
         except Exception as exc:
@@ -123,28 +268,26 @@ async def transcribe_and_listen(
 
     # Path B: OMNI multimodal audio (acts as primary ASR fallback when StepFun key is empty,
     # AND provides native vocal/tone/sincerity diagnosis!)
+    # Layer 1 optimization: drop hallucinated start_s/end_s estimation from OMNI prompt (local VAD
+    # aligns pause boundaries accurately) and raise max_tokens to 4096 so reasoning_content never
+    # starves or truncates the verbatim transcript.
     if ms.omni.api_key and (not transcript or need_vocal_diag):
         audio_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
         data_uri = f"data:audio/wav;base64,{audio_b64}"
-        wav_dur_s = 0.0
-        try:
-            with wave.open(str(wav_path), "rb") as wf:
-                wav_dur_s = round(wf.getnframes() / max(wf.getframerate(), 1), 1)
-        except Exception:
-            wav_dur_s = 0.0
+        wav_dur_s = _wav_duration_s(wav_path)
 
         if not transcript:
-            dur_hint = f"音频总时长为 {wav_dur_s} 秒。" if wav_dur_s > 0 else ""
+            dur_hint = f"音频总时长为 {wav_dur_s} 秒，请务必从头到尾完整转写，不要遗漏任何一句。" if wav_dur_s > 0 else ""
             prompt = (
                 "你是一位严谨的语音转写与口语声学诊断助手。\n"
-                f"任务1（最高优先级）：逐字原样转写这段音频，并按自然停顿拆分为完整句子，尽量准确标注每句的起止秒数（start_s / end_s）。{dur_hint}\n"
+                f"任务1（最高优先级）：逐字原样转写整段音频，并按自然停顿拆分为完整句子（无需标注时间戳）。{dur_hint}\n"
                 "【铁律】绝不要润色或删掉口语填充词！必须如实保留所有“嗯、呃、啊、那个、然后、就是、其实、um、uh”以及重复词和卡顿。\n"
                 "任务2：请凭真实听觉，评估说话人的声音活力、语调起伏、情绪真诚度与节奏感。\n"
                 f"练习上下文：{context_hint or '即兴口语表达练习'}\n\n"
                 "请严格只输出一个 JSON 对象，格式如下：\n"
                 "{\n"
                 '  "transcript": "完整逐字转写文本（保留所有填充词和标点；如果音频几乎无有效人声，填空字符串）",\n'
-                '  "segments": [{"text": "按自然停顿拆分出的第1句", "start_s": 0.4, "end_s": 4.2}],\n'
+                '  "segments": ["按自然停顿拆分出的第1句", "第2句"],\n'
                 '  "vocal_diag": {\n'
                 '    "tone_energy_score": 78,\n'
                 '    "sincerity_note": "用1句具体的中文描述你听到的声音感染力/真诚度/紧张度",\n'
@@ -153,6 +296,7 @@ async def transcribe_and_listen(
                 "  }\n"
                 "}"
             )
+            max_toks = 4096
         else:
             prompt = (
                 "你是一位沟通与声音教练。请仅基于这段音频的真实听觉特征，评估说话人的声音活力、语调起伏、情绪真诚度与紧张度。\n"
@@ -160,6 +304,7 @@ async def transcribe_and_listen(
                 "严格只输出一个 JSON 对象：\n"
                 '{"vocal_diag": {"tone_energy_score": 80, "sincerity_note": "1句具体中文听觉点评", "pace_feel": "适中", "pitch_impression": "有起伏"}}'
             )
+            max_toks = 1200
 
         body = {
             "model": ms.omni.model,
@@ -172,10 +317,10 @@ async def transcribe_and_listen(
                     ],
                 }
             ],
-            "max_tokens": 2200,
+            "max_tokens": max_toks,
         }
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
+            async with httpx.AsyncClient(timeout=65.0) as client:
                 resp = await client.post(
                     f"{ms.omni.base_url.rstrip('/')}/chat/completions",
                     headers={
@@ -186,44 +331,23 @@ async def transcribe_and_listen(
                 )
                 resp.raise_for_status()
                 res_json = resp.json()
-                content = res_json["choices"][0]["message"].get("content") or ""
+                choice = res_json["choices"][0]
+                finish_reason = str(choice.get("finish_reason") or "")
+                usage = res_json.get("usage") or {}
+                content = choice["message"].get("content") or ""
+                if not transcript:
+                    asr_meta["finish_reason"] = finish_reason
+                    asr_meta["usage"] = usage
                 parsed = _extract_json_object(content)
                 if not transcript:
                     transcript = (parsed.get("transcript") or "").strip()
-                    segs = parsed.get("segments")
-                    if isinstance(segs, list) and segs:
-                        has_ts = False
-                        for item in segs:
-                            if isinstance(item, dict):
-                                txt = str(item.get("text") or "").strip()
-                                if not txt:
-                                    continue
-                                seg_entry: dict[str, Any] = {"text": txt}
-                                if "start_s" in item and "end_s" in item:
-                                    try:
-                                        seg_entry["start_s"] = float(item["start_s"])
-                                        seg_entry["end_s"] = float(item["end_s"])
-                                        has_ts = True
-                                    except (TypeError, ValueError):
-                                        pass
-                                raw_segments.append(seg_entry)
-                            else:
-                                s_clean = str(item).strip()
-                                if s_clean:
-                                    raw_segments.append({"text": s_clean})
-                        if has_ts:
-                            timestamp_source = "omni"
-                    else:
-                        sents = parsed.get("sentences") or []
-                        if isinstance(sents, list):
-                            for s in sents:
-                                s_clean = str(s).strip()
-                                if s_clean:
-                                    raw_segments.append({"text": s_clean})
+                    raw_segments = _normalize_segment_texts(parsed)
                     engine_used = f"{ms.omni.model} (OMNI Audio)"
                 if isinstance(parsed.get("vocal_diag"), dict):
                     vocal_diag.update(parsed["vocal_diag"])
         except Exception as exc:
+            if not transcript:
+                asr_meta["finish_reason"] = "error"
             vocal_diag["omni_error"] = str(exc)[:200]
 
     return {
@@ -232,6 +356,7 @@ async def transcribe_and_listen(
         "transcript": transcript,
         "raw_segments": raw_segments,
         "vocal_diag": vocal_diag,
+        "asr_meta": asr_meta,
     }
 
 

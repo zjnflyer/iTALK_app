@@ -57,6 +57,10 @@ class PurchaseItemRequest(BaseModel):
     quantity: int = 1
 
 
+class UserSettingsRequest(BaseModel):
+    practice_language: str
+
+
 class TestTuneProfileRequest(BaseModel):
     energy: int | None = None
     amethysts: int | None = None
@@ -148,23 +152,25 @@ async def health():
 @app.get("/api/bootstrap")
 async def bootstrap(user_id: str = Depends(_resolve_user_id)):
     today_str = date.today().isoformat()
+    profile = db.get_profile(user_id=user_id)
+    lang_pref = profile.get("practice_language", "zh")
     override = db.get_daily_combo_override(today_str, user_id=user_id)
     if override:
         daily_combo = override["combo"]
         reroll_remaining = max(0, 1 - int(override.get("reroll_count") or 0))
     else:
-        daily_combo = curriculum.get_daily_combo()
+        daily_combo = curriculum.get_daily_combo(lang_pref=lang_pref)
         reroll_remaining = 1
     model_status = ai_clients.get_model_status()
-    profile = db.get_profile(user_id=user_id)
     return {
         "profile": profile,
         "shop_items": db.list_shop_items(user_id=user_id, profile=profile),
         "daily_combo": daily_combo,
         "reroll_remaining": reroll_remaining,
-        "studio": curriculum.get_studio_catalog(),
+        "studio": curriculum.get_studio_catalog(lang=lang_pref),
         "models": model_status,
-        "achievements": db.list_achievements(user_id=user_id),
+        "achievements": db.list_achievements(user_id=user_id, profile=profile),
+        "achievement_branches": db.ACHIEVEMENT_BRANCHES,
         "latency_model": db.get_latency_model(model_status["asr"]["active_engine"]),
         "test_mode": {
             "allowed": test_support.is_test_mode_allowed(),
@@ -172,6 +178,59 @@ async def bootstrap(user_id: str = Depends(_resolve_user_id)):
             "active_user_id": user_id,
             "is_sandbox": user_id == db.TEST_SANDBOX_USER_ID,
         },
+    }
+
+
+@app.post("/api/profile/settings")
+async def update_profile_settings(
+    body: UserSettingsRequest,
+    user_id: str = Depends(_resolve_user_id),
+):
+    """Persist user practice_language ('zh' | 'random' | 'en') and align today's combo immediately."""
+    try:
+        profile = db.update_user_settings(
+            user_id=user_id,
+            practice_language=body.practice_language,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    today = date.today()
+    today_str = today.isoformat()
+    lang_pref = profile["practice_language"]
+    override = db.get_daily_combo_override(today_str, user_id=user_id)
+    if override:
+        old_combo = override["combo"]
+        w_code = old_combo["warmup"]["code"]
+        p_code = old_combo["practice"]["code"]
+        session_lang = curriculum.resolve_practice_language(lang_pref)
+        new_combo = {
+            "date": today_str,
+            "lang": session_lang,
+            "theme_title": f"{curriculum.WARMUP_META[w_code]['name']} × {curriculum.PRACTICE_META[p_code]['name']}",
+            "warmup": curriculum.get_warmup_payload(w_code, lang=session_lang),
+            "practice": curriculum.get_practice_payload(p_code, lang=session_lang),
+            "tip": old_combo.get("tip") or curriculum.DAILY_TIPS[today.toordinal() % len(curriculum.DAILY_TIPS)],
+        }
+        reroll_cnt = int(override.get("reroll_count") or 0)
+        db.set_daily_combo_override(
+            combo_date=today_str,
+            warmup_code=w_code,
+            practice_code=p_code,
+            combo=new_combo,
+            reroll_count=reroll_cnt,
+            user_id=user_id,
+        )
+        daily_combo = new_combo
+        reroll_remaining = max(0, 1 - reroll_cnt)
+    else:
+        daily_combo = curriculum.get_daily_combo(day=today, lang_pref=lang_pref)
+        reroll_remaining = 1
+
+    return {
+        "profile": profile,
+        "daily_combo": daily_combo,
+        "reroll_remaining": reroll_remaining,
     }
 
 
@@ -203,13 +262,16 @@ async def shop_purchase(
 @app.post("/api/daily-combo/reroll")
 async def reroll_daily_combo(user_id: str = Depends(_resolve_user_id)):
     today_str = date.today().isoformat()
+    profile = db.get_profile(user_id=user_id)
+    lang_pref = profile.get("practice_language", "zh")
     override = db.get_daily_combo_override(today_str, user_id=user_id)
     if override and int(override.get("reroll_count") or 0) >= 1:
         raise HTTPException(status_code=409, detail="今日换一换次数已用完，明天再来试试吧")
-    base_combo = override["combo"] if override else curriculum.get_daily_combo()
+    base_combo = override["combo"] if override else curriculum.get_daily_combo(lang_pref=lang_pref)
     next_combo = curriculum.reroll_daily_combo(
         current_warmup_code=base_combo["warmup"]["code"],
         current_practice_code=base_combo["practice"]["code"],
+        lang_pref=lang_pref,
     )
     saved = db.save_daily_combo_override(
         combo_date=today_str,
@@ -225,13 +287,13 @@ async def reroll_daily_combo(user_id: str = Depends(_resolve_user_id)):
 
 
 @app.get("/api/prompt/warmup/{code}")
-async def get_new_warmup(code: str):
-    return curriculum.get_warmup_payload(code.upper())
+async def get_new_warmup(code: str, lang: str = "zh"):
+    return curriculum.get_warmup_payload(code.upper(), lang=lang)
 
 
 @app.get("/api/prompt/practice/{code}")
-async def get_new_practice(code: str):
-    return curriculum.get_practice_payload(code.upper())
+async def get_new_practice(code: str, lang: str = "zh"):
+    return curriculum.get_practice_payload(code.upper(), lang=lang)
 
 
 async def _save_upload_and_transcode(audio: UploadFile, tmp_dir: Path) -> Path:

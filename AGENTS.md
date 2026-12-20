@@ -20,7 +20,7 @@
 | 当你修改了以下内容… | 必须同步检查并更新的文档 | 更新要点 |
 | :--- | :--- | :--- |
 | `.env.example`、`model_selection.py`、`ai_clients.py` | [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md) | 更新“模型 API 可用性矩阵”、双通道路由逻辑、实测约束（如 Data URI、推理 Token 预算） |
-| `audio_dsp.py`、`evaluator.py`、`db.py`、`main.py` | [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md) | 同步 DSP 指标定义、双语规则逻辑、API 路由或 SQLite/Supabase 表结构变更 |
+| `audio_dsp.py`、`evaluator.py`、`db.py`、`main.py` | [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)、[iTALK_Scoring_XP_Level_Design.md](./iTALK_Scoring_XP_Level_Design.md)、[iTALK_Achievement_System_Design.md](./iTALK_Achievement_System_Design.md)、[iTALK_Economy_Items_Energy_Design.md](./iTALK_Economy_Items_Energy_Design.md) | 同步 DSP 指标定义、评分/XP/等级公式、28 项成就树规则、道具经济规则、API 路由或表结构变更 |
 | `static/styles.css`、`static/index.html`、`static/app.js` 或 UI 流程 | [design.md](./design.md)（+ 重大改版同步 Figma `PkdHtlqxR0W29XvOcP9EkQ`） | 同步 Design Tokens、页面清单、交互状态及“变更记录”表 |
 | `curriculum.py` 新增/调整训练方法（M01–M32）或 MVP 范围 | [iTALK_MVP.md](./iTALK_MVP.md)、[iTALK_Training_Methods_DB.md](./iTALK_Training_Methods_DB.md) | 更新方法状态（`✅ MVP已入选` / `⏳ 迭代候选`）与玩法机制描述 |
 | 完成一个阶段里程碑、新功能、重要 Bug 修复或实测结论 | [CHANGELOG.md](./CHANGELOG.md)、[README.md](./README.md) | 在 `CHANGELOG.md` 追加结构化条目，更新 `README.md` 进度勾选与启动命令 |

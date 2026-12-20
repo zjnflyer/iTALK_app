@@ -1,7 +1,7 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-19` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、外挂式测试模式与道具经济体系`  
-> **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
+> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-20` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、双语题库设置、28项成就树与原创徽章、道具经济体系`  
+> **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [成就树系统](./iTALK_Achievement_System_Design.md) | [评分与等级系统](./iTALK_Scoring_XP_Level_Design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
 > **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 
 ---
@@ -57,7 +57,7 @@
 | **语音识别 (ASR)** | `ASRAdapter`：优先 **`stepaudio-2.5-asr`**，当前自动直通 **`qwen3.8-omni-flash`** | **`stepaudio-2.5-asr`**（填入密钥即生效） | 同上（高并发可切私有化 `FunASR`） | 不因单一密钥缺位阻塞开发，同时保留专用 ASR 扩展位 |
 | **多模态音频诊断 (OMNI)** | **`qwen3.8-omni-flash`**（`OMNI_BASE_URL`） | **`qwen3.8-omni-flash`** | 同上 | 已实测可用，在阶段一即解锁原生听觉语气/真诚度评估能力 |
 | **文本评估 LLM (TEXT)** | **`deepseek-v4.1-flash`**（`TEXT_BASE_URL`） | **`deepseek-v4.1-flash`** | 同上 | 已实测可用，支持严格 JSON 输出，逻辑结构拆解锐利、成本低 |
-| **打断语音提示 (TTS)** | 浏览器原生 `Web Speech API`（`speechSynthesis`）+ 视觉震动/高亮卡片（零额外 API 依赖） | 预生成静态音频文件（M19 插话音频） | 流式 TTS 实时语音合成 | 阶段一零额外密钥即实现 M19 真实听觉插话打断体验 |
+| **打断语音提示 (TTS)** | M19 打断插话沿用浏览器原生 `Web Speech API`（按中/英题面自动切 `zh-CN`/`en-US`）+ 视觉高亮卡；反馈页优化示范暂下线 TTS 播报，仅提供优化逐字稿（待后续接入高质量 TTS 模型恢复） | 预生成静态音频文件（M19 插话音频）+ 云端高质量示范 TTS | 流式 TTS 实时语音合成 | 避免浏览器机械朗读破坏切片复盘听感，保留 M19 即时打断沉浸感 |
 
 ### 2.3 仓库目录规划
 
@@ -246,6 +246,8 @@ create table profiles (
   energy_reset_date text,                 -- 能量值最近重置日期（YYYY-MM-DD）
   ability_reward_level int default 1,     -- 已结算紫水晶奖励的即席能力值整数阶位
   streak_protected_date text,             -- 最近一次免断签盾牌自动保护日期（防同日重复扣减）
+  practice_language text default 'zh',    -- 练习语言偏好：'zh' | 'random' | 'en'
+  best_twister_3rep_s real,               -- 绕口令 3 遍 >=99% 准确率历史最快连读耗时（秒）
   created_at text default current_timestamp
 );
 
@@ -312,11 +314,11 @@ create table analysis_timings (
 ```
 
 - **即席能力值、紫水晶、能量值与免断签盾牌经济系统（`db.py` + `main.py`）**：
-  - **兼容迁移**：`init_db()` 对既有 SQLite `profiles` 自动执行幂等 `ALTER TABLE` 增量迁移，补齐 `amethysts`、`energy`、`energy_reset_date`、`ability_reward_level`、`streak_protected_date` 字段。
-  - **即席能力值与紫水晶奖励**：定义 `ability_score = round(( (1 + xp_agility/100) + (1 + xp_structure/100) + (1 + xp_composure/100) ) / 3, 1)`（保留 1 位小数）；开局默认赠送 `5` 枚紫水晶；每次热身或实战 XP 增长使 `floor(ability_score)` 超过 `ability_reward_level` 时，每上升 1 整数级自动奖励 `+5` 枚紫水晶并更新 `ability_reward_level`（杜绝重复发放）。
-  - **能量值每日 24:00 充满与开练即扣**：上限 `5/5`，每日零点跨日（`energy_reset_date != today`）在 `_reconcile_daily_state()` 中自动恢复至 `5/5`（前端同步内置日期跨天监听）；用户点击开始 3 分钟练习时调用 `POST /api/practice/start` 原子扣除 `5` 点能量（无论是否完成均不退还），若能量 `< 5` 返回 `409` 并拦截开练。
-  - **免断签盾牌自动守护与商城兑换（`POST /api/shop/purchase`）**：开局赠送 `1` 个、持有上限 `2` 个；跨日遗漏打卡（`delta >= 2`）时由 `_reconcile_daily_state()` 自动消耗对应数量盾牌并记录 `streak_protected_date` 保住连胜。`POST /api/shop/purchase` 支持 `energy`（紫水晶 `1:1` 补充，不得超过 `5/5`）与 `streak_shield`（`5` 紫水晶/个，不得超过 `2/2`）。测试台同步提供 `POST /api/test/profile-tune` 用于沙盒快捷调参。
-- **热身即时 XP 与成就判定**：`evaluate_warmup()` 完成后立即调用 `award_warmup_xp()` 发放阶段 XP；`POST /api/sessions/{session_id}/reflect` 触发 `evaluate_and_unlock_achievements()` 检查 5 项 MVP 里程碑（`first_loop`、`zero_apology`、`high_score_85`、`streak_3`、`streak_7`）并去重落库。
+  - **兼容迁移**：`init_db()` 对既有 SQLite `profiles` 自动执行幂等 `ALTER TABLE` 增量迁移，补齐 `amethysts`、`energy`、`energy_reset_date`、`ability_reward_level`、`streak_protected_date`、`practice_language`、`best_twister_3rep_s` 字段。
+  - 完整经济模型与数值平衡见 [iTALK_Economy_Items_Energy_Design.md](./iTALK_Economy_Items_Energy_Design.md)；评分、三维 XP 与即席能力值公式见 [iTALK_Scoring_XP_Level_Design.md](./iTALK_Scoring_XP_Level_Design.md)。
+- **练习语言偏好与双语题库（`POST /api/profile/settings` + `curriculum.py`）**：
+  - 支持 `zh`（中文）/ `random`（随机）/ `en`（英文）持久化设置，切换后立即重算当日组合且不消耗「换一换」次数；`WARMUP_M02_TWISTERS` 已扩充至 10 中 + 10 英共 20 条绕口令，其余 7 类热身与实战均配齐双语题库。
+- **热身即时 XP 与 28 项成就树判定**：`evaluate_warmup()` 完成后立即调用 `award_warmup_xp()` 发放阶段 XP，其中 `M02` 绕口令以 VAD 有效发声首尾跨度 `speech_span_s` 计量 3 遍连读耗时，在达成 `>= 3` 遍且准确率 `>= 99%` 时即时记录 `best_twister_3rep_s` 并触发绕口令能手/高手/大师（`10s / 7s / 5s`）成就解锁；`POST /api/sessions/{session_id}/reflect` 触发 `evaluate_and_unlock_achievements()` 对 5 大分支共 28 项成就做全量历史聚合并去重落库，同时向前端返回 `icon_url`、`badge_tag` 与实时进度（详见 [iTALK_Achievement_System_Design.md](./iTALK_Achievement_System_Design.md)）。
 - **自适应等待倒计时预估模型（Bayesian-Damped EWMA）**：
   - 按 `(task_type, asr_engine)` 维护线性先验 `T_prior(audio_s) = base_s + per_audio_s * audio_s`（区分 `qwen3.8-omni-flash` 与 `stepaudio-2.5-asr`）。
   - 每次分析写入 `analysis_timings`（各组保留最新 30 条）；`get_latency_model()` 对最近 20 条实测/先验倍率 `actual_s / prior_pred_s` 按指数衰减权重 `0.8^age` 与先验伪样本（权重 `k=2.0` 锚定 `1.0`）计算阻尼校准倍率 `scale_factor`，再乘以 `1.08` 安全缓冲系数后随 `/api/bootstrap` 与每次 `/analyze` 下发前端，实现越用越准且偏向略早完成（不死卡 `0s`）的倒计时体验。
@@ -325,6 +327,11 @@ create table analysis_timings (
   - 所有标准业务接口通过请求头 `X-iTALK-User-Id` 支持多账号隔离（受 `ITALK_ALLOW_TEST_MODE` 控制，本地原型默认开启，线上可通过 `ITALK_ALLOW_TEST_MODE=0` 关闭）。测试模式默认指向 `test-sandbox-user`，使测试操作走**完全一致的生产接口与持久化逻辑**，同时与正式账号 `local-mvp-user` 的记录、连胜、成就与切片文件完全隔离。
   - 新增测试台专用接口：`GET /test`（307 跳转 `/?test=1`）、`GET /api/test/catalog`（返回 `curriculum.py` 未抽样完整题库与随机词池）、`POST /api/test/build-combo`（按指定模式/随机项/自定义参数构建标准用户负载并可选写入当日组合且不消耗换一换次数）、`POST /api/test/synthesize-speech`（安全通过 UTF-8 临时文件调用 Windows SAPI 或节奏波形兜底合成 16kHz Mono WAV，支持句间精确静音插顿）、`POST /api/test/seed`（注入 `fresh` / `completed_today` / `streak_2_ready` / `streak_6_ready` / `weekly_rich` 沙盒场景）、`POST /api/test/profile-tune`（沙盒经济原子调参：支持 `energy`、`amethysts_delta`、`streak_freeze_left`、`xp_delta` 触发整数进阶发水晶）、`POST /api/test/reset`（重置换一换次数或清空数据，清空正式账号强制 `confirm_production=true` 保护）及 `POST /api/test/mock-preview`（零 API 成本 UI 状态预览）。
 - **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段自适应时长切片（`.wav`）。
+- **OMNI 转写可靠性四层兜底（`audio_dsp.py` + `ai_clients.py` + `evaluator.py`）**：
+  1. **Prompt 减负与预算扩容**：`qwen3.8-omni-flash` 兜底转写不再要求模型心算逐句时间戳（交由本地 VAD 停顿谷底精准吸附），并将 `max_tokens` 提升至 `4096`，同时记录 `finish_reason` 与 `usage`（实测 86s 音频仅纯转写即消耗 ~1257 `reasoning_tokens`）；
+  2. **多信号完整性校验门（`check_asr_completeness`）**：基于 `effective_speech_ms`（纯有效发声时长）校验 `output_truncated`（`finish_reason == "length"`）、`empty_transcript`、中文有效语速 `< 105 字/分`、英文 `< 65 WPM` 及 `>= 25s` 单句塌缩；
+  3. **VAD 停顿分段并发重试（`split_wav_on_pauses` + `transcribe_wav_chunked_omni`）**：触发校验门后按真实停顿谷底切为 `20~34s` 分段并发纯转写（`max_concurrency=3`），按块偏移独立执行音文对齐，严格择优（保留字数更多结果）；若重试后仍异常，置 `asr_quality_warning: true` 并在反馈页展示温和提醒卡片；
+  4. **切片硬护栏（`_guard_degraded_slice_bounds`）**：防止单句塌缩或异常超长段（`> 35s`）导致高光/优化切片双双导出完整 86s 音频。
 
 ---
 

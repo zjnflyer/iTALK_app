@@ -425,3 +425,69 @@ def slice_audio_clip(
         samples[-fade_len:] *= ramp[::-1]
 
     return _write_wav16k(out_wav_path, samples, sr)
+
+
+def split_wav_on_pauses(
+    wav_path: Path,
+    out_dir: Path,
+    *,
+    target_chunk_s: float = 25.0,
+    min_chunk_s: float = 12.0,
+    max_chunk_s: float = 34.0,
+    acoustics: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Split a long WAV cleanly on real pause midpoints for reliable chunked ASR retry.
+
+    Returns a list of `{"path": Path, "start_ms": int, "end_ms": int}` covering `[0, duration_ms]`.
+    Never cuts inside a spoken word when a pause gap exists inside the search window.
+    """
+    ac = acoustics if acoustics is not None else analyze_acoustics(wav_path)
+    duration_ms = int(ac.get("duration_ms") or 0)
+    if duration_ms <= int(max_chunk_s * 1000):
+        return [{"path": wav_path, "start_ms": 0, "end_ms": duration_ms}]
+
+    gaps: list[list[int]] = ac.get("pause_gaps") or ac.get("silence_segments") or []
+    target_ms = int(target_chunk_s * 1000)
+    min_ms = int(min_chunk_s * 1000)
+    max_ms = int(max_chunk_s * 1000)
+
+    split_points: list[int] = [0]
+    cursor = 0
+    while duration_ms - cursor > max_ms:
+        win_lo = cursor + min_ms
+        win_hi = min(duration_ms - max(4000, min_ms // 2), cursor + max_ms)
+        ideal = cursor + target_ms
+
+        best_mid = None
+        best_score = float("-inf")
+        for gs, ge in gaps:
+            mid = int((gs + ge) // 2)
+            if win_lo <= mid <= win_hi:
+                gap_dur = max(0, int(ge - gs))
+                # Strongly favor longer breath pauses while staying near target chunk length
+                score = gap_dur * 2.2 - abs(mid - ideal) * 0.12
+                if score > best_score:
+                    best_score = score
+                    best_mid = mid
+
+        if best_mid is None:
+            # No pause inside window: split evenly near target
+            best_mid = max(win_lo, min(win_hi, ideal))
+        split_points.append(best_mid)
+        cursor = best_mid
+
+    split_points.append(duration_ms)
+
+    # Merge a tiny trailing tail (< 4s) into the previous chunk if it stays reasonable
+    if len(split_points) >= 3 and (split_points[-1] - split_points[-2]) < 4000:
+        split_points.pop(-2)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    chunks: list[dict[str, Any]] = []
+    for idx in range(len(split_points) - 1):
+        s_ms = int(split_points[idx])
+        e_ms = int(split_points[idx + 1])
+        chunk_path = out_dir / f"chunk_{idx:02d}.wav"
+        slice_audio_clip(wav_path, s_ms, e_ms, chunk_path)
+        chunks.append({"path": chunk_path, "start_ms": s_ms, "end_ms": e_ms})
+    return chunks

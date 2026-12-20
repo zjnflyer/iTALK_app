@@ -122,6 +122,7 @@
       window.history.replaceState({}, "", url.pathname + url.search + url.hash);
     } catch {}
     app.applyHostTheme();
+    if (app.state.view === "mine") app.render();
   }
 
   function detectThemeChoice() {
@@ -767,7 +768,7 @@
               return `
                 <button class="tw-item-card ${sel ? "is-selected" : ""}" data-m02-pick="${esc(t.id)}" type="button">
                   <div class="tw-item-top">
-                    <span class="tw-item-title">${esc(t.title)}</span>
+                    <span class="tw-item-title">[${t.lang === "en" ? "EN" : "中"}] ${esc(t.title)}</span>
                     <span class="tw-tag ${sel ? "is-terra" : ""}">${esc(t.id)} · 连读 ${t.target_reps} 遍</span>
                   </div>
                   <div class="tw-item-desc">${esc(t.text)}</div>
@@ -1984,7 +1985,12 @@
       loadCatalog().then(() => renderWorkbench()).catch(() => {});
       return;
     }
-    if (name === "reflect:saved" || name === "bootstrap") {
+    if (name === "theme:changed") {
+      tm.themeChoice = detail.pref === "system" ? "auto" : detail.pref;
+      renderWorkbench();
+      return;
+    }
+    if (name === "reflect:saved" || name === "bootstrap" || name === "settings:updated") {
       loadCatalog().then(() => {
         if (tm.tab === "sandbox" || tm.tab === "inspect") renderWorkbench();
         else updateLiveTelemetry();

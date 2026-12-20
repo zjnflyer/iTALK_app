@@ -351,10 +351,70 @@ const MEDAL_ICON_MAP = {
   shield: "shieldFill",
   flame: "flameFill",
   bolt: "boltFill",
+  trophy: "trophyFill",
+};
+
+const TIER_LABELS = {
+  1: "入门",
+  2: "进阶",
+  3: "精通",
+  4: "传奇",
+};
+
+const ACHIEVEMENT_BADGE_VERSION = "3.7";
+
+const TIER_TONE_MAP = {
+  1: "sage",
+  2: "slate",
+  3: "ochre",
+  4: "amethyst",
 };
 
 function medalIconName(name) {
   return MEDAL_ICON_MAP[name] || name || "sparklesFill";
+}
+
+function renderAchievementBadge(a, { size = 68, compact = false, forceUnlocked = false } = {}) {
+  const key = a && a.key ? String(a.key) : "first_loop";
+  const unlocked = forceUnlocked || Boolean(a && a.unlocked);
+  const tier = Number((a && a.tier) || 1);
+  const tone = TIER_TONE_MAP[tier] || (a && a.tone) || "sage";
+  const tag = a && a.badge_tag ? String(a.badge_tag) : "";
+  const src = (a && a.icon_url) || `/static/assets/achievements/${encodeURIComponent(key)}.svg`;
+  const cls = [
+    "ach-badge",
+    unlocked ? "is-unlocked" : "is-locked",
+    `is-tone-${escapeHtml(tone)}`,
+    a && Number(a.tier) === 4 ? "is-legendary" : "",
+    compact ? "is-compact" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const tagHtml = tag
+    ? `<span class="ach-badge-tag tabular" aria-hidden="true">${escapeHtml(tag)}</span>`
+    : "";
+
+  const lockedDotHtml = !unlocked
+    ? `<span class="ach-badge-lock-corner" aria-hidden="true">${icon("lockFill", compact ? 9 : 10)}</span>`
+    : "";
+
+  return `
+    <span class="${cls}" style="width:${size}px;height:${size}px;">
+      <img
+        class="ach-badge-img"
+        src="${escapeHtml(src)}?v=${ACHIEVEMENT_BADGE_VERSION}"
+        alt="${escapeHtml((a && a.title) || "成就徽章")}"
+        width="${size}"
+        height="${size}"
+        loading="lazy"
+        decoding="async"
+        draggable="false"
+      />
+      ${tagHtml}
+      ${lockedDotHtml}
+    </span>
+  `;
 }
 
 function modeUi(code, fallbackName = "即兴练习") {
@@ -368,7 +428,7 @@ function cleanTipText(tip) {
     .trim();
 }
 
-function resolveHostTheme() {
+function getAppearancePref() {
   try {
     const params = new URLSearchParams(window.location.search);
     const urlTheme = params.get("theme");
@@ -376,6 +436,28 @@ function resolveHostTheme() {
     const saved = localStorage.getItem("morning_mist_theme");
     if (saved === "light" || saved === "dark") return saved;
   } catch {}
+  return "system";
+}
+
+function setAppearancePref(pref) {
+  const norm = pref === "light" || pref === "dark" ? pref : "system";
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("theme");
+    window.history.replaceState({}, "", url.pathname + url.search + url.hash);
+    if (norm === "system") {
+      localStorage.removeItem("morning_mist_theme");
+    } else {
+      localStorage.setItem("morning_mist_theme", norm);
+    }
+  } catch {}
+  applyHostTheme();
+  emitAppEvent("theme:changed", { pref: norm, theme: document.documentElement.dataset.theme });
+}
+
+function resolveHostTheme() {
+  const pref = getAppearancePref();
+  if (pref === "light" || pref === "dark") return pref;
   return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
     ? "dark"
     : "light";
@@ -388,11 +470,17 @@ function applyHostTheme() {
 function syncThemeFromHost() {
   applyHostTheme();
   window.addEventListener("storage", (e) => {
-    if (e.key === "morning_mist_theme") applyHostTheme();
+    if (e.key === "morning_mist_theme") {
+      applyHostTheme();
+      if (state.view === "mine") renderMine();
+    }
   });
   if (window.matchMedia) {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => applyHostTheme();
+    const onChange = () => {
+      applyHostTheme();
+      if (state.view === "mine") renderMine();
+    };
     if (mq.addEventListener) mq.addEventListener("change", onChange);
     else if (mq.addListener) mq.addListener(onChange);
   }
@@ -890,6 +978,12 @@ function renderAmethystBonusChip(amethystReward) {
 function showWarmupRewardModal(res) {
   const gain = res.gain || (res.xp_gains && (res.xp_gains.agility || res.xp_gains.composure)) || 6;
   const dimLabel = res.dimension_label || "临场敏捷";
+  const newlyUnlocked = Array.isArray(res.newly_unlocked_achievements)
+    ? res.newly_unlocked_achievements
+    : [];
+  const nextBtnText = newlyUnlocked.length
+    ? `查看新徽章 (${newlyUnlocked.length}) ${icon("arrowRight", 17)}`
+    : `继续 · 进入 90 秒实战 ${icon("arrowRight", 17)}`;
   showRewardModal(
     `
       <div class="reward-medallion">${icon("sparklesFill", 30)}</div>
@@ -902,13 +996,24 @@ function showWarmupRewardModal(res) {
         ${escapeHtml(res.highlight_metric || "状态已激活，趁热进入 90 秒即兴实战！")}
       </p>
       <button id="btn-modal-go-practice" class="btn-primary" type="button" style="margin-top:6px;">
-        继续 · 进入 90 秒实战 ${icon("arrowRight", 17)}
+        ${nextBtnText}
       </button>
     `,
     () => {
       document.getElementById("btn-modal-go-practice").onclick = () => {
-        closeRewardModal();
-        openFlowView("practice");
+        if (newlyUnlocked.length > 0) {
+          showAchievementModal(
+            newlyUnlocked,
+            () => {
+              closeRewardModal();
+              openFlowView("practice");
+            },
+            "收下勋章 · 进入 90 秒实战"
+          );
+        } else {
+          closeRewardModal();
+          openFlowView("practice");
+        }
       };
     }
   );
@@ -973,29 +1078,43 @@ function showLoopXpModal(reflectRes, xpGains, newlyUnlocked, amethystReward = nu
   );
 }
 
-function showAchievementModal(achievements, onDone) {
+function showAchievementModal(achievements, onDone, ctaLabel = "收下勋章 · 返回首页") {
+  const list = Array.isArray(achievements) ? achievements : [];
+  const heroArtHtml =
+    list.length === 1
+      ? `<div class="reward-badge-hero">${renderAchievementBadge(list[0], { size: 96, forceUnlocked: true })}</div>`
+      : `<div class="reward-medallion">${icon("trophyFill", 30)}</div>`;
+  const headingText =
+    list.length === 1 ? escapeHtml(list[0].title) : `解锁 ${list.length} 项成长徽章`;
+  const bodyHtml =
+    list.length === 1
+      ? `<p class="secondary" style="margin:0;">${escapeHtml(list[0].desc)}</p>`
+      : `
+        <div class="stack-sm" style="width:100%;margin:2px 0;">
+          ${list
+            .map(
+              (a) => `
+            <div class="milestone-item">
+              <span class="milestone-item-badge">${renderAchievementBadge(a, { size: 52, compact: true, forceUnlocked: true })}</span>
+              <div style="min-width:0;">
+                <div style="font-size:14px;font-weight:800;color:var(--ink);">${escapeHtml(a.title)}</div>
+                <div style="font-size:12px;color:var(--ink-2);line-height:1.4;">${escapeHtml(a.desc)}</div>
+              </div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      `;
+
   showRewardModal(
     `
-      <div class="reward-medallion">${icon("trophyFill", 30)}</div>
+      ${heroArtHtml}
       <span class="inline-kicker">${icon("sparklesFill", 14)} 新里程碑解锁</span>
-      <h3 id="reward-modal-title" class="reward-heading">解锁 ${achievements.length} 项成长徽章</h3>
-      <div class="stack-sm" style="width:100%;margin:2px 0;">
-        ${achievements
-          .map(
-            (a) => `
-          <div class="milestone-item">
-            <span class="milestone-item-icon">${icon(medalIconName(a.icon), 20)}</span>
-            <div>
-              <div style="font-size:14px;font-weight:800;color:var(--ink);">${escapeHtml(a.title)}</div>
-              <div style="font-size:12px;color:var(--ink-2);">${escapeHtml(a.desc)}</div>
-            </div>
-          </div>
-        `
-          )
-          .join("")}
-      </div>
+      <h3 id="reward-modal-title" class="reward-heading">${headingText}</h3>
+      ${bodyHtml}
       <button id="btn-modal-confirm-ach" class="btn-primary" type="button" style="margin-top:4px;">
-        ${icon("check", 18)} 收下勋章 · 返回首页
+        ${icon("check", 18)} ${escapeHtml(ctaLabel)}
       </button>
     `,
     () => {
@@ -1083,10 +1202,6 @@ function openItemPurchaseSheet(itemKey, opts = {}) {
     const canAfford = amethysts >= totalCost;
     const disabled = isFull || !canAfford;
 
-    const alertHtml = opts.blockedReason
-      ? `<div class="sheet-alert">当前能量值不足（${energy}/${energyMax}），每次 3 分钟练习需消耗 5 点能量，补充后即可开始练习</div>`
-      : "";
-
     const titleHtml = isEnergy
       ? `补充 <span class="sheet-title-hl">能量值</span>，随时开启 3 分钟练习`
       : `获取 <span class="sheet-title-hl">免断签盾牌</span>，守护你的连续打卡`;
@@ -1100,7 +1215,7 @@ function openItemPurchaseSheet(itemKey, opts = {}) {
       : `当前持有 ${shields} / ${shieldMax} 个（最多持有 ${shieldMax} 个）`;
 
     const descText = isEnergy
-      ? "每次点击开始 3 分钟练习即消耗 5 点能量；紫水晶可 1:1 兑换能量值。"
+      ? "紫水晶可 1:1 兑换能量值。"
       : "遗漏打卡日自动消耗 1 个免断签盾牌守护连续记录，无需手动开启。";
 
     const qtyBarHtml =
@@ -1136,7 +1251,6 @@ function openItemPurchaseSheet(itemKey, opts = {}) {
         <div class="sheet-top-row">
           <span class="sheet-balance tabular">${cartoonAmethyst(20, false)} ${amethysts}</span>
         </div>
-        ${alertHtml}
         <h3 id="sheet-modal-title" class="sheet-title">${titleHtml}</h3>
         <div class="sheet-art">${artHtml}</div>
         <span class="sheet-owned-meta tabular">${ownedMeta}</span>
@@ -1217,6 +1331,172 @@ function openItemPurchaseSheet(itemKey, opts = {}) {
   if (sheetEl) requestAnimationFrame(() => sheetEl.focus({ preventScroll: true }));
 }
 
+function sortAchievementsForSummary(list) {
+  return (list || []).slice().sort((a, b) => {
+    if (Boolean(a.unlocked) !== Boolean(b.unlocked)) return a.unlocked ? -1 : 1;
+    const pa = Number(a.progress_pct || 0);
+    const pb = Number(b.progress_pct || 0);
+    if (pa !== pb) return pb - pa;
+    return Number(a.tier || 1) - Number(b.tier || 1);
+  });
+}
+
+function formatAchProgress(a, { detailed = false } = {}) {
+  const isLte = a && a.comparison === "lte";
+  const tgt = a.progress_target ?? a.target ?? 1;
+  const cur = a.progress_current;
+
+  if (a.unlocked) {
+    if (isLte && detailed && cur != null && Number(cur) > 0) {
+      return `已解锁 · ${Number(cur).toFixed(1)}s`;
+    }
+    return "已解锁";
+  }
+
+  if (isLte) {
+    const tgtLabel = Number.isInteger(Number(tgt)) ? `${Number(tgt)}s` : `${tgt}s`;
+    if (cur == null || Number(cur) <= 0) {
+      return detailed ? `待挑战 · ≤${tgtLabel}` : `≤${tgtLabel}`;
+    }
+    const bestLabel = `${Number(cur).toFixed(1)}s`;
+    return detailed ? `最佳 ${bestLabel} / ≤${tgtLabel}` : `${bestLabel} / ≤${tgtLabel}`;
+  }
+
+  const unit = a.unit || "";
+  return `${cur ?? 0} / ${tgt} ${unit}`.trim();
+}
+
+function openAchievementTreeSheet(focusBranch = "all", focusKey = null) {
+  if (!$sheetRoot) return;
+  const achievements =
+    (state.view === "weekly" && state.weekly && state.weekly.achievements) ||
+    (state.bootstrap && state.bootstrap.achievements) ||
+    [];
+  const branches =
+    (state.view === "weekly" && state.weekly && state.weekly.achievement_branches) ||
+    (state.bootstrap && state.bootstrap.achievement_branches) ||
+    [
+      { key: "streak", title: "习惯连胜", subtitle: "每天三分钟，把表达炼成肌肉记忆", icon: "flame" },
+      { key: "fluency", title: "气场流畅", subtitle: "戒除自我贬低，用停顿取代口头禅", icon: "shield" },
+      { key: "mastery", title: "巅峰表现", subtitle: "结论先行，追求结构与气场的高光输出", icon: "trophy" },
+      { key: "arena", title: "实战图鉴", subtitle: "解锁全题型、绕口令竞速与高压控场，双语游刃有余", icon: "layers" },
+      { key: "growth", title: "自省精进", subtitle: "坚持微自省与长期沉淀，完成表达重塑", icon: "sparkles" },
+    ];
+
+  let activeBranch = focusBranch || "all";
+  const unlockedTotal = achievements.filter((a) => a.unlocked).length;
+  const toneAttr = state.view === "weekly" ? "" : ' data-sheet-tone="amethyst"';
+
+  const renderTree = () => {
+    const visibleBranches =
+      activeBranch === "all" ? branches : branches.filter((br) => br.key === activeBranch);
+
+    const branchBlocksHtml = visibleBranches
+      .map((br) => {
+        const nodes = achievements.filter((a) => a.branch === br.key);
+        const brUnlocked = nodes.filter((a) => a.unlocked).length;
+        return `
+          <section class="tree-branch">
+            <div class="tree-branch-head">
+              <div class="tree-branch-title-wrap">
+                <span class="tree-branch-icon">${icon(medalIconName(br.icon), 16)}</span>
+                <div>
+                  <div class="tree-branch-title">${escapeHtml(br.title)}</div>
+                  <div class="tree-branch-sub">${escapeHtml(br.subtitle)}</div>
+                </div>
+              </div>
+              <span class="tree-branch-count tabular">${brUnlocked}/${nodes.length}</span>
+            </div>
+            <div class="tree-nodes">
+              ${nodes
+                .map((a, idx) => {
+                  const tierLabel = TIER_LABELS[a.tier] || "入门";
+                  const pct = a.unlocked ? 100 : Math.max(0, Math.min(100, Number(a.progress_pct || 0)));
+                  const isFocused = focusKey && a.key === focusKey;
+                  return `
+                    <div class="tree-node ${a.unlocked ? "unlocked" : ""} ${isFocused ? "is-focused" : ""}" data-tree-key="${escapeHtml(a.key)}">
+                      <div class="tree-rail">
+                        <div class="tree-node-badge">
+                          ${renderAchievementBadge(a, { size: 58, compact: true })}
+                        </div>
+                        ${idx < nodes.length - 1 ? `<span class="tree-line ${a.unlocked ? "is-lit" : ""}" aria-hidden="true"></span>` : ""}
+                      </div>
+                      <div class="tree-node-body">
+                        <div class="tree-node-head">
+                          <strong class="tree-node-title">${escapeHtml(a.title)}</strong>
+                          <span class="tree-tier-tag is-t${a.tier || 1}">${tierLabel}</span>
+                        </div>
+                        <div class="tree-node-desc">${escapeHtml(a.desc)}</div>
+                        <div class="tree-node-prog-row">
+                          <div class="bar-track is-xs"><div class="bar-fill" style="width:${pct}%;"></div></div>
+                          <span class="tree-node-prog-text tabular">${escapeHtml(formatAchProgress(a, { detailed: true }))}</span>
+                        </div>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>
+          </section>
+        `;
+      })
+      .join("");
+
+    $sheetRoot.innerHTML = `
+      <div class="bottom-sheet is-tree-sheet"${toneAttr} tabindex="-1">
+        <span class="sheet-handle" aria-hidden="true"></span>
+        <div class="tree-sheet-header">
+          <div style="text-align:left;">
+            <h3 id="sheet-modal-title" class="tree-sheet-title">成就树</h3>
+            <span class="muted tabular">已解锁 ${unlockedTotal} / ${achievements.length} 项</span>
+          </div>
+          <button id="btn-tree-close" class="icon-btn" type="button" aria-label="关闭成就树" style="margin-left:0;margin-right:-10px;">
+            ${icon("x", 20)}
+          </button>
+        </div>
+        <div class="tree-filter-bar" role="tablist" aria-label="成就树分支筛选">
+          <button class="tree-filter-pill ${activeBranch === "all" ? "is-active" : ""}" data-branch-tab="all" type="button">全部 (${achievements.length})</button>
+          ${branches
+            .map(
+              (br) =>
+                `<button class="tree-filter-pill ${activeBranch === br.key ? "is-active" : ""}" data-branch-tab="${escapeHtml(br.key)}" type="button">${escapeHtml(br.title)}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="tree-scroll-body">
+          ${branchBlocksHtml}
+        </div>
+      </div>
+    `;
+
+    const closeBtn = document.getElementById("btn-tree-close");
+    if (closeBtn) closeBtn.onclick = closePurchaseSheet;
+    $sheetRoot.querySelectorAll("[data-branch-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        activeBranch = btn.dataset.branchTab;
+        focusKey = null;
+        renderTree();
+      };
+    });
+
+    if (focusKey) {
+      const targetNode = $sheetRoot.querySelector(`[data-tree-key="${focusKey}"]`);
+      if (targetNode) {
+        requestAnimationFrame(() => targetNode.scrollIntoView({ behavior: "smooth", block: "center" }));
+      }
+    }
+  };
+
+  renderTree();
+  $sheetRoot.setAttribute("aria-labelledby", "sheet-modal-title");
+  $sheetRoot.classList.remove("hidden");
+  $sheetRoot.onclick = (e) => {
+    if (e.target === $sheetRoot) closePurchaseSheet();
+  };
+  const sheetEl = $sheetRoot.querySelector(".bottom-sheet");
+  if (sheetEl) requestAnimationFrame(() => sheetEl.focus({ preventScroll: true }));
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && $sheetRoot && !$sheetRoot.classList.contains("hidden")) {
     closePurchaseSheet();
@@ -1240,10 +1520,13 @@ function renderTopStatusBar() {
   const amethysts = Number(p.amethysts ?? 5);
 
   if (state.view === "mine") {
-    // Requirement 2d: Only show amethyst count when in "我的" tab, hide all other icons
+    // Keep top-left brand lockup consistent across all tabs; right side shows only amethyst count
     $topBar.classList.add("is-mine-bar");
     $topBar.innerHTML = `
-      <h1 class="top-bar-page-title">我的</h1>
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">${icon("brandWave", 22)}</span>
+        <span class="brand-title">即席</span>
+      </div>
       <button id="hud-amethyst-btn" class="hud-stat is-amethyst tabular" type="button" title="当前紫水晶数量" aria-label="当前紫水晶 ${amethysts} 枚">
         <span class="hud-icon-wrap">${cartoonAmethyst(24, false)}</span>
         <span>${amethysts}</span>
@@ -1482,7 +1765,7 @@ function renderHome() {
             <div class="quest-disc">${icon(doneToday ? "check" : "sparkles", 23)}</div>
           </div>
           <span class="quest-time tabular">60s 复盘</span>
-          <span class="quest-name">双片段自省</span>
+          <span class="quest-name">切片自省</span>
         </div>
       </div>
 
@@ -1493,13 +1776,11 @@ function renderHome() {
             : `${cartoonEnergy(22, { level: energy, max: energyMax })} 能量不足 (${energy}/${energyMax}) · 点击补充`
         }
       </button>
-      <p class="start-energy-note ${hasEnoughEnergy ? "" : "is-low"} tabular">
-        ${
-          hasEnoughEnergy
-            ? `开始即消耗 ${energyCost} 点能量 · 每天 24:00 自动充满`
-            : `开始 3 分钟练习需 ${energyCost} 点能量，可用紫水晶 1:1 补充或等待 24:00 充满`
-        }
-      </p>
+      ${
+        hasEnoughEnergy
+          ? `<p class="start-energy-note tabular">开始即消耗 ${energyCost} 点能量 · 每天 24:00 自动充满</p>`
+          : ""
+      }
     </section>
 
     <hr class="section-divider" />
@@ -1646,15 +1927,15 @@ function renderWarmup() {
       <div id="m24-cue" class="breath-cue">${icon("wind", 15)} 每句末尾把气吐尽，停顿 1 秒再读下一句</div>
     `;
   } else {
+    const reps = Math.max(1, Number(w.target_reps || 3));
+    const isLong = (w.text || "").length > 34;
     stageHtml = `
       <span class="inline-kicker is-muted">${icon("mouth", 15)} ${escapeHtml(w.title || "绕口令聚焦")}</span>
-      <h2 class="twister-text">${escapeHtml(w.text)}</h2>
-      <div class="rep-dots" aria-label="连读 3 遍提示">
-        <span class="rep-dot tabular">1</span>
-        <span class="rep-dot tabular">2</span>
-        <span class="rep-dot tabular">3</span>
+      <h2 class="twister-text ${isLong ? "is-long" : ""}">${escapeHtml(w.text)}</h2>
+      <div class="rep-dots" aria-label="连读 ${reps} 遍提示">
+        ${Array.from({ length: reps }, (_, idx) => `<span class="rep-dot tabular">${idx + 1}</span>`).join("")}
       </div>
-      <p class="muted" style="margin:0;">30 秒内清晰连读 3 遍，重在字字清楚</p>
+      <p class="muted" style="margin:0;">30 秒内清晰连读 ${reps} 遍，重在字字清楚</p>
     `;
   }
 
@@ -1827,6 +2108,7 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
     if (state.bootstrap) {
       if (res.profile) state.bootstrap.profile = res.profile;
       if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
+      if (res.achievements) state.bootstrap.achievements = res.achievements;
     }
     setAnalyzing(false);
     emitAppEvent("warmup:analyzed", { result: res, estimatedSec: estSec });
@@ -2062,8 +2344,9 @@ function fireM19Interrupt(pr) {
   if (window.speechSynthesis) {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = "zh-CN";
-    utter.rate = 1.08;
+    const isEnglish = !/[\u4e00-\u9fff]/.test(text);
+    utter.lang = isEnglish ? "en-US" : "zh-CN";
+    utter.rate = isEnglish ? 1.0 : 1.08;
     utter.onend = resumeRecording;
     utter.onerror = resumeRecording;
     window.speechSynthesis.speak(utter);
@@ -2123,6 +2406,7 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
     if (state.bootstrap) {
       if (res.profile) state.bootstrap.profile = res.profile;
       if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
+      if (res.achievements) state.bootstrap.achievements = res.achievements;
     }
     setAnalyzing(false);
     emitAppEvent("practice:analyzed", { result: res, estimatedSec: estSec });
@@ -2181,6 +2465,21 @@ function renderFeedback() {
       <h1 class="page-title">表达反馈</h1>
       <p class="page-sub">先听高光切片，再攻克 1 个优化点</p>
     </div>
+
+    ${
+      ac.asr_quality_warning
+        ? `
+      <section class="alert-card is-gold" role="status">
+        <div class="alert-card-head">
+          ${icon("alertTriangle", 16)} 本次语音转写可能不够完整
+        </div>
+        <div style="font-size:13px;line-height:1.5;color:var(--ink);">
+          检测到有效发声较长但识别到的文字偏少，评分与切片仅供参考，建议重新录制或在安静环境下再试一次。
+        </div>
+      </section>
+    `
+        : ""
+    }
 
     ${
       alert.triggered
@@ -2299,10 +2598,7 @@ function renderFeedback() {
         <p class="secondary" style="margin:0;">${escapeHtml(imp.issue || "建议减少冗余铺垫，直奔核心观点。")}</p>
         <div class="rewrite-box">
           <div class="row-between">
-            <span class="muted" style="font-weight:700;color:var(--ink-2);">精简示范（可大声跟读一遍）</span>
-            <button id="btn-speak-demo" class="text-action" type="button" style="min-height:30px;padding:2px 8px;font-size:12.5px;">
-              ${icon("volume", 15)} 听示范
-            </button>
+            <span class="muted" style="font-weight:700;color:var(--ink-2);">优化示范逐字稿（可大声跟读一遍）</span>
           </div>
           <p>“${escapeHtml(imp.rewrite_demo || "先说结论：项目目前进展顺利，接下来我们聚焦最核心的一步推进。")}”</p>
         </div>
@@ -2356,20 +2652,6 @@ function renderFeedback() {
     await loadBootstrap();
     switchTab("home");
   };
-
-  const speakBtn = document.getElementById("btn-speak-demo");
-  if (speakBtn) {
-    speakBtn.onclick = () => {
-      if (!window.speechSynthesis) {
-        showToast("当前浏览器不支持语音合成朗读。");
-        return;
-      }
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(imp.rewrite_demo || "");
-      u.lang = "zh-CN";
-      window.speechSynthesis.speak(u);
-    };
-  }
 
   const inputGood = document.getElementById("input-good");
   const inputFocus = document.getElementById("input-focus");
@@ -2578,19 +2860,20 @@ function renderWeekly() {
     <section class="section-block">
       <div class="row-between">
         <h3 class="section-kicker">里程碑徽章</h3>
-        <span class="muted tabular">已解锁 ${unlockedCount} / ${achievements.length}</span>
+        <button id="btn-weekly-ach-tree" class="text-action tabular" type="button">
+          已解锁 ${unlockedCount} / ${achievements.length} ${icon("chevronRight", 14)}
+        </button>
       </div>
       <div class="medal-grid">
-        ${achievements
+        ${sortAchievementsForSummary(achievements)
+          .slice(0, 6)
           .map(
             (a) => `
-          <div class="medal-item ${a.unlocked ? "unlocked" : ""}" title="${escapeHtml(a.desc)}">
-            <div class="medal-disc">
-              ${icon(a.unlocked ? medalIconName(a.icon) : "lockFill", 22)}
-            </div>
+          <button class="medal-item ${a.unlocked ? "unlocked" : ""}" type="button" data-weekly-ach="${escapeHtml(a.key)}" data-weekly-branch="${escapeHtml(a.branch || "all")}" title="${escapeHtml(a.desc)}">
+            ${renderAchievementBadge(a, { size: 74 })}
             <strong class="medal-title">${escapeHtml(a.title)}</strong>
-            <span class="medal-desc">${a.unlocked ? "已解锁" : escapeHtml(a.desc)}</span>
-          </div>
+            <span class="medal-desc tabular">${escapeHtml(formatAchProgress(a))}</span>
+          </button>
         `
           )
           .join("")}
@@ -2640,6 +2923,14 @@ function renderWeekly() {
       showToast("周度建议已更新");
     };
   }
+
+  const wkTreeBtn = document.getElementById("btn-weekly-ach-tree");
+  if (wkTreeBtn) {
+    wkTreeBtn.onclick = () => openAchievementTreeSheet("all");
+  }
+  $root.querySelectorAll("[data-weekly-ach]").forEach((btn) => {
+    btn.onclick = () => openAchievementTreeSheet(btn.dataset.weeklyBranch || "all", btn.dataset.weeklyAch);
+  });
 }
 
 /* ==========================================================================
@@ -2735,7 +3026,10 @@ function renderMine() {
   const nextInt = Number(p.next_ability_int ?? Math.floor(abilityScore) + 1);
   const progressPct = Math.max(6, Math.round(Number(p.ability_progress ?? 0) * 100));
   const achievements = b.achievements || [];
+  const sortedAchievements = sortAchievementsForSummary(achievements);
   const unlockedCount = achievements.filter((a) => a.unlocked).length;
+  const appearancePref = getAppearancePref();
+  const practiceLang = p.practice_language || "zh";
 
   $root.innerHTML = `
     <!-- Compact Ability Milestone Reward Banner -->
@@ -2755,13 +3049,13 @@ function renderMine() {
       </div>
     </section>
 
-    <!-- My Items Horizontal Carousel (Icon + Name + Count only) -->
+    <!-- Items Horizontal Carousel (Icon + Name + Count only) -->
     <section class="section-block">
       <div class="row-between">
-        <h2 class="mine-section-title">我的道具</h2>
+        <h2 class="mine-section-title">道具</h2>
         <span class="muted">点击兑换</span>
       </div>
-      <div class="h-scroll-row" id="mine-items-row" role="list" aria-label="我的道具列表">
+      <div class="h-scroll-row" id="mine-items-row" role="list" aria-label="道具列表">
         <button class="item-card" type="button" data-item-key="streak_shield" role="listitem">
           <div class="item-card-art">${cartoonShield(64, true)}</div>
           <span class="item-card-name">免断签盾牌</span>
@@ -2784,25 +3078,78 @@ function renderMine() {
 
     <hr class="section-divider" />
 
-    <!-- Achievements Horizontal Carousel (Icon + Name only) -->
+    <!-- Achievements Horizontal Carousel + Full 28-Node Tree Trigger -->
     <section class="section-block">
       <div class="row-between">
-        <h2 class="mine-section-title">成长成就</h2>
-        <span class="muted tabular">已解锁 ${unlockedCount} / ${achievements.length}</span>
+        <h2 class="mine-section-title">成就</h2>
+        <button id="btn-mine-ach-tree" class="text-action tabular" type="button">
+          已解锁 ${unlockedCount} / ${achievements.length} ${icon("chevronRight", 14)}
+        </button>
       </div>
-      <div class="h-scroll-row" id="mine-achievements-row" role="list" aria-label="成长成就列表">
-        ${achievements
+      <div class="h-scroll-row" id="mine-achievements-row" role="list" aria-label="成就列表">
+        ${sortedAchievements
           .map(
             (a) => `
-          <button class="ach-card ${a.unlocked ? "unlocked" : ""}" type="button" data-ach-key="${escapeHtml(a.key)}" role="listitem" title="${escapeHtml(a.desc)}">
-            <div class="medal-disc">
-              ${icon(a.unlocked ? medalIconName(a.icon) : "lockFill", 22)}
-            </div>
+          <button class="ach-card ${a.unlocked ? "unlocked" : ""}" type="button" data-ach-key="${escapeHtml(a.key)}" data-ach-branch="${escapeHtml(a.branch || "all")}" role="listitem" title="${escapeHtml(a.desc)}">
+            ${renderAchievementBadge(a, { size: 70 })}
             <strong class="medal-title">${escapeHtml(a.title)}</strong>
           </button>
         `
           )
           .join("")}
+      </div>
+    </section>
+
+    <hr class="section-divider" />
+
+    <!-- Settings (Appearance & Practice Language — Tiled Single-Select Buttons) -->
+    <section class="section-block">
+      <h2 class="mine-section-title">设置</h2>
+
+      <div class="setting-group">
+        <span class="setting-label">外观</span>
+        <div class="setting-tile-group" role="radiogroup" aria-label="外观设置">
+          ${[
+            ["light", "浅色"],
+            ["dark", "深色"],
+            ["system", "系统"],
+          ]
+            .map(
+              ([val, label]) => `
+            <button
+              class="setting-tile-btn ${appearancePref === val ? "is-active" : ""}"
+              type="button"
+              role="radio"
+              aria-checked="${appearancePref === val ? "true" : "false"}"
+              data-setting-appearance="${val}"
+            >${label}</button>
+          `
+            )
+            .join("")}
+        </div>
+      </div>
+
+      <div class="setting-group">
+        <span class="setting-label">练习语言</span>
+        <div class="setting-tile-group" role="radiogroup" aria-label="练习语言设置">
+          ${[
+            ["zh", "中文"],
+            ["random", "随机"],
+            ["en", "英文"],
+          ]
+            .map(
+              ([val, label]) => `
+            <button
+              class="setting-tile-btn ${practiceLang === val ? "is-active" : ""}"
+              type="button"
+              role="radio"
+              aria-checked="${practiceLang === val ? "true" : "false"}"
+              data-setting-lang="${val}"
+            >${label}</button>
+          `
+            )
+            .join("")}
+        </div>
       </div>
     </section>
   `;
@@ -2811,14 +3158,50 @@ function renderMine() {
     card.onclick = () => openItemPurchaseSheet(card.dataset.itemKey);
   });
 
+  const treeBtn = document.getElementById("btn-mine-ach-tree");
+  if (treeBtn) {
+    treeBtn.onclick = () => openAchievementTreeSheet("all");
+  }
+
   $root.querySelectorAll("[data-ach-key]").forEach((card) => {
     card.onclick = () => {
-      const ach = achievements.find((x) => x.key === card.dataset.achKey);
-      if (!ach) return;
-      showToast(
-        ach.unlocked ? `${ach.title}（已解锁）：${ach.desc}` : `${ach.title}（待解锁）：${ach.desc}`,
-        3000
-      );
+      openAchievementTreeSheet(card.dataset.achBranch || "all", card.dataset.achKey);
+    };
+  });
+
+  $root.querySelectorAll("[data-setting-appearance]").forEach((btn) => {
+    btn.onclick = () => {
+      const nextPref = btn.dataset.settingAppearance;
+      setAppearancePref(nextPref);
+      renderMine();
+    };
+  });
+
+  const langLabels = { zh: "中文", random: "随机", en: "英文" };
+  $root.querySelectorAll("[data-setting-lang]").forEach((btn) => {
+    btn.onclick = async () => {
+      const nextLang = btn.dataset.settingLang;
+      if (nextLang === practiceLang) return;
+      $root.querySelectorAll("[data-setting-lang]").forEach((b) => (b.disabled = true));
+      try {
+        const res = await apiPostJson("/api/profile/settings", { practice_language: nextLang });
+        if (state.bootstrap) {
+          state.bootstrap.profile = res.profile;
+          state.bootstrap.daily_combo = res.daily_combo;
+          state.bootstrap.reroll_remaining = res.reroll_remaining;
+        }
+        state.activeCombo = {
+          warmup: res.daily_combo.warmup,
+          practice: res.daily_combo.practice,
+        };
+        state.warmupResult = null;
+        renderMine();
+        emitAppEvent("settings:updated", { result: res });
+        showToast(`练习语言已切换为「${langLabels[nextLang] || nextLang}」`);
+      } catch (e) {
+        $root.querySelectorAll("[data-setting-lang]").forEach((b) => (b.disabled = false));
+        showToast(e.message || "语言切换失败，请重试");
+      }
     };
   });
 
@@ -2852,9 +3235,12 @@ window.__iTALK_APP__ = {
   showAchievementModal,
   closeRewardModal,
   openItemPurchaseSheet,
+  openAchievementTreeSheet,
   closePurchaseSheet,
   setAnalyzing,
   applyHostTheme,
+  getAppearancePref,
+  setAppearancePref,
   resampleToTargetRate,
   encodeWav16BitMono,
   showToast,

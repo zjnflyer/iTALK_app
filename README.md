@@ -1,7 +1,7 @@
 # 即席（iTALK）— 每天 3 分钟的 AI 即兴表达健身房
 
 > **当前阶段**：`Stage 1 · 本地全功能原型已验证`（支持中文与英文即兴表达闭环 + 外挂式测试模式）  
-> **最后更新**：`2026-12-19`  
+> **最后更新**：`2026-12-20`  
 > **Figma 设计稿**：[iTALK — MVP Mobile UI v3.0](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ?node-id=8-36)
 
 基于斯坦福沟通专家 Matt Abrahams 的 **“练习（Practice）+ 自省（Reflect）+ 反馈（Feedback）”** 闭环，通过 **30 秒破冰 → 瞬时正反馈 → 90 秒即兴实战 → 60 秒 AI 双切片反馈与微自省**，帮助表达者在无背稿压力下建立临场自信。
@@ -17,6 +17,9 @@
 | **[README.md](./README.md)** | 项目总览、当前进度、本地启动命令、文档索引 | 入口总览；里程碑推进或目录结构变化时更新 |
 | **[iTALK_MVP.md](./iTALK_MVP.md)** | 产品定义、3 分钟闭环规则、MVP 功能范围与红线边界 | 需求变更、增减训练模块或调整产品边界时更新 |
 | **[iTALK_Training_Methods_DB.md](./iTALK_Training_Methods_DB.md)** | 32 项表达训练方法原子库与迭代路线池（M01–M32） | 新增训练方法、调整 MVP 入选/迭代状态时更新 |
+| **[iTALK_Achievement_System_Design.md](./iTALK_Achievement_System_Design.md)** | 28 项 Duolingo 风格五分支成就树、绕口令竞速成就、原创盾牌徽章体系与判定规范 | 调整成就树分支、节点阈值、徽章资源或进度计算逻辑时更新 |
+| **[iTALK_Scoring_XP_Level_Design.md](./iTALK_Scoring_XP_Level_Design.md)** | 30s/90s 练习评分公式、三维 XP 映射与即席能力值等级体系 | 调整声学/AI 评分公式、XP 权重或能力值阶位规则时更新 |
+| **[iTALK_Economy_Items_Energy_Design.md](./iTALK_Economy_Items_Energy_Design.md)** | 道具、紫水晶、能量值与免断签盾牌经济闭环设计 | 调整道具定价、持有上限、每日重置或兑换规则时更新 |
 | **[iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)** | 模型 API 实测可用性、双通道路由、声学 DSP、数据表结构、部署方案 | 修改 `.env.example` / `model_selection.py`、AI 管线、DSP 算法或数据库表结构时更新 |
 | **[design.md](./design.md)** | 移动端 UI/UX 设计规范、Design Tokens、页面交互与 Figma 映射 | 调整视觉令牌、页面结构、交互状态或更新 Figma 稿时更新 |
 | **[CHANGELOG.md](./CHANGELOG.md)** | 按版本/日期记录功能交付、实测验证与修复历史 | 每次有意义的功能开发、体验优化或架构升级后追加 |
@@ -31,10 +34,10 @@
 - [x] **移动端 UI 设计 v1**：完成 Figma 5 大核心页面 + `iTALK Tokens` 变量体系，同步维护 [design.md](./design.md)。
 - [x] **阶段一本地全功能原型（`prototype-py/`）**：
   - 完整实现 3 项 30s 破冰（`M01` / `M24` / `M02`）+ 5 项 90s 实战（`M06` / `M07` / `M09` / `M10` / `M19`）+ 4 维仪表盘 + 气场红牌 + **无 `ffmpeg` 纯 Python `wave` 音文对齐自适应 WAV 切片** + 20s 微自省 + 周复盘对比卡。
-  - **UI v3.2 单主色克制重塑与道具经济体系**：在保持个人网站昼/夜暖色基调的前提下，采用 Duolingo 风格单页唯一主色（90/9/1：陶土赤褐 / 鼠尾草绿 / 石板青蓝 / 绛紫 Amethyst）、常驻无边框顶部状态栏（即席能力值 / Streak / 能量值 `5/5`，进入「我的」仅保留紫水晶数量）、原创多层卡通 SVG 图标、3-Tab 导航（「今日 / 周复盘 / 我的」）、横向滑动道具与成就卡及底部购买弹窗（详见 [design.md](./design.md)）。
-  - 支持**中文与英文**双语口语（英文填充词、预先道歉规则、WPM/CPM 语速自动适配、M02 中英文绕口令分词对齐）。
+  - **UI v3.4 单主色克制体验、设置与 28 项极简轮廓风分级成就徽章**：在保持个人网站昼/夜暖色基调的前提下，采用 Duolingo 风格单页唯一主色（90/9/1：陶土赤褐 / 鼠尾草绿 / 石板青蓝 / 绛紫 Amethyst）、常驻无边框顶部状态栏（全 Tab 左上角统一品牌标 + `即席`；「我的」右侧仅保留紫水晶）、原创多层卡通 SVG 资产图标、3-Tab 导航（「今日 / 周复盘 / 我的」）；「我的」页支持横向道具/成就卡、底部极简兑换弹窗、**外观（浅色/深色/系统）与练习语言（中文/随机/英文）平铺单选设置**，以及 **5 大分支 28 项成就树（含绕口令能手/高手/大师 10s/7s/5s 3 遍 ≥99% 系列）与全套 28 枚按难度设色（`T1 绿 → T2 蓝 → T3 金 → T4 紫`）的极简轮廓风纯矢量 SVG 盾牌徽章**（详见 [design.md](./design.md)、[成就树设计](./iTALK_Achievement_System_Design.md)）。
+  - 支持**中文与英文**双语口语闭环：内含 **10 条经典中文绕口令（含“灰化肥会挥发”）+ 10 条流传广泛的英文绕口令**及中英双语全套热身/实战题库，自动适配 WPM/CPM 语速、双语填充词与预先道歉检测。
   - **外挂式测试模式（Test Mode）**：访问 `/test`（或 `/?test=1` / 设置 `ITALK_TEST_MODE=1` / 按 `Ctrl+Shift+T`）在手机壳外部展开测试控制台，在保证用户版 UI 交互 100% 一致的前提下，支持任选全部训练模式与随机项词库、沙盒账号隔离与场景预设、免麦语音合成/音频直传实测、零 API UI 状态快览、经济道具快捷调参以及 DSP/音文对齐诊断检视。
-  - 自动化测试 `12/12` 通过（含中/英真实语音 API 端到端闭环、无 `ffmpeg` 音文对齐、道具与能量值经济体系及测试模式沙盒隔离验证）。
+  - 自动化测试 `15/15` 通过（含中/英真实语音 API 端到端闭环、无 `ffmpeg` 音文对齐、OMNI 长音频转写四层兜底与切片防退化、道具与能量值经济体系、双语设置、28 项成就树、绕口令竞速系列与全套徽章资源校验及测试模式沙盒隔离验证）。
 - [ ] **阶段二：线上轻量化部署（`italk.junnianzheng.cc`）**：迁移至腾讯云 EdgeOne Makers（Python/Node Cloud Functions + PostgreSQL + Blob），接入 `ASR_API_KEY`（`stepaudio-2.5-asr`）开展种子用户 7 日留存验证。
 
 ---

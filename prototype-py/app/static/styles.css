@@ -444,8 +444,7 @@ input {
 }
 
 .top-status-bar.is-mine-bar {
-  border-bottom: 1px solid var(--line);
-  padding-bottom: 10px;
+  padding-bottom: 8px;
 }
 
 .top-bar-page-title {
@@ -844,6 +843,10 @@ input {
   height: 8px;
 }
 
+.bar-track.is-xs {
+  height: 6px;
+}
+
 .bar-fill {
   height: 100%;
   border-radius: var(--radius-pill);
@@ -864,7 +867,8 @@ input {
   background: var(--bar-sheen);
 }
 
-.bar-track.is-sm .bar-fill::after {
+.bar-track.is-sm .bar-fill::after,
+.bar-track.is-xs .bar-fill::after {
   display: none;
 }
 
@@ -1254,6 +1258,11 @@ input {
   font-weight: 800;
   color: var(--ink);
   text-wrap: balance;
+}
+
+.twister-text.is-long {
+  font-size: 18px;
+  line-height: 1.55;
 }
 
 .sentence-list {
@@ -1964,23 +1973,200 @@ input {
   min-width: auto;
 }
 
-/* Borderless Duolingo-style milestone medallions */
+/* Borderless Duolingo-style illustrated milestone badges */
 .medal-grid {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 18px 12px;
+  gap: 18px 10px;
   padding: 4px 0;
 }
 
 .medal-item {
-  width: calc((100% - 24px) / 3);
+  width: calc((100% - 20px) / 3);
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
   gap: 7px;
   min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 6px 2px 4px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  color: inherit;
+  transition: background var(--motion-dur) var(--motion-ease), transform 0.1s ease;
+}
+
+.medal-item .ach-badge,
+.ach-card .ach-badge {
+  margin-bottom: 5px;
+}
+
+.medal-item:hover {
+  background: var(--hover);
+}
+
+.medal-item:active {
+  transform: scale(0.97);
+}
+
+/* Unified Duolingo-Style Illustrated Achievement Badge Component */
+.ach-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  pointer-events: none;
+  user-select: none;
+  --tag-bg: #A85D44;
+  --tag-depth: #7A3A24;
+}
+
+.ach-badge.is-tone-sage     { --tag-bg: #326B4A; --tag-depth: #1E4A31; }
+.ach-badge.is-tone-slate    { --tag-bg: #335B8A; --tag-depth: #1F3B5C; }
+.ach-badge.is-tone-ochre    { --tag-bg: #B87B14; --tag-depth: #7D5008; }
+.ach-badge.is-tone-amethyst { --tag-bg: #6D4C9E; --tag-depth: #472B75; }
+
+.ach-badge-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  -webkit-user-drag: none;
+  transition: filter var(--motion-dur) var(--motion-ease), opacity var(--motion-dur) var(--motion-ease);
+}
+
+.ach-badge.is-unlocked .ach-badge-img {
+  filter: drop-shadow(0 3px 5px rgba(34, 32, 30, 0.14));
+}
+
+[data-theme="dark"] .ach-badge.is-unlocked .ach-badge-img {
+  filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.45));
+}
+
+.ach-badge.is-unlocked.is-legendary .ach-badge-img {
+  filter: drop-shadow(0 3px 8px rgba(118, 79, 180, 0.34));
+}
+
+[data-theme="dark"] .ach-badge.is-unlocked.is-legendary .ach-badge-img {
+  filter: drop-shadow(0 4px 10px rgba(186, 152, 238, 0.34));
+}
+
+.ach-badge.is-locked .ach-badge-img {
+  filter: grayscale(1) opacity(0.46) contrast(0.92);
+}
+
+[data-theme="dark"] .ach-badge.is-locked .ach-badge-img {
+  filter: grayscale(1) brightness(0.76) opacity(0.54);
+}
+
+.ach-badge-tag {
+  position: absolute;
+  bottom: -2px;
+  left: 50%;
+  transform: translateX(-50%);
+  min-width: 24px;
+  padding: 2.5px 7px 2px;
+  border-radius: var(--radius-pill);
+  background: var(--tag-bg);
+  color: #FAF8F4;
+  border: 2px solid var(--bg-surface);
+  box-shadow: 0 2px 0 var(--tag-depth);
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1.05;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.medal-item .ach-badge-tag {
+  border-color: var(--bg);
+}
+
+.ach-badge.is-compact .ach-badge-tag {
+  min-width: 20px;
+  padding: 1.5px 5.5px 1.5px;
+  font-size: 9.5px;
+  border-width: 1.5px;
+  bottom: -2px;
+}
+
+.ach-badge.is-locked .ach-badge-tag {
+  background: var(--node-locked-depth);
+  color: var(--bg-surface);
+  box-shadow: 0 1.5px 0 var(--line-control);
+}
+
+[data-theme="dark"] .ach-badge.is-locked .ach-badge-tag {
+  background: #3D3A35;
+  color: var(--ink-2);
+  box-shadow: 0 1.5px 0 #1B1A18;
+}
+
+.ach-badge-lock {
+  position: absolute;
+  bottom: -1px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--node-locked-depth);
+  color: var(--bg-surface);
+  border: 2px solid var(--bg-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.medal-item .ach-badge-lock {
+  border-color: var(--bg);
+}
+
+[data-theme="dark"] .ach-badge-lock {
+  background: #3D3A35;
+  color: var(--ink-2);
+}
+
+.ach-badge.is-compact .ach-badge-lock {
+  width: 19px;
+  height: 19px;
+  border-width: 1.5px;
+}
+
+.ach-badge-lock-corner {
+  position: absolute;
+  top: 2px;
+  right: 1px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--node-locked-depth);
+  color: var(--bg-surface);
+  border: 1.5px solid var(--bg-surface);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.medal-item .ach-badge-lock-corner {
+  border-color: var(--bg);
+}
+
+[data-theme="dark"] .ach-badge-lock-corner {
+  background: #3D3A35;
+  color: var(--ink-2);
+}
+
+.ach-badge.is-compact .ach-badge-lock-corner {
+  width: 16px;
+  height: 16px;
+  top: 1px;
+  right: 0;
 }
 
 .medal-disc {
@@ -2370,15 +2556,29 @@ input {
   font-weight: 800;
 }
 
+.reward-badge-hero {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
 .milestone-item {
   width: 100%;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border-radius: var(--radius-md);
   background: var(--page-accent-soft);
   text-align: left;
+}
+
+.milestone-item-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .milestone-item-icon {
@@ -2632,13 +2832,13 @@ input {
   color: var(--spot-danger);
 }
 
-/* Horizontal Achievement Cards (icon + title only; 4th card peeks on right) */
+/* Horizontal Achievement Cards (Duolingo badge + title only; 4th card peeks on right) */
 .ach-card {
-  flex: 0 0 108px;
+  flex: 0 0 112px;
   background: var(--bg-surface);
   border: 2px solid var(--line-strong);
   border-radius: var(--radius-card);
-  padding: 16px 10px 14px;
+  padding: 12px 10px 13px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2660,17 +2860,8 @@ input {
   transform: scale(0.97);
 }
 
-.ach-card .medal-disc {
-  width: 52px;
-  height: 48px;
-  border-radius: 15px;
-  pointer-events: none;
-}
-
-.ach-card.unlocked .medal-disc {
-  background: var(--page-accent);
-  color: var(--on-page-accent);
-  box-shadow: 0 4px 0 var(--page-accent-depth);
+.ach-card.unlocked .ach-badge-tag {
+  border-color: var(--bg-surface);
 }
 
 /* Duolingo-Style Purchase Bottom Sheet */
@@ -2851,6 +3042,336 @@ input {
   color: var(--hud-amethyst);
   font-size: 13px;
   font-weight: 800;
+}
+
+/* Settings Tiled Radio Groups (Mine Tab) */
+.setting-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setting-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.setting-tile-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.setting-tile-btn {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 2px solid var(--line-strong);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  box-shadow: 0 3px 0 var(--line-strong);
+  margin-bottom: 3px;
+  font-size: 13.5px;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--motion-dur) var(--motion-ease), border-color var(--motion-dur) var(--motion-ease), color var(--motion-dur) var(--motion-ease), transform 0.09s ease, box-shadow 0.09s ease;
+}
+
+.setting-tile-btn:hover:not(:disabled):not(.is-active) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.setting-tile-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--line-strong);
+}
+
+.setting-tile-btn.is-active {
+  background: var(--page-accent);
+  border-color: var(--page-accent);
+  color: var(--on-page-accent);
+  box-shadow: 0 3px 0 var(--page-accent-depth);
+}
+
+.setting-tile-btn.is-active:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--page-accent-depth);
+}
+
+.setting-tile-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Duolingo-Style 28-Node Achievement Tree Sheet */
+.bottom-sheet.is-tree-sheet {
+  max-height: 86%;
+  padding: 10px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  gap: 10px;
+  align-items: stretch;
+  text-align: left;
+  overflow: hidden;
+}
+
+.bottom-sheet.is-tree-sheet .sheet-handle {
+  align-self: center;
+}
+
+.tree-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.tree-sheet-title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.tree-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 2px 0 4px;
+  flex-shrink: 0;
+  scrollbar-width: none;
+}
+
+.tree-filter-bar::-webkit-scrollbar {
+  height: 0;
+}
+
+.tree-filter-pill {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--line-strong);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background var(--motion-dur) var(--motion-ease), border-color var(--motion-dur) var(--motion-ease), color var(--motion-dur) var(--motion-ease);
+}
+
+.tree-filter-pill.is-active {
+  background: var(--page-accent);
+  border-color: var(--page-accent);
+  color: var(--on-page-accent);
+}
+
+.tree-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+.tree-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tree-branch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-side);
+}
+
+.tree-branch-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.tree-branch-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: var(--page-accent-soft);
+  color: var(--page-accent-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.tree-branch-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.tree-branch-sub {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.3;
+  margin-top: 1px;
+}
+
+.tree-branch-count {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--page-accent-ink);
+  flex-shrink: 0;
+}
+
+.tree-nodes {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 2px 0;
+}
+
+.tree-node {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  transition: background var(--motion-dur) var(--motion-ease);
+}
+
+.tree-node.is-focused {
+  background: var(--page-accent-soft);
+}
+
+.tree-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  width: 60px;
+}
+
+.tree-node-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+  flex-shrink: 0;
+}
+
+.tree-line {
+  width: 2.5px;
+  flex: 1;
+  min-height: 16px;
+  margin-top: 2px;
+  border-radius: 2px;
+  background: var(--bg-track);
+}
+
+.tree-line.is-lit {
+  background: var(--page-accent);
+}
+
+.tree-node-body {
+  flex: 1;
+  min-width: 0;
+  padding-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tree-node:last-child .tree-node-body {
+  padding-bottom: 2px;
+}
+
+.tree-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tree-node-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.25;
+}
+
+.tree-node:not(.unlocked) .tree-node-title {
+  color: var(--ink-2);
+}
+
+.tree-tier-tag {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-side);
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.tree-tier-tag.is-t1 {
+  color: var(--sage-ink);
+  background: var(--sage-soft);
+}
+
+.tree-tier-tag.is-t2 {
+  color: var(--slate-ink);
+  background: var(--slate-soft);
+}
+
+.tree-tier-tag.is-t3 {
+  color: var(--spot-gold);
+  background: var(--spot-gold-soft);
+}
+
+.tree-tier-tag.is-t4 {
+  color: var(--amethyst-ink);
+  background: var(--amethyst-soft);
+}
+
+.tree-node-desc {
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+
+.tree-node-prog-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 2px;
+}
+
+.tree-node-prog-text {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tree-node.unlocked .tree-node-prog-text {
+  color: var(--page-accent-ink);
 }
 
 /* ==========================================================================

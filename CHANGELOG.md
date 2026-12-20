@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+### Changed（周复盘历史记录展示优化）
+- **优化「历史练习与微自省」列表信息密度与可读性（[evaluator.py](prototype-py/app/evaluator.py)、[db.py](prototype-py/app/db.py)、[test_support.py](prototype-py/app/test_support.py)、[app.js](prototype-py/app/static/app.js)、[styles.css](prototype-py/app/static/styles.css)、[design.md](./design.md)、[iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)）**：
+  - **高分维度蓝色高亮**：四维评分中严格 `> 90` 分的维度（如 `气场 92`）使用石板青蓝（`--slate-ink`）加粗文本突出展示，昼/夜双模式自动适配对比度。
+  - **单行 AI 总结短标题**：标题统一显示为 `实战模式大类 · AI 总结短语（≤10 字）`（模式大类如 `随机词 / 结构框架 / 先热爱 / 突发词 / 打断控场`），`PRACTICE_SYSTEM_PROMPT` 零额外请求同步生成 `ai_feedback.summary_title`，周报接口自动为旧记录做一次性批量 AI 补全并落库缓存（含规则兜底）；前端采用 `13.5px` 单行省略排版，常规手机宽度可完整单行展示。
+  - **亮点与提升项分行排布**：微自省「亮点：」与「下次：」拆分为独立两行展示并弱化前缀标签，提升纵览扫读体验。
+
 ### Fixed（OMNI 长音频转写漏句四层兜底与切片防退化）
 - **定位并修复 90s 长音频偶发漏转导致双切片退化为完整录音的问题（[audio_dsp.py](prototype-py/app/audio_dsp.py)、[ai_clients.py](prototype-py/app/ai_clients.py)、[evaluator.py](prototype-py/app/evaluator.py)、[app.js](prototype-py/app/static/app.js)）**：
   - 排查沙盒实录 `8d3607ae`（`89.9s` / 有效发声 `52.3s` / 51 段人声）：`qwen3.8-omni-flash` 兜底转写在捆绑“逐字转写 + 估算时间戳 + 声音诊断”且 `max_tokens=2200` 时仅返回 1 句（32 字 / `36 字/分`），导致单句映射为整段 `[3.66s, 89.8s]` 且高光/优化双双导出 86.4s 完整音频。

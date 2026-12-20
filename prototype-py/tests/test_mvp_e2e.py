@@ -1329,7 +1329,68 @@ def test_asr_completeness_chunked_retry_and_slice_guard(tmp_path: Path, monkeypa
         imp_w = res_warn["ai_feedback"]["clips"]["improve"]
         assert hi_w["duration_s"] <= 20.0
         assert imp_w["duration_s"] <= 20.0
-        assert hi_w["start_ms"] != imp_w["start_ms"]
+        assert imp_w["start_ms"] != hi_w["start_ms"]
+    finally:
+        db.DB_PATH = orig_db
+        db.CLIPS_DIR = orig_clips
+
+
+def test_history_summary_title_and_backfill(tmp_path: Path, monkeypatch):
+    """Verify summary_title normalization (<=10 chars, strips mode prefixes) and lazy weekly backfill."""
+    import asyncio
+    from app import ai_clients
+
+    # 1. Normalization & fallback rules
+    assert evaluator._normalize_summary_title("结构框架 · 「AI人机协作做PPT。」") == "AI人机协作做PPT"
+    assert evaluator._normalize_summary_title("这是一个非常非常长超过十个字的核心总结标题") == "这是一个非常非常长超"
+    assert len(evaluator._normalize_summary_title("盲盒词：一把旧雨伞陪我走过雨夜街头")) <= 10
+    assert evaluator._normalize_summary_title("Project Status Update for VP") == "Project Status"
+    assert (
+        evaluator._fallback_summary_title(
+            "不好意思我有点紧张，在看了这本书之前，我对佛教的历史很模糊。"
+        )
+        == "在看了这本书之前"
+    )
+
+    # 2. Weekly report lazy backfill caches summary_title into SQLite
+    orig_db, orig_clips = db.DB_PATH, db.CLIPS_DIR
+    db.DB_PATH = tmp_path / "test_summary_title.db"
+    db.CLIPS_DIR = tmp_path / "clips_summary_title"
+    db.CLIPS_DIR.mkdir(parents=True, exist_ok=True)
+    db.init_db()
+
+    try:
+        saved = db.save_practice_session(
+            practice_type="M07",
+            prompt_payload={"title": "跨部门分享 · 推荐一款让你效率翻倍的工具或书"},
+            transcript_segments=[
+                {"id": 1, "start_ms": 0, "end_ms": 4000, "text": "过去做PPT总是一个比较大的心理障碍，现在有了AI人机协作效率翻倍。"}
+            ],
+            acoustic_summary={"duration_s": 4.0},
+            ai_feedback={"scores": {"fluency": 88, "structure": 91, "presence": 85, "vocal_energy": 93}},
+            highlight_clip_url=None,
+            improve_clip_url=None,
+        )
+        sid = saved["session_id"]
+
+        calls: list[dict] = []
+
+        async def fake_chat_text_json(*, system_prompt, user_payload, max_tokens=2200):
+            calls.append(user_payload)
+            if isinstance(user_payload, dict) and "items" in user_payload:
+                return {"summaries": {sid: "结构框架 · AI人机协作做PPT！"}}
+            return {"ai_weekly_advice": "保持结论先行，继续巩固高分维度。"}
+
+        monkeypatch.setattr(ai_clients, "chat_text_json", fake_chat_text_json)
+
+        wk1 = asyncio.run(evaluator.build_weekly_report(force_refresh=True))
+        assert wk1["recent_sessions"][0]["ai_feedback"]["summary_title"] == "AI人机协作做PPT"
+
+        # Persisted in DB so second call does not re-trigger summary LLM
+        calls.clear()
+        wk2 = asyncio.run(evaluator.build_weekly_report(force_refresh=False))
+        assert wk2["recent_sessions"][0]["ai_feedback"]["summary_title"] == "AI人机协作做PPT"
+        assert not any(isinstance(c, dict) and "items" in c for c in calls)
     finally:
         db.DB_PATH = orig_db
         db.CLIPS_DIR = orig_clips

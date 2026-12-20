@@ -195,6 +195,7 @@ def _insert_seeded_session(
     reflection_good: str,
     reflection_next_focus: str,
     clip_suffix: str,
+    summary_title: str = "",
 ) -> str:
     sid = str(uuid.uuid4())
     payload = curriculum.build_practice_payload(practice_type, item_id=item_id)
@@ -231,6 +232,7 @@ def _insert_seeded_session(
     }
     ai_feedback = {
         "scores": scores,
+        "summary_title": summary_title or "项目交付与排期汇报",
         "overall_summary": "结论先行清晰利落，句尾停顿让整段表达很有掌控感。",
         "pre_apology_alert": {
             "triggered": pre_apology,
@@ -403,9 +405,9 @@ def seed_sandbox_preset(
         # Build up to 3 distinct dates within the current week up to today
         offsets = sorted({0, max(0, today.weekday() // 2), today.weekday()})
         configs = [
-            ("M01", "M06", "m06-1", {"fluency": 71, "structure": 73, "presence": 65, "vocal_energy": 74}, True, "故事细节真实", "戒除开场道歉"),
-            ("M24", "M10", "m10-1", {"fluency": 81, "structure": 80, "presence": 85, "vocal_energy": 82}, False, "突发词用比喻接得很顺", "结尾更果断"),
-            ("M02", "M07", "m07-wsn", {"fluency": 89, "structure": 88, "presence": 92, "vocal_energy": 87}, False, "WSN 三段清晰且零填充词", "保持句尾吐气停顿"),
+            ("M01", "M06", "m06-1", {"fluency": 71, "structure": 73, "presence": 65, "vocal_energy": 74}, True, "故事细节真实", "戒除开场道歉", "本阶段交付达标汇报"),
+            ("M24", "M10", "m10-1", {"fluency": 81, "structure": 80, "presence": 85, "vocal_energy": 82}, False, "突发词用比喻接得很顺", "结尾更果断", "降低团队同步成本"),
+            ("M02", "M07", "m07-wsn", {"fluency": 89, "structure": 88, "presence": 92, "vocal_energy": 87}, False, "WSN 三段清晰且零填充词", "保持句尾吐气停顿", "接口排期按时上线"),
         ]
         # Ensure we always seed at least 3 sessions even on Mondays
         dates_to_seed = [
@@ -414,7 +416,7 @@ def seed_sandbox_preset(
         ]
         last_sid = ""
         for idx, (d_str, cfg) in enumerate(zip(dates_to_seed, configs)):
-            w_t, p_t, item_id, sc, pre_ap, good, focus = cfg
+            w_t, p_t, item_id, sc, pre_ap, good, focus, sum_title = cfg
             last_sid = _insert_seeded_session(
                 user_id=user_id,
                 session_date=d_str,
@@ -426,6 +428,7 @@ def seed_sandbox_preset(
                 reflection_good=good,
                 reflection_next_focus=focus,
                 clip_suffix=f"wk{idx}_{uid_tag}",
+                summary_title=sum_title,
             )
         with db.get_conn() as conn:
             conn.execute(
@@ -544,6 +547,7 @@ def build_mock_preview(
                 "presence": 64 if is_redcard else 93,
                 "vocal_energy": 78 if is_redcard else 88,
             },
+            "summary_title": "新项目联调卡点同步" if is_redcard else "新版项目进度汇报",
             "overall_summary": (
                 "中后段逻辑清晰、行动请求明确；只要去掉开场预先道歉和两处口头禅，气场会立刻上一个台阶。"
                 if is_redcard

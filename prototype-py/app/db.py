@@ -759,6 +759,31 @@ def save_reflection(
         return _deserialize_session(dict(row))
 
 
+def update_session_summary_title(session_id: str, summary_title: str) -> bool:
+    """Persist an AI-summarized short title into a session's ai_feedback JSON."""
+    clean = (summary_title or "").strip()
+    if not clean:
+        return False
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT ai_feedback FROM practice_sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        if not row:
+            return False
+        try:
+            fb = json.loads(row["ai_feedback"]) if isinstance(row["ai_feedback"], str) else dict(row["ai_feedback"] or {})
+        except (TypeError, json.JSONDecodeError):
+            fb = {}
+        fb["summary_title"] = clean
+        conn.execute(
+            "UPDATE practice_sessions SET ai_feedback = ? WHERE id = ?",
+            (json.dumps(fb, ensure_ascii=False), session_id),
+        )
+        conn.commit()
+        return True
+
+
 def list_recent_sessions(
     limit: int = 14,
     user_id: str = DEFAULT_USER_ID,

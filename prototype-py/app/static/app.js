@@ -339,11 +339,11 @@ const MODE_META_UI = {
   M01: { name: "指物乱叫", shortName: "指物乱叫", icon: "bolt" },
   M24: { name: "落地收尾", shortName: "落地收尾", icon: "wind" },
   M02: { name: "绕口令聚焦", shortName: "绕口令", icon: "mouth" },
-  M06: { name: "随机词盲盒", shortName: "随机词盲盒", icon: "cube" },
-  M07: { name: "结构框架快答", shortName: "结构框架", icon: "layers" },
-  M09: { name: "先热爱后姓名", shortName: "先热爱后姓名", icon: "heart" },
-  M10: { name: "突发词融入", shortName: "突发词融入", icon: "bolt" },
-  M19: { name: "打断控场对练", shortName: "打断控场", icon: "messageAlert" },
+  M06: { name: "随机词盲盒", shortName: "随机词盲盒", category: "随机词", icon: "cube" },
+  M07: { name: "结构框架快答", shortName: "结构框架", category: "结构框架", icon: "layers" },
+  M09: { name: "先热爱后姓名", shortName: "先热爱后姓名", category: "先热爱", icon: "heart" },
+  M10: { name: "突发词融入", shortName: "突发词融入", category: "突发词", icon: "bolt" },
+  M19: { name: "打断控场对练", shortName: "打断控场", category: "打断控场", icon: "messageAlert" },
 };
 
 const MEDAL_ICON_MAP = {
@@ -2706,6 +2706,52 @@ function renderFeedback() {
    05 · WEEKLY REVIEW VIEW (周度 5 分钟成长对比卡)
    ========================================================================== */
 
+function historyCategoryLabel(code, fallbackName = "即兴练习") {
+  const m = modeUi(code, fallbackName);
+  return m.category || m.shortName || fallbackName;
+}
+
+function historySummaryPhrase(session) {
+  const rawAi = session && session.ai_feedback && session.ai_feedback.summary_title;
+  const cleanedAi = String(rawAi || "")
+    .replace(/[「」『』【】“”‘’"'《》（）()[\]]+/g, "")
+    .trim();
+  if (cleanedAi) return cleanedAi;
+
+  const segs = Array.isArray(session && session.transcript_segments) ? session.transcript_segments : [];
+  const rawTxt = segs
+    .map((seg) => (seg && seg.text ? String(seg.text).trim() : ""))
+    .filter(Boolean)
+    .join("");
+  if (rawTxt) {
+    const stripped = rawTxt
+      .replace(/^(不好意思|对不起|抱歉|我有点紧张|有点紧张|先说(?:核心)?结论|那个|其实|然后|就是说?|嗯+|呃+)[，。！？；：、,\s]*/g, "")
+      .split(/[，。！？；\n,.!?;]/)[0]
+      .trim();
+    if (stripped.length >= 2) {
+      return /[\u4e00-\u9fff]/.test(stripped) ? stripped.slice(0, 10) : stripped.split(/\s+/).slice(0, 3).join(" ");
+    }
+  }
+  const fallbackTitle = String((session && session.prompt_payload && session.prompt_payload.title) || "即兴练习")
+    .split("·")
+    .pop()
+    .replace(/^(盲盒词|随机词)[：:\s]*/i, "")
+    .replace(/[「」『』【】“”‘’"'《》]+/g, "")
+    .trim();
+  if (!fallbackTitle) return "即兴练习";
+  return /[\u4e00-\u9fff]/.test(fallbackTitle) ? fallbackTitle.slice(0, 10) : fallbackTitle;
+}
+
+function renderHistoryScoreDim(label, value) {
+  const num = Number(value);
+  const hasScore = value !== null && value !== undefined && value !== "" && Number.isFinite(num);
+  if (!hasScore) {
+    return `<span class="history-score-dim">${escapeHtml(label)} -</span>`;
+  }
+  const cls = num > 90 ? "history-score-dim is-high" : "history-score-dim";
+  return `<span class="${cls}">${escapeHtml(label)} ${num}</span>`;
+}
+
 function renderWeekly() {
   const w = state.weekly;
   if (!w) return;
@@ -2889,18 +2935,22 @@ function renderWeekly() {
           .map((s) => {
             const sc = (s.ai_feedback && s.ai_feedback.scores) || {};
             const m = modeUi(s.practice_type, "即兴练习");
+            const category = historyCategoryLabel(s.practice_type, "即兴练习");
+            const summaryPhrase = historySummaryPhrase(s);
+            const fullTitle = `${category} · ${summaryPhrase}`;
             return `
             <div class="history-row">
               <span class="history-avatar">${icon(m.icon, 17)}</span>
               <div class="history-body">
-                <div class="history-title">${escapeHtml(m.shortName)} · ${escapeHtml((s.prompt_payload && s.prompt_payload.title) || "即兴练习")}</div>
+                <div class="history-title" title="${escapeHtml(fullTitle)}">${escapeHtml(fullTitle)}</div>
                 <div class="history-scores tabular">
-                  流畅 ${sc.fluency ?? "-"} · 结构 ${sc.structure ?? "-"} · 气场 ${sc.presence ?? "-"} · 活力 ${sc.vocal_energy ?? "-"}
+                  ${renderHistoryScoreDim("流畅", sc.fluency)} · ${renderHistoryScoreDim("结构", sc.structure)} · ${renderHistoryScoreDim("气场", sc.presence)} · ${renderHistoryScoreDim("活力", sc.vocal_energy)}
                 </div>
                 ${
                   s.reflection_good || s.reflection_next_focus
-                    ? `<div class="history-note">
-                        亮点：${escapeHtml(s.reflection_good || "-")} · 下次：${escapeHtml(s.reflection_next_focus || "-")}
+                    ? `<div class="history-notes">
+                        <div class="history-note-line"><span class="history-note-label">亮点：</span>${escapeHtml(s.reflection_good || "-")}</div>
+                        <div class="history-note-line"><span class="history-note-label">下次：</span>${escapeHtml(s.reflection_next_focus || "-")}</div>
                       </div>`
                     : ""
                 }

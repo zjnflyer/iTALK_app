@@ -220,6 +220,9 @@ sequenceDiagram
    - 后端将句号自动补齐为连续完整句区间，**取消强制 4~11s 的固定裁剪窗口**：极短碎片（`< 2.2s`）按整句向外微扩 1 句，超长选段（`> 16s`）按整句从尾部收缩，同时同步更新切片展示文本与音频范围，让切片时长自然适配表达内容（如 3s 干脆金句或 13s 完整案例）。
 3. **邻句防串音吸附与纯 Python `wave` 裁剪**：
    - `snap_clip_bounds()` 结合邻句边界（`prev_end_ms / next_start_ms`）在 `±450ms` 内向真实停顿谷底轻柔吸附（留 `120ms` 句前缓冲与 `160ms` 句尾余音），绝不切进相邻句；最后调用纯 Python `wave` 的 `slice_audio_clip()` 做帧精确裁剪并施加 `15ms` 淡入淡出，直接输出跨浏览器原生可播 `.wav` 切片。
+4. **历史记录短标题提炼与回填（`summary_title`）**：
+   - 在 `PRACTICE_SYSTEM_PROMPT` JSON Schema 中零额外延迟同步产出 `ai_feedback.summary_title`（基于用户实际转录文本提炼 `≤ 10` 字中文主题短语或 `≤ 3` 词英文短语，剔除模式名与标点），由 `_normalize_summary_title()` 统一清洗与限长；
+   - 对旧版本缺失 `summary_title` 的历史会话，`build_weekly_report()` 通过 `_ensure_session_summary_titles()` 触发一次性批量 AI 补全并经 `db.update_session_summary_title()` 写回 SQLite 永久缓存（离线/异常时自动降级 `_fallback_summary_title()`）。
 
 ---
 

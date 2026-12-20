@@ -786,6 +786,7 @@ PRACTICE_SYSTEM_PROMPT = """你是斯坦福即兴沟通教练 Matt Abrahams 风�
     "presence": 0-100整数,
     "vocal_energy": 0-100整数
   },
+  "summary_title": "基于用户实际转录文本提炼的核心主题短语（严格不超过10个字，不带模式名、引号和标点，如：AI人机协作做PPT、项目排期汇报；若用户用英文作答则用不超过3个英文词）",
   "overall_summary": "1句有温度、抓重点的总评",
   "pre_apology_alert": {
     "triggered": true或false,
@@ -1025,6 +1026,11 @@ async def evaluate_practice(
         )
 
     # Normalize & guard AI feedback fields
+    ai_feedback["summary_title"] = _normalize_summary_title(
+        ai_feedback.get("summary_title"),
+        transcript=transcript,
+        prompt_payload=payload,
+    )
     scores = ai_feedback.setdefault("scores", {})
     scores["fluency"] = _clamp_score(scores.get("fluency"), rule_fluency)
     scores["structure"] = _clamp_score(scores.get("structure"), 74)
@@ -1209,6 +1215,149 @@ def _clamp_score(val: Any, default: int) -> int:
         return default
 
 
+_SUMMARY_MODE_PREFIX_RE = re.compile(
+    r"^(?:随机词盲盒|随机词|结构框架卡快答|结构框架快答|结构框架|先热爱后姓名|先热爱|突发词无缝接入|突发词融入|突发词衔接挑战|突发词|AI\s*挑剔打断控场|AI\s*打断控场对练|打断控场对练|打断控场|盲盒词|跨部门分享)\s*[·・:：\-—\s]+",
+    flags=re.IGNORECASE,
+)
+
+
+def _session_transcript_text(session: dict[str, Any]) -> str:
+    segs = session.get("transcript_segments") or []
+    if not isinstance(segs, list):
+        return ""
+    texts = [str(seg.get("text") or "").strip() for seg in segs if isinstance(seg, dict)]
+    joined = "".join(t for t in texts if t)
+    if joined and detect_speech_language(joined) == "en":
+        return " ".join(t for t in texts if t)
+    return joined
+
+
+def _trim_summary_phrase(text: str, max_chars: int = 10) -> str:
+    clean = re.sub(r"[「」『』【】“”‘’\"'《》（）()\[\]]+", "", text or "")
+    clean = re.sub(r"^[，。！？；：、,.\-—–·・\s]+|[，。！？；：、,.\-—–·・\s]+$", "", clean)
+    clean = re.sub(r"[，。！？；：、,!?;:]+", " ", clean).strip()
+    clean = _SUMMARY_MODE_PREFIX_RE.sub("", clean).strip()
+    if not clean:
+        return ""
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", clean))
+    if has_cjk:
+        clean = re.sub(r"\s+", "", clean)
+        if len(clean) > max_chars:
+            clean = clean[:max_chars]
+        return clean
+    words = clean.split()
+    if len(words) > 3:
+        clean = " ".join(words[:3])
+    if len(clean) > 18:
+        trimmed = clean[:18]
+        if " " in trimmed:
+            trimmed = trimmed.rsplit(" ", 1)[0]
+        clean = trimmed.strip()
+    return clean
+
+
+def _fallback_summary_title(
+    transcript: str = "",
+    prompt_payload: dict[str, Any] | None = None,
+    max_chars: int = 10,
+) -> str:
+    raw = (transcript or "").strip()
+    if raw:
+        raw = re.sub(
+            r"^(?:不好意思|对不起|抱歉|我有点紧张|有点紧张|没准备好|先说(?:核心)?结论|结论是|我觉得|其实|那个|然后|就是说?|嗯+|呃+|sorry|um|uh|well)[，。！？；：、,\s]*",
+            "",
+            raw,
+            flags=re.IGNORECASE,
+        )
+        raw = re.sub(
+            r"^(?:不好意思|对不起|抱歉|我有点紧张|有点紧张|没准备好|先说(?:核心)?结论|那个|其实|然后|就是说?|嗯+|呃+)[，。！？；：、,\s]*",
+            "",
+            raw,
+            flags=re.IGNORECASE,
+        )
+        first_clause = re.split(r"[，。！？；\n,.!?;]", raw, maxsplit=1)[0].strip()
+        cand = _trim_summary_phrase(first_clause, max_chars=max_chars)
+        if len(cand) >= 3:
+            return cand
+    title = str((prompt_payload or {}).get("title") or "").strip()
+    if title:
+        if "·" in title:
+            title = title.split("·")[-1].strip()
+        cand = _trim_summary_phrase(title, max_chars=max_chars)
+        if cand:
+            return cand
+    return "即兴表达练习"
+
+
+def _normalize_summary_title(
+    raw_title: Any,
+    *,
+    transcript: str = "",
+    prompt_payload: dict[str, Any] | None = None,
+    max_chars: int = 10,
+) -> str:
+    cand = _trim_summary_phrase(str(raw_title or ""), max_chars=max_chars)
+    if cand:
+        return cand
+    return _fallback_summary_title(transcript=transcript, prompt_payload=prompt_payload, max_chars=max_chars)
+
+
+async def _ensure_session_summary_titles(sessions: list[dict[str, Any]]) -> None:
+    """Lazy one-time AI backfill for legacy history sessions missing ai_feedback.summary_title."""
+    missing: list[dict[str, Any]] = []
+    batch_items: dict[str, str] = {}
+    for s in sessions:
+        fb = s.get("ai_feedback")
+        if not isinstance(fb, dict):
+            fb = {}
+            s["ai_feedback"] = fb
+        if str(fb.get("summary_title") or "").strip():
+            continue
+        missing.append(s)
+        transcript = _session_transcript_text(s)
+        if count_chinese_and_words(transcript) >= 8:
+            batch_items[s["id"]] = transcript[:450]
+
+    if not missing:
+        return
+
+    ai_map: dict[str, str] = {}
+    if batch_items:
+        try:
+            res = await ai_clients.chat_text_json(
+                system_prompt=(
+                    "你是即席沟通教练的标题提炼助手。请根据每条练习的真实转录文本，各自提炼一个简洁准确的中文核心主题短语。\n"
+                    "【要求】\n"
+                    "1. 每条严格不超过 10 个字（不计标点，不要包含引号、书名号或句号）。\n"
+                    "2. 不要包含模式名（如「随机词」「结构框架」「突发词」「打断控场」等），只概括用户实际讲了什么。\n"
+                    "3. 若转录文本为纯英文，请用不超过 3 个英文词概括。\n"
+                    '严格返回 JSON：{"summaries": {"<session_id>": "<=10字短语"}}'
+                ),
+                user_payload={"items": batch_items},
+                max_tokens=800,
+            )
+            raw_summaries = res.get("summaries")
+            if isinstance(raw_summaries, dict):
+                ai_map = {str(k): str(v or "") for k, v in raw_summaries.items()}
+        except Exception:
+            ai_map = {}
+
+    for s in missing:
+        sid = s["id"]
+        transcript = _session_transcript_text(s)
+        payload = s.get("prompt_payload") if isinstance(s.get("prompt_payload"), dict) else {}
+        raw_ai = ai_map.get(sid)
+        if raw_ai:
+            title = _normalize_summary_title(raw_ai, transcript=transcript, prompt_payload=payload)
+            s["ai_feedback"]["summary_title"] = title
+            db.update_session_summary_title(sid, title)
+        else:
+            s["ai_feedback"]["summary_title"] = _fallback_summary_title(
+                transcript=transcript,
+                prompt_payload=payload,
+            )
+
+
 def _fallback_feedback(
     *,
     sentences: list[dict[str, Any]],
@@ -1221,6 +1370,7 @@ def _fallback_feedback(
     hi_id = sentences[-1]["id"] if len(sentences) > 1 else sentences[0]["id"]
     imp_id = sentences[0]["id"]
     triggered = bool(pre_apology_candidates)
+    joined_text = "".join(str(s.get("text") or "") for s in sentences)
     return {
         "scores": {
             "fluency": rule_fluency,
@@ -1228,6 +1378,7 @@ def _fallback_feedback(
             "presence": 62 if triggered else 85,
             "vocal_energy": rule_vocal,
         },
+        "summary_title": _fallback_summary_title(transcript=joined_text, prompt_payload=payload),
         "overall_summary": "你已经顺利完成即兴开口输出！保持结构路标和句尾停顿，状态会越来越稳。",
         "pre_apology_alert": {
             "triggered": triggered,
@@ -1359,6 +1510,9 @@ async def build_weekly_report(
             user_id=user_id,
         )
 
+    recent_sessions = list(reversed(sessions[-10:]))
+    await _ensure_session_summary_titles(recent_sessions)
+
     return {
         "week_start": week_start_str,
         "session_count": len(sessions),
@@ -1366,7 +1520,7 @@ async def build_weekly_report(
         "summary_metrics": summary_metrics,
         "highlight_compare": highlight_compare,
         "ai_weekly_advice": advice,
-        "recent_sessions": list(reversed(sessions[-10:])),
+        "recent_sessions": recent_sessions,
         "achievements": db.list_achievements(user_id=user_id),
         "achievement_branches": db.ACHIEVEMENT_BRANCHES,
     }

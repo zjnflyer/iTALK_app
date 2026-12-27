@@ -124,7 +124,7 @@ iTALK 的 3 分钟闭环依赖真实 LLM 调用（OMNI / TEXT），在“每天 
 
 ### 5.1 登录（`POST /api/auth/login`）
 
-- **账号标识 `identifier`**：邮箱（先经邮箱规范化再按 `email_canonical` 匹配）或用户名（大小写不敏感；本地默认只有 `ADMIN_JZ` 拥有用户名）。管理员邮箱 `admin@italk.local` 在 API 层同样可匹配，但界面提示使用 `ADMIN_JZ`。
+- **账号标识 `identifier`**：邮箱（先经邮箱规范化再按 `email_canonical` 匹配）或用户名（大小写不敏感；本地默认只有 `ADMIN_JZ` 拥有用户名）。管理员邮箱 `admin@italk.local` 在 API 层同样可匹配；自 UI `v3.7` 起，登录界面标签/占位/校验文案及管理台拒绝提示**不再外显 `ADMIN_JZ`**，但前端仍静默保留 `ADMIN_JZ` 大小写不敏感匹配。
 - **凭证**：9 宫格手势序列（`gesture`，接受数组或数字字符串，如 `[1,5,9,6]` / `"1596"`）。**普通账号无文字密码**；本地管理员在正确手势后还需 `ADMIN_TOKEN` 二步（见 5.5）。
 - **登录守卫（`login_guards`，2 次 / 60 秒）**：
   - 守卫键：已知账号 `acct:<account_id>`；未知标识 `ident:<HMAC(identifier)>`（identifier 去空白小写后 HMAC）。**未知邮箱同样按 2 次 / 60 秒锁定**。
@@ -137,7 +137,7 @@ iTALK 的 3 分钟闭环依赖真实 LLM 调用（OMNI / TEXT），在“每天 
   - `disabled` 账号 → `403 ACCOUNT_DISABLED`；`pending_review` 账号**允许登录**（以便看到审核状态、等待批准），但业务接口返回 `403 PENDING_REVIEW`。
 - **普通账号成功响应**：`{"ok": true, "authenticated": true, "account": {...}, "trial": {...}, "is_admin": false, "admin_setup_available": false}`，并种下 `italk_session` Cookie。
 - **管理员第一步（正确手势）**：返回 `200 {"ok": true, "requires_admin_token": true, "admin_challenge": "...", "identifier": "ADMIN_JZ"}`；**不创建会话、不设置 `italk_session` Cookie**（若请求未带设备 Cookie，仍可能下发 `italk_device`），需继续调用 `POST /api/auth/admin/verify-token`（见 5.5）。`ADMIN_TOKEN` 未配置时正确手势也直接返回 `503 ADMIN_TOKEN_UNCONFIGURED`。
-- **前端登录页（v1.1）**：手势画完（≥4 点）即自动提交 `POST /api/auth/login`（**无登录按钮**）；账号为空或非邮箱/`ADMIN_JZ` 时本地提示、不发请求；第 1 次失败重置手势可重画，第 2 次失败按 `Retry-After` 启动 60 秒倒计时并禁用输入/手势盘，倒计时结束自动恢复；「记住邮箱」仅在勾选且成功登录后写 `localStorage('italk_last_identifier')`，取消勾选清除，**不记 `ADMIN_JZ`**；**注册/找回手势成功仍会保存邮箱**（不受登录页 checkbox 影响）；详见 [design.md](./design.md) 3.1。
+- **前端登录页（v1.1 / UI v3.7）**：landing 升级为竖屏手机等高三段式布局（底部按钮、中部呼吸声波极简动效），各子页采用单行顶栏并将返回按钮置于右上角；登录页画完（≥4 点）即自动提交 `POST /api/auth/login`（**无登录按钮**）；空值或非法邮箱时本地提示「请输入邮箱地址 / 请输入正确的邮箱地址」、不发请求（`ADMIN_JZ` 仅静默放行，不外显于界面）；第 1 次失败重置手势可重画，第 2 次失败按 `Retry-After` 启动 60 秒倒计时并禁用输入/手势盘，倒计时结束自动恢复；「记住邮箱」仅在勾选且成功登录后写 `localStorage('italk_last_identifier')`，取消勾选清除，**不记 `ADMIN_JZ`**；**注册/找回手势成功仍会保存邮箱**（不受登录页 checkbox 影响）；详见 [design.md](./design.md) 3.1。
 
 ### 5.2 会话与 Cookie
 

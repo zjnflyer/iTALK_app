@@ -281,7 +281,7 @@
       return {
         kind: "unauthenticated",
         title: "请先登录管理员账号",
-        message: "管理台仅对管理员开放。请先在 iTALK 使用 ADMIN_JZ 登录并完成管理员验证，再打开本页。",
+        message: "管理台仅对管理员开放。请先在 iTALK 使用管理员账号登录并完成验证，再打开本页。",
         detail: "",
       };
     }

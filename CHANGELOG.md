@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+### Changed（v3.7 登录与注册页面现代移动端 UI 优化）
+- **优化 landing、登录、注册、找回与管理员验证页面移动端布局与隐私细节（[auth.js](prototype-py/app/static/auth.js)、[auth.css](prototype-py/app/static/auth.css)、[admin.js](prototype-py/app/static/admin.js)、[app.js](prototype-py/app/static/app.js)、[index.html](prototype-py/app/static/index.html)、[admin.html](prototype-py/app/static/admin.html)、[design.md](./design.md)、[iTALK_User_System_Design.md](./iTALK_User_System_Design.md)）**：
+  - **单行顶栏 + 右上角返回**：所有认证子页改用固定单行 `.auth-topbar`（左品牌标与名称，右对齐无边框「返回」按钮），长表单在 `.auth-card-body` 内独立滚动；找回手势返回登录页。
+  - **隐藏界面上的 `ADMIN_JZ`**：移除登录页占位符/错误提示、`/admin` 未登录拒绝文案与「我的 → 账号」卡片中的 `ADMIN_JZ` 展示；管理员账号登录逻辑保持静默可用。
+  - **竖屏等高 landing + 极简呼吸声波动效**：`landing` 对齐手机竖屏比例（桌面 `min(844px, calc(100dvh - 40px))`、窄屏全屏 `100dvh`），底部拇指热区放置「登录 / 注册 / 游客试玩」按钮，中部留白处增加“即席”主题双同心呼吸环 + 慢转轨道 + 7 柱声波 SVG/CSS 动效（仅 `transform`/`opacity`，`prefers-reduced-motion: no-preference` 渐进启用并配暂停/播放按钮）。
+  - **现代移动端表单细节**：登录页合并「记住邮箱」与「忘记手势？」为单行工具栏，底部增加登录↔注册轻切换；管理员令牌支持显隐切换；补充 `autocapitalize="none"`、`enterkeyhint`、`aria-invalid` 即时反馈与触屏隐藏键盘提示；静态资源缓存版本号升至 `v=4.0`。
+
 ### Changed（周复盘历史记录展示优化）
 - **优化「历史练习与微自省」列表信息密度与可读性（[evaluator.py](prototype-py/app/evaluator.py)、[db.py](prototype-py/app/db.py)、[test_support.py](prototype-py/app/test_support.py)、[app.js](prototype-py/app/static/app.js)、[styles.css](prototype-py/app/static/styles.css)、[design.md](./design.md)、[iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)）**：
   - **高分维度蓝色高亮**：四维评分中严格 `> 90` 分的维度（如 `气场 92`）使用石板青蓝（`--slate-ink`）加粗文本突出展示，昼/夜双模式自动适配对比度。

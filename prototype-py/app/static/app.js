@@ -3389,10 +3389,10 @@ function renderAccountSectionHtml() {
   const username = account.username || "";
   const isAdmin = !!(state.isAdmin || account.role === "admin");
   const hasAuth = !!(window.__iTALK_AUTH__ && typeof window.__iTALK_AUTH__.logout === "function");
-  const displayEmail = email || (isAdmin ? "ADMIN_JZ" : "当前登录账号");
+  const displayEmail = email || (isAdmin ? "管理员账号" : "当前登录账号");
   const initial = (displayEmail || "我").trim().charAt(0).toUpperCase() || "我";
   const metaParts = [];
-  if (username && username !== email) metaParts.push(`用户名 ${username}`);
+  if (username && username !== email && !isAdmin) metaParts.push(`用户名 ${username}`);
   return `
     <section class="account-section" aria-label="账号">
       <h2 class="mine-section-title">账号</h2>

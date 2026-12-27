@@ -59,6 +59,7 @@
     pendingChecking: false,
     pendingPollId: null,
     cooldownTickId: null,
+    landingMotionPaused: false,
   };
 
   function freshSignupState() {
@@ -158,6 +159,9 @@
     boltFill:
       '<path fill="currentColor" stroke="none" d="M13.5 2L5 13.2h5.5L9.4 22 19 10.6h-5.6L13.5 2z"/>',
     play: '<path d="M7 4.5v15l12-7.5-12-7.5z" fill="currentColor" stroke="none"/>',
+    pause: '<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/>',
+    eye: '<path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5-9.5-6.5-9.5-6.5z"/><circle cx="12" cy="12" r="2.8"/>',
+    eyeOff: '<path d="M3 3l18 18"/><path d="M10.6 10.6a2.8 2.8 0 0 0 3.8 3.8"/><path d="M9.9 5.3A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3.2 4.1"/><path d="M6.4 6.4A17 17 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.7 9.7 0 0 0 3.6-.7"/>',
     users:
       '<circle cx="9" cy="8" r="3.2"/><path d="M2.8 19c.8-3 3.1-4.6 6.2-4.6s5.4 1.6 6.2 4.6"/><path d="M16 5.2a3 3 0 0 1 0 5.8"/><path d="M17.4 14.6c1.9.5 3.2 1.9 3.8 4.4"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="M11.2 12.2L20 3.5"/><path d="M16.5 7l2.5 2.5"/><path d="M13.8 9.7l2 2"/>',
@@ -479,10 +483,12 @@
     if (!els.gateInner) return;
     els.gateInner.innerHTML = `
       <div class="auth-card auth-card-status" aria-busy="true">
-        ${brandHtml()}
-        <div class="auth-loading" role="status" aria-live="polite">
-          <div class="spinner" aria-hidden="true"></div>
-          <p>正在确认登录状态…</p>
+        ${topbarHtml(null)}
+        <div class="auth-card-body">
+          <div class="auth-loading" role="status" aria-live="polite">
+            <div class="spinner" aria-hidden="true"></div>
+            <p>正在确认登录状态…</p>
+          </div>
         </div>
       </div>`;
     try {
@@ -637,25 +643,23 @@
      Gate rendering: shell, brand, seat meter, tabs
      ------------------------------------------------------------------------ */
 
-  function brandHtml() {
+  function topbarHtml(backOpts) {
+    const back =
+      backOpts && backOpts.goto
+        ? `<button class="auth-back-btn" type="button" data-goto="${esc(backOpts.goto)}">${ic("arrowLeft", 15)}<span>${esc(backOpts.label || "返回")}</span></button>`
+        : "";
     return `
-      <header class="auth-brand">
-        <div class="auth-brand-mark" aria-hidden="true">${ic("brandWave", 22)}</div>
-        <div class="auth-brand-copy">
-          <p class="auth-brand-name">即席 iTALK</p>
+      <header class="auth-topbar">
+        <div class="auth-brand">
+          <div class="auth-brand-mark" aria-hidden="true">${ic("brandWave", 18)}</div>
+          <span class="auth-brand-name">即席 iTALK</span>
         </div>
+        ${back}
       </header>`;
   }
 
   function errorRegionHtml() {
     return `<div id="auth-view-error" class="auth-error hidden" role="alert"></div>`;
-  }
-
-  function backButtonHtml(label, goto) {
-    return `
-      <div class="auth-back-row">
-        <button class="auth-back-btn" type="button" data-goto="${esc(goto)}">${ic("arrowLeft", 17)} ${esc(label)}</button>
-      </div>`;
   }
 
   function gestureStepsHtml() {
@@ -671,18 +675,45 @@
      ------------------------------------------------------------------------ */
 
   function landingViewHtml() {
+    const paused = !!authState.landingMotionPaused;
     return `
       <section class="auth-view auth-landing" aria-label="即席 iTALK">
         <div class="auth-landing-brand">
           <div class="auth-brand-mark auth-brand-mark-lg" aria-hidden="true">${ic("brandWave", 28)}</div>
           <h1 class="auth-landing-name">即席 iTALK</h1>
+          <p class="auth-landing-sub">每天 3 分钟 · 即兴表达健身房</p>
+        </div>
+        <div class="auth-landing-stage">
+          <div class="landing-resonance${paused ? " is-paused" : ""}">
+            <svg class="landing-resonance-svg" viewBox="0 0 220 220" aria-hidden="true" focusable="false">
+              <circle class="landing-glow" cx="110" cy="110" r="68"></circle>
+              <circle class="landing-orbit" cx="110" cy="110" r="96"></circle>
+              <circle class="landing-ring ring-1" cx="110" cy="110" r="64"></circle>
+              <circle class="landing-ring ring-2" cx="110" cy="110" r="64"></circle>
+            </svg>
+            <div class="landing-wave" aria-hidden="true">
+              <span class="landing-bar"></span>
+              <span class="landing-bar"></span>
+              <span class="landing-bar"></span>
+              <span class="landing-bar"></span>
+              <span class="landing-bar"></span>
+              <span class="landing-bar"></span>
+              <span class="landing-bar"></span>
+            </div>
+          </div>
+          <button
+            class="landing-motion-toggle"
+            type="button"
+            data-motion-toggle
+            aria-label="${paused ? "播放动效" : "暂停动效"}"
+          >${ic(paused ? "play" : "pause", 13)}</button>
         </div>
         <div class="auth-landing-actions">
           <button class="btn-primary auth-landing-btn" type="button" data-goto="login">登录</button>
-          <button class="btn-ghost auth-landing-btn" type="button" data-goto="signup">注册</button>
-          <button class="btn-ghost auth-landing-btn auth-landing-guest" type="button" data-guest-start ${authState.guestStarting ? "disabled" : ""}>游客</button>
+          <button class="btn-secondary auth-landing-btn" type="button" data-goto="signup">注册</button>
+          <button class="auth-landing-guest-btn" type="button" data-guest-start ${authState.guestStarting ? "disabled" : ""}><span>游客试玩</span>${ic("arrowRight", 15)}</button>
+          <p id="auth-landing-note" class="auth-landing-note${authState.guestNotice ? "" : " hidden"}" role="status" aria-live="polite">${authState.guestNotice ? esc(authState.guestNotice) : ""}</p>
         </div>
-        <p id="auth-landing-note" class="auth-landing-note${authState.guestNotice ? "" : " hidden"}" role="status" aria-live="polite">${authState.guestNotice ? esc(authState.guestNotice) : ""}</p>
       </section>`;
   }
 
@@ -691,11 +722,13 @@
     const remember = authState.rememberEmail !== false;
     return `
       <section class="auth-view" aria-label="登录">
-        ${backButtonHtml("返回", "landing")}
-        <h1 class="auth-title">登录</h1>
+        <div class="auth-heading">
+          <h1 class="auth-title">登录</h1>
+          <p class="auth-sub">输入邮箱并绘制手势即可登录</p>
+        </div>
         <div class="auth-form">
           <label class="auth-field" for="login-identifier">
-            <span class="auth-label">账号</span>
+            <span class="auth-label">邮箱</span>
             <input
               id="login-identifier"
               name="identifier"
@@ -703,29 +736,32 @@
               type="text"
               inputmode="email"
               autocomplete="username"
-              autocapitalize="off"
+              autocapitalize="none"
               autocorrect="off"
               spellcheck="false"
-              placeholder="邮箱 / ADMIN_JZ"
+              enterkeyhint="done"
+              placeholder="you@example.com"
               value="${esc(identifier)}"
             />
           </label>
-          <label class="auth-remember" for="login-remember">
-            <input id="login-remember" type="checkbox" ${remember ? "checked" : ""} />
-            <span>记住邮箱</span>
-          </label>
+          <div class="auth-utility-row">
+            <label class="auth-remember" for="login-remember">
+              <input id="login-remember" type="checkbox" ${remember ? "checked" : ""} />
+              <span>记住邮箱</span>
+            </label>
+            <button type="button" class="auth-text-link" data-goto="forgot">忘记手势？</button>
+          </div>
+          <hr class="auth-divider" />
           <div class="gesture-block">
             <div class="auth-label-row">
               <span class="auth-label">手势</span>
-              <span class="auth-hint">至少 4 个点</span>
+              <span class="auth-hint">至少 4 个点，画完即验证</span>
             </div>
             <div data-gesture-host="login"></div>
           </div>
           ${errorRegionHtml()}
         </div>
-        <div class="auth-inline-links">
-          <button type="button" class="text-action" data-goto="forgot">忘记手势？</button>
-        </div>
+        <p class="auth-switch-row">还没有账号？<button type="button" class="auth-text-link" data-goto="signup">去注册</button></p>
       </section>`;
   }
 
@@ -753,8 +789,10 @@
     const codeStatus = store.codeSent ? (store.devCode ? "" : "验证码已发送，请查收邮箱") : "";
     return `
       <section class="auth-view" aria-label="注册">
-        ${backButtonHtml("返回", "landing")}
-        <h1 class="auth-title">注册</h1>
+        <div class="auth-heading">
+          <h1 class="auth-title">注册</h1>
+          <p class="auth-sub">填写邀请码与邮箱，设置 9 宫格登录手势</p>
+        </div>
         ${signupClosedNoticeHtml(s)}
         <form id="signup-form" class="auth-form" novalidate>
           <label class="auth-field" for="signup-invite">
@@ -765,9 +803,10 @@
               class="text-input auth-input"
               type="text"
               autocomplete="off"
-              autocapitalize="off"
+              autocapitalize="none"
               autocorrect="off"
               spellcheck="false"
+              enterkeyhint="next"
               placeholder="ITALK-XXXXXX"
               value="${esc(invite)}"
               ${disabledAttr}
@@ -784,8 +823,10 @@
               type="email"
               inputmode="email"
               autocomplete="email"
-              autocapitalize="off"
+              autocapitalize="none"
+              autocorrect="off"
               spellcheck="false"
+              enterkeyhint="next"
               placeholder="you@example.com"
               value="${esc(store.email)}"
               ${disabledAttr}
@@ -803,6 +844,7 @@
                 pattern="[0-9]*"
                 maxlength="6"
                 autocomplete="one-time-code"
+                enterkeyhint="done"
                 placeholder="6 位数字"
                 value="${esc(store.code)}"
                 ${disabledAttr}
@@ -822,6 +864,7 @@
               ${devHidden ? "" : `开发模式验证码：<strong>${esc(store.devCode)}</strong>`}
             </div>
           </div>
+          <hr class="auth-divider" />
           <div class="gesture-block">
             <div class="auth-label-row">
               <span class="auth-label">设置手势</span>
@@ -833,6 +876,7 @@
           ${errorRegionHtml()}
           <button id="signup-submit" class="btn-primary auth-submit" type="submit" ${closed ? "disabled" : ""}>注册</button>
         </form>
+        <p class="auth-switch-row">已有账号？<button type="button" class="auth-text-link" data-goto="login">去登录</button></p>
       </section>`;
   }
 
@@ -845,8 +889,10 @@
     const codeStatus = store.codeSent ? (store.devCode ? "" : "验证码已发送，请查收邮箱") : "";
     return `
       <section class="auth-view" aria-label="找回手势">
-        ${backButtonHtml("返回", "landing")}
-        <h1 class="auth-title">找回手势</h1>
+        <div class="auth-heading">
+          <h1 class="auth-title">找回手势</h1>
+          <p class="auth-sub">验证邮箱后重新绘制两次新手势</p>
+        </div>
         <form id="forgot-form" class="auth-form" novalidate>
           <label class="auth-field" for="forgot-email">
             <span class="auth-label">邮箱</span>
@@ -857,8 +903,10 @@
               type="email"
               inputmode="email"
               autocomplete="email"
-              autocapitalize="off"
+              autocapitalize="none"
+              autocorrect="off"
               spellcheck="false"
+              enterkeyhint="next"
               placeholder="you@example.com"
               value="${esc(store.email)}"
             />
@@ -875,6 +923,7 @@
                 pattern="[0-9]*"
                 maxlength="6"
                 autocomplete="one-time-code"
+                enterkeyhint="done"
                 placeholder="6 位数字"
                 value="${esc(store.code)}"
               />
@@ -892,6 +941,7 @@
               ${devHidden ? "" : `开发模式验证码：<strong>${esc(store.devCode)}</strong>`}
             </div>
           </div>
+          <hr class="auth-divider" />
           <div class="gesture-block">
             <div class="auth-label-row">
               <span class="auth-label">设置新手势</span>
@@ -911,25 +961,37 @@
     const valid = !!(ch && ch.challenge);
     return `
       <section class="auth-view" aria-label="管理员验证">
-        ${backButtonHtml("返回登录", "login")}
-        <h1 class="auth-title">管理员验证</h1>
+        <div class="auth-heading">
+          <h1 class="auth-title">管理员验证</h1>
+          <p class="auth-sub">请输入管理员令牌完成二步验证</p>
+        </div>
         ${
           valid
             ? `<form id="admin-token-form" class="auth-form" novalidate>
-                <label class="auth-field" for="admin-token-input">
-                  <span class="auth-label">ADMIN_TOKEN</span>
-                  <input
-                    id="admin-token-input"
-                    name="token"
-                    class="text-input auth-input auth-token-input"
-                    type="password"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    autocorrect="off"
-                    spellcheck="false"
-                    placeholder="管理员令牌"
-                  />
-                </label>
+                <div class="auth-field">
+                  <label class="auth-label" for="admin-token-input">管理员令牌</label>
+                  <div class="auth-password-wrap">
+                    <input
+                      id="admin-token-input"
+                      name="token"
+                      class="text-input auth-input auth-token-input"
+                      type="password"
+                      autocomplete="off"
+                      autocapitalize="none"
+                      autocorrect="off"
+                      spellcheck="false"
+                      enterkeyhint="done"
+                      placeholder="请输入管理员令牌"
+                    />
+                    <button
+                      id="btn-toggle-admin-token"
+                      class="auth-eye-btn"
+                      type="button"
+                      aria-pressed="false"
+                      aria-label="显示令牌"
+                    >${ic("eye", 18)}</button>
+                  </div>
+                </div>
                 ${errorRegionHtml()}
                 <button id="admin-token-submit" class="btn-primary auth-submit" type="submit">验证</button>
               </form>`
@@ -1090,17 +1152,30 @@
       els.gateInner.innerHTML = `<div class="auth-card auth-card-landing" data-auth-view="landing">${landingViewHtml()}</div>`;
     } else {
       let body = "";
-      if (current === "login") body = loginViewHtml();
-      else if (current === "signup") body = signupViewHtml(currentSession());
-      else if (current === "forgot") body = forgotViewHtml();
-      else if (current === "admin-token") body = adminTokenViewHtml();
-      else if (current === "pending") body = pendingViewHtml(currentSession());
-      else if (current === "blocked") body = blockedViewHtml(currentSession());
-      else body = errorViewHtml();
+      let backOpts = null;
+      if (current === "login") {
+        body = loginViewHtml();
+        backOpts = { label: "返回", goto: "landing" };
+      } else if (current === "signup") {
+        body = signupViewHtml(currentSession());
+        backOpts = { label: "返回", goto: "landing" };
+      } else if (current === "forgot") {
+        body = forgotViewHtml();
+        backOpts = { label: "返回", goto: "login" };
+      } else if (current === "admin-token") {
+        body = adminTokenViewHtml();
+        backOpts = { label: "返回登录", goto: "login" };
+      } else if (current === "pending") {
+        body = pendingViewHtml(currentSession());
+      } else if (current === "blocked") {
+        body = blockedViewHtml(currentSession());
+      } else {
+        body = errorViewHtml();
+      }
       els.gateInner.innerHTML = `
         <div class="auth-card" data-auth-view="${esc(current)}">
-          ${brandHtml()}
-          ${body}
+          ${topbarHtml(backOpts)}
+          <div class="auth-card-body">${body}</div>
         </div>`;
     }
     try {
@@ -1806,6 +1881,7 @@
     if (input) {
       input.addEventListener("input", () => {
         authState.loginIdentifier = input.value;
+        input.removeAttribute("aria-invalid");
         clearViewError();
       });
     }
@@ -1846,21 +1922,24 @@
     const gesture = authState.loginGesture;
     if (!identifier) {
       authState.loginGesture = null;
-      setViewError("请输入邮箱或 ADMIN_JZ");
+      if (input) input.setAttribute("aria-invalid", "true");
+      setViewError("请输入邮箱地址");
       if (authState.pad) authState.pad.reset();
       focusField("login-identifier");
       return;
     }
     // Cheap client-side guard so a typo never burns one of the two server-side tries.
-    // ADMIN_JZ is matched case-insensitively (the backend uppercases usernames too).
+    // ADMIN_JZ is matched case-insensitively (silently kept working for local admin login).
     const isAdminIdentifier = identifier.toUpperCase() === "ADMIN_JZ";
     if (!isAdminIdentifier && !isValidEmail(identifier)) {
       authState.loginGesture = null;
-      setViewError("请输入正确的邮箱或 ADMIN_JZ");
+      if (input) input.setAttribute("aria-invalid", "true");
+      setViewError("请输入正确的邮箱地址");
       if (authState.pad) authState.pad.reset();
       focusField("login-identifier");
       return;
     }
+    if (input) input.removeAttribute("aria-invalid");
     if (!gesture || gesture.length < MIN_GESTURE_POINTS) {
       setViewError("请绘制手势");
       if (authState.pad) authState.pad.reset();
@@ -1945,12 +2024,14 @@
     if (inviteInput) {
       inviteInput.addEventListener("input", () => {
         store.invite = inviteInput.value;
+        inviteInput.removeAttribute("aria-invalid");
         clearViewError();
       });
     }
     if (emailInput) {
       emailInput.addEventListener("input", () => {
         store.email = emailInput.value;
+        emailInput.removeAttribute("aria-invalid");
         clearViewError();
       });
     }
@@ -1958,6 +2039,7 @@
       codeInput.addEventListener("input", () => {
         store.code = codeInput.value.replace(/\D/g, "").slice(0, 6);
         if (codeInput.value !== store.code) codeInput.value = store.code;
+        codeInput.removeAttribute("aria-invalid");
         clearViewError();
       });
     }
@@ -2002,11 +2084,13 @@
     store.invite = inviteEl ? inviteEl.value : store.invite;
     store.email = emailEl ? emailEl.value : store.email;
     if (!invite) {
+      if (inviteEl) inviteEl.setAttribute("aria-invalid", "true");
       setViewError("请填写邀请码");
       focusField("signup-invite");
       return;
     }
     if (!isValidEmail(email)) {
+      if (emailEl) emailEl.setAttribute("aria-invalid", "true");
       setViewError("请输入正确的邮箱地址");
       focusField("signup-email");
       return;
@@ -2109,16 +2193,19 @@
       return;
     }
     if (!invite) {
+      if (inviteEl) inviteEl.setAttribute("aria-invalid", "true");
       setViewError("请填写邀请码");
       focusField("signup-invite");
       return;
     }
     if (!isValidEmail(email)) {
+      if (emailEl) emailEl.setAttribute("aria-invalid", "true");
       setViewError("请输入正确的邮箱地址");
       focusField("signup-email");
       return;
     }
     if (!/^\d{6}$/.test(code)) {
+      if (codeEl) codeEl.setAttribute("aria-invalid", "true");
       setViewError("请输入 6 位验证码");
       focusField("signup-code");
       return;
@@ -2183,6 +2270,7 @@
     if (emailInput) {
       emailInput.addEventListener("input", () => {
         store.email = emailInput.value;
+        emailInput.removeAttribute("aria-invalid");
         clearViewError();
       });
     }
@@ -2190,6 +2278,7 @@
       codeInput.addEventListener("input", () => {
         store.code = codeInput.value.replace(/\D/g, "").slice(0, 6);
         if (codeInput.value !== store.code) codeInput.value = store.code;
+        codeInput.removeAttribute("aria-invalid");
         clearViewError();
       });
     }
@@ -2226,6 +2315,7 @@
     const email = (emailEl ? emailEl.value : store.email || "").trim();
     store.email = emailEl ? emailEl.value : store.email;
     if (!isValidEmail(email)) {
+      if (emailEl) emailEl.setAttribute("aria-invalid", "true");
       setViewError("请输入正确的邮箱地址");
       focusField("forgot-email");
       return;
@@ -2301,11 +2391,13 @@
     const email = (store.email || "").trim();
     const code = (store.code || "").trim();
     if (!isValidEmail(email)) {
+      if (emailEl) emailEl.setAttribute("aria-invalid", "true");
       setViewError("请输入正确的注册邮箱");
       focusField("forgot-email");
       return;
     }
     if (!/^\d{6}$/.test(code)) {
+      if (codeEl) codeEl.setAttribute("aria-invalid", "true");
       setViewError("请输入 6 位验证码");
       focusField("forgot-code");
       return;
@@ -2358,9 +2450,22 @@
     const form = document.getElementById("admin-token-form");
     const input = document.getElementById("admin-token-input");
     const btn = document.getElementById("admin-token-submit");
+    const toggleBtn = document.getElementById("btn-toggle-admin-token");
     const valid = !!(authState.adminChallenge && authState.adminChallenge.challenge);
     if (input) {
-      input.addEventListener("input", () => clearViewError());
+      input.addEventListener("input", () => {
+        input.removeAttribute("aria-invalid");
+        clearViewError();
+      });
+    }
+    if (toggleBtn && input) {
+      toggleBtn.addEventListener("click", () => {
+        const showing = input.type === "text";
+        input.type = showing ? "password" : "text";
+        toggleBtn.setAttribute("aria-pressed", showing ? "false" : "true");
+        toggleBtn.setAttribute("aria-label", showing ? "显示令牌" : "隐藏令牌");
+        toggleBtn.innerHTML = ic(showing ? "eye" : "eyeOff", 18);
+      });
     }
     if (!valid) {
       if (btn) btn.disabled = true;
@@ -2385,8 +2490,11 @@
     const btn = document.getElementById("admin-token-submit");
     const token = (input ? input.value : "").trim();
     if (!token) {
-      setViewError("请输入 ADMIN_TOKEN");
-      if (input) input.focus();
+      if (input) {
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+      }
+      setViewError("请输入管理员令牌");
       return;
     }
     authState.busy = true;
@@ -3343,6 +3451,17 @@
         if (guestBtn) {
           e.preventDefault();
           startGuestTrial();
+          return;
+        }
+        const motionBtn = target.closest("[data-motion-toggle]");
+        if (motionBtn) {
+          e.preventDefault();
+          authState.landingMotionPaused = !authState.landingMotionPaused;
+          const paused = authState.landingMotionPaused;
+          const stage = els.gate.querySelector(".landing-resonance");
+          if (stage) stage.classList.toggle("is-paused", paused);
+          motionBtn.setAttribute("aria-label", paused ? "播放动效" : "暂停动效");
+          motionBtn.innerHTML = ic(paused ? "play" : "pause", 13);
           return;
         }
         const retryBoot = target.closest("[data-auth-retry-boot]");

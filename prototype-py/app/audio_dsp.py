@@ -526,6 +526,18 @@ def snap_clip_bounds(
 
 
 def slice_audio_clip(
+    audio_path: Path,
+    start_ms: int,
+    end_ms: int,
+    out_audio_path: Path,
+) -> Path:
+    """Slice an exact adaptive clip (zero-reencode frame slice for MP3, pure wave for WAV)."""
+    if detect_audio_format(audio_path) == "mp3":
+        return slice_mp3_clip(audio_path, start_ms, end_ms, out_audio_path)
+    return slice_wav_clip(audio_path, start_ms, end_ms, out_audio_path)
+
+
+def slice_wav_clip(
     wav_path: Path,
     start_ms: int,
     end_ms: int,
@@ -536,7 +548,7 @@ def slice_audio_clip(
         sr = wf.getframerate()
         n_frames = wf.getnframes()
         sampwidth = wf.getsampwidth()
-        channels = wf.getnchannels()
+        channels = wf.getchannels() if hasattr(wf, "getchannels") else wf.getnchannels()
         start_frame = max(0, min(n_frames - 1, int(round(max(0, start_ms) * sr / 1000.0))))
         end_frame = max(start_frame + int(sr * 0.4), min(n_frames, int(round(max(0, end_ms) * sr / 1000.0))))
         wf.setpos(start_frame)
@@ -559,6 +571,151 @@ def slice_audio_clip(
     return _write_wav16k(out_wav_path, samples, sr)
 
 
+# ---------------------------------------------------------------------------
+# Pure-Python MPEG Layer 3 (MP3) frame parser & zero-reencode slicer
+# ---------------------------------------------------------------------------
+
+_MP3_BITRATES_V1_L3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0]
+_MP3_BITRATES_V2_L3 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0]
+_MP3_SAMPLERATES = {
+    3: [44100, 48000, 32000, 0],   # MPEG-1
+    2: [22050, 24000, 16000, 0],   # MPEG-2
+    0: [11025, 12000, 8000, 0],    # MPEG-2.5
+}
+
+
+def detect_audio_format(path: Path) -> str:
+    """Return 'mp3' or 'wav' based on file magic bytes (fallback to extension)."""
+    try:
+        with path.open("rb") as f:
+            hdr = f.read(12)
+    except OSError:
+        return "mp3" if path.suffix.lower() == ".mp3" else "wav"
+    if len(hdr) >= 12 and hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE":
+        return "wav"
+    if hdr[:3] == b"ID3":
+        return "mp3"
+    if len(hdr) >= 2 and hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0:
+        return "mp3"
+    return "mp3" if path.suffix.lower() == ".mp3" else "wav"
+
+
+def _skip_id3v2(data: bytes) -> int:
+    if len(data) >= 10 and data[:3] == b"ID3":
+        size = (
+            ((data[6] & 0x7F) << 21)
+            | ((data[7] & 0x7F) << 14)
+            | ((data[8] & 0x7F) << 7)
+            | (data[9] & 0x7F)
+        )
+        return min(len(data), 10 + size)
+    return 0
+
+
+def parse_mp3_frames(data: bytes) -> list[tuple[int, int, float, float]]:
+    """Parse MPEG Layer 3 frames into [(byte_start, byte_end, start_ms, end_ms), ...]."""
+    end_limit = len(data)
+    if end_limit >= 128 and data[end_limit - 128 : end_limit - 125] == b"TAG":
+        end_limit -= 128
+
+    pos = _skip_id3v2(data)
+    frames: list[tuple[int, int, float, float]] = []
+    cur_ms = 0.0
+
+    while pos + 4 <= end_limit:
+        b0 = data[pos]
+        b1 = data[pos + 1]
+        if b0 != 0xFF or (b1 & 0xE0) != 0xE0:
+            pos += 1
+            continue
+        version_id = (b1 >> 3) & 0x03
+        layer_id = (b1 >> 1) & 0x03
+        if version_id == 1 or layer_id != 1:  # Layer III only (bits == 01)
+            pos += 1
+            continue
+        b2 = data[pos + 2]
+        bitrate_idx = (b2 >> 4) & 0x0F
+        sr_idx = (b2 >> 2) & 0x03
+        padding = (b2 >> 1) & 0x01
+        if bitrate_idx in (0, 15) or sr_idx == 3:
+            pos += 1
+            continue
+        sr = _MP3_SAMPLERATES[version_id][sr_idx]
+        if version_id == 3:  # MPEG-1
+            br = _MP3_BITRATES_V1_L3[bitrate_idx]
+            samples_per_frame = 1152
+            frame_len = int((144000 * br) // sr) + padding
+        else:  # MPEG-2 / 2.5
+            br = _MP3_BITRATES_V2_L3[bitrate_idx]
+            samples_per_frame = 576
+            frame_len = int((72000 * br) // sr) + padding
+        if frame_len <= 4 or pos + frame_len > end_limit:
+            # Allow stopping gracefully on trailing partial byte
+            if pos + frame_len > end_limit:
+                break
+            pos += 1
+            continue
+        dur_ms = (samples_per_frame * 1000.0) / float(sr)
+        frames.append((pos, pos + frame_len, cur_ms, cur_ms + dur_ms))
+        cur_ms += dur_ms
+        pos += frame_len
+
+    return frames
+
+
+def validate_mp3_file(input_path: Path, output_mp3_path: Path) -> int:
+    """Validate an uploaded MP3 file and return its exact duration in ms."""
+    data = input_path.read_bytes()
+    frames = parse_mp3_frames(data)
+    if len(frames) < 3:
+        raise RuntimeError("MP3 文件无效或录音过短，请重新录制。")
+    dur_ms = int(round(frames[-1][3]))
+    if dur_ms < 250:
+        raise RuntimeError("录音时长过短，请重新录制。")
+    if input_path.resolve() != output_mp3_path.resolve():
+        output_mp3_path.parent.mkdir(parents=True, exist_ok=True)
+        output_mp3_path.write_bytes(data)
+    return dur_ms
+
+
+def get_audio_duration_ms(audio_path: Path) -> int:
+    """Return exact duration in ms for either WAV or MP3 without external tools."""
+    if detect_audio_format(audio_path) == "mp3":
+        frames = parse_mp3_frames(audio_path.read_bytes())
+        return int(round(frames[-1][3])) if frames else 0
+    try:
+        with wave.open(str(audio_path), "rb") as wf:
+            return int(round(wf.getnframes() * 1000.0 / max(wf.getframerate(), 1)))
+    except Exception:
+        return 0
+
+
+def slice_mp3_clip(
+    mp3_path: Path,
+    start_ms: int,
+    end_ms: int,
+    out_mp3_path: Path,
+) -> Path:
+    """Slice an MP3 file at exact MPEG Layer 3 frame boundaries (zero re-encoding)."""
+    data = mp3_path.read_bytes()
+    frames = parse_mp3_frames(data)
+    if not frames:
+        raise RuntimeError("MP3 切片失败：未检测到有效帧")
+
+    total_ms = frames[-1][3]
+    s_ms = max(0.0, min(float(start_ms), max(0.0, total_ms - 100.0)))
+    e_ms = max(s_ms + 300.0, min(float(end_ms), total_ms))
+
+    chosen = [f for f in frames if f[3] > s_ms and f[2] < e_ms]
+    if not chosen:
+        chosen = [frames[0]]
+
+    out_bytes = data[chosen[0][0] : chosen[-1][1]]
+    out_mp3_path.parent.mkdir(parents=True, exist_ok=True)
+    out_mp3_path.write_bytes(out_bytes)
+    return out_mp3_path
+
+
 def split_wav_on_pauses(
     wav_path: Path,
     out_dir: Path,
@@ -568,8 +725,15 @@ def split_wav_on_pauses(
     max_chunk_s: float = 34.0,
     acoustics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Split a long WAV cleanly on real pause midpoints for reliable chunked ASR retry."""
-    ac = acoustics if acoustics is not None else analyze_acoustics(wav_path)
+    """Split a long WAV or MP3 cleanly on real pause midpoints for reliable chunked ASR retry."""
+    fmt = detect_audio_format(wav_path)
+    if acoustics is not None:
+        ac = acoustics
+    elif fmt == "mp3":
+        dur = get_audio_duration_ms(wav_path)
+        ac = {"duration_ms": dur, "pause_gaps": [], "silence_segments": []}
+    else:
+        ac = analyze_acoustics(wav_path)
     duration_ms = int(ac.get("duration_ms") or 0)
     if duration_ms <= int(max_chunk_s * 1000):
         return [{"path": wav_path, "start_ms": 0, "end_ms": duration_ms}]
@@ -607,12 +771,13 @@ def split_wav_on_pauses(
     if len(split_points) >= 3 and (split_points[-1] - split_points[-2]) < 4000:
         split_points.pop(-2)
 
+    ext = ".mp3" if fmt == "mp3" else ".wav"
     out_dir.mkdir(parents=True, exist_ok=True)
     chunks: list[dict[str, Any]] = []
     for idx in range(len(split_points) - 1):
         s_ms = int(split_points[idx])
         e_ms = int(split_points[idx + 1])
-        chunk_path = out_dir / f"chunk_{idx:02d}.wav"
+        chunk_path = out_dir / f"chunk_{idx:02d}{ext}"
         slice_audio_clip(wav_path, s_ms, e_ms, chunk_path)
         chunks.append({"path": chunk_path, "start_ms": s_ms, "end_ms": e_ms})
     return chunks

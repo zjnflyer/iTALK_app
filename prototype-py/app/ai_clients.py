@@ -228,12 +228,28 @@ def _extract_json_object(raw_text: str) -> dict[str, Any]:
     raise ValueError(f"Could not parse JSON object from content: {text[:160]}")
 
 
+def _audio_meta(audio_path: Path) -> dict[str, Any]:
+    from . import audio_dsp
+
+    fmt = audio_dsp.detect_audio_format(audio_path)
+    dur_s = round(audio_dsp.get_audio_duration_ms(audio_path) / 1000.0, 1)
+    if fmt == "mp3":
+        return {
+            "format": "mp3",
+            "mime": "audio/mpeg",
+            "filename": audio_path.name if audio_path.suffix.lower() == ".mp3" else "recording.mp3",
+            "duration_s": dur_s,
+        }
+    return {
+        "format": "wav",
+        "mime": "audio/wav",
+        "filename": audio_path.name if audio_path.suffix.lower() == ".wav" else "recording.wav",
+        "duration_s": dur_s,
+    }
+
+
 def _wav_duration_s(wav_path: Path) -> float:
-    try:
-        with wave.open(str(wav_path), "rb") as wf:
-            return round(wf.getnframes() / max(wf.getframerate(), 1), 1)
-    except Exception:
-        return 0.0
+    return _audio_meta(wav_path)["duration_s"]
 
 
 def _normalize_segment_texts(parsed: dict[str, Any]) -> list[dict[str, Any]]:
@@ -278,9 +294,10 @@ async def transcribe_chunk_omni(
     if not ms.omni.api_key:
         return {"transcript": "", "segments": [], "finish_reason": "missing_key", "usage": {}}
 
-    wav_dur_s = _wav_duration_s(wav_path)
+    am = _audio_meta(wav_path)
+    wav_dur_s = am["duration_s"]
     audio_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
-    data_uri = f"data:audio/wav;base64,{audio_b64}"
+    data_uri = f"data:{am['mime']};base64,{audio_b64}"
     part_hint = f"这是完整录音的第 {chunk_index}/{chunk_total} 段，" if chunk_total > 1 else ""
     dur_hint = f"时长约 {wav_dur_s} 秒。" if wav_dur_s > 0 else ""
 
@@ -304,7 +321,7 @@ async def transcribe_chunk_omni(
                 {
                     "role": "user",
                     "content": [
-                        {"type": "input_audio", "input_audio": {"data": data_uri, "format": "wav"}},
+                        {"type": "input_audio", "input_audio": {"data": data_uri, "format": am["format"]}},
                         {"type": "text", "text": prompt},
                     ],
                 }
@@ -448,13 +465,14 @@ async def transcribe_and_listen(
     # Official StepAudio 2.5 ASR sync endpoint: POST /v1/audio/transcriptions
     # supports response_format="json"|"text" (NOT "verbose_json") and returns {"text": "..."}.
     diag_parts: list[str] = []
+    am = _audio_meta(wav_path)
     if selected_engine == "stepfun" and ms.asr.api_key:
         wav_bytes_len = wav_path.stat().st_size if wav_path.exists() else 0
         timer = _PhaseTimer(upload_bytes=wav_bytes_len)
         t0 = time.perf_counter()
         try:
             with wav_path.open("rb") as f:
-                files = {"file": (wav_path.name, f, "audio/wav")}
+                files = {"file": (am["filename"], f, am["mime"])}
                 data = {"model": ms.asr.model, "response_format": "json"}
                 headers = {"Authorization": f"Bearer {ms.asr.api_key}"}
                 resp = await _get_async_client().post(
@@ -522,8 +540,8 @@ async def transcribe_and_listen(
     )
     if ms.omni.api_key and (not transcript or run_omni_vocal_diag):
         audio_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
-        data_uri = f"data:audio/wav;base64,{audio_b64}"
-        wav_dur_s = _wav_duration_s(wav_path)
+        data_uri = f"data:{am['mime']};base64,{audio_b64}"
+        wav_dur_s = am["duration_s"]
         thinking_off = _thinking_off_enabled()
 
         if not transcript and not need_vocal_diag:

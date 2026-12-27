@@ -11,7 +11,7 @@ import { getStore } from "@edgeone/pages-blob";
 
 const STORE_NAME = "italk-clips";
 const SESSION_COOKIE = "italk_session";
-const FILENAME_RE = /^[a-zA-Z0-9._-]{1,120}\.wav$/;
+const FILENAME_RE = /^[a-zA-Z0-9._-]{1,120}\.(wav|mp3)$/;
 
 function getEnv(context, name) {
   if (context && context.env && context.env[name] !== undefined) {
@@ -138,10 +138,11 @@ export async function onRequestGet(context) {
     return jsonError("未找到音频切片。", null, 404);
   }
 
+  const contentType = filename.toLowerCase().endsWith(".mp3") ? "audio/mpeg" : "audio/wav";
   return new Response(audioData, {
     status: 200,
     headers: {
-      "Content-Type": "audio/wav",
+      "Content-Type": contentType,
       "Cache-Control": "private, no-store",
       "Accept-Ranges": "bytes",
       "X-Content-Type-Options": "nosniff",

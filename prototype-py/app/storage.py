@@ -59,12 +59,16 @@ def _safe_key(filename: str) -> str:
     return safe
 
 
-def save_clip(filename: str, wav_bytes: bytes) -> str:
-    """Persist a WAV clip and return its authenticated API URL."""
+def _clip_mime(key: str) -> str:
+    return "audio/mpeg" if key.lower().endswith(".mp3") else "audio/wav"
+
+
+def save_clip(filename: str, audio_bytes: bytes) -> str:
+    """Persist a WAV/MP3 clip and return its authenticated API URL."""
     key = _safe_key(filename)
     if not is_blob_storage():
         db.ensure_dirs()
-        (db.CLIPS_DIR / key).write_bytes(wav_bytes)
+        (db.CLIPS_DIR / key).write_bytes(audio_bytes)
         return f"/api/clips/{key}"
 
     base = _bridge_base()
@@ -74,10 +78,10 @@ def save_clip(filename: str, wav_bytes: bytes) -> str:
     resp = _get_blob_client().put(
         f"{base}/_internal/blob",
         params={"key": key},
-        content=wav_bytes,
+        content=audio_bytes,
         headers={
             BLOB_BRIDGE_SECRET_HEADER: secret,
-            "Content-Type": "audio/wav",
+            "Content-Type": _clip_mime(key),
         },
         timeout=15.0,
     )

@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Added（端到端 MP3 压缩上传 + 纯 Python 帧精确 MP3 切片 · 体积缩小约 8 倍）
+- **浏览器端 16kHz 32kbps CBR 单声道 MP3 编码 + 无损 PCM DSP（[lamejs.min.js](prototype-py/app/static/vendor/lamejs.min.js)、[index.html](prototype-py/app/static/index.html)、[app.js](prototype-py/app/static/app.js)）**：
+  - 引入自托管 `@breezystack/lamejs` v1.2.7（`165KB` 原始 / `58KB` gzipped，零 CDN 依赖）。
+  - 停止录音时先在无损 16kHz Float32 PCM 上运行 `analyzePcmAcoustics()`（纯 JS 镜像 `audio_dsp.py`：前缀和 VAD、细粒度停顿谷底、YIN F0、`rms_cv`），再编码为 `32kbps` CBR MP3（30s `~120KB`、90s `~360KB`，较 WAV 缩小 **~8 倍**）；编码失败自动兜底 WAV。
+  - 上传时附带 `acoustics_json`，重试卡片同步保留 MP3 Blob 与 `acousticsJson`；`test-mode` WAV 上传保持 100% 兼容。
+- **后端纯 Python MP3 帧解析、零重编码切片与双格式路由（[audio_dsp.py](prototype-py/app/audio_dsp.py)、[ai_clients.py](prototype-py/app/ai_clients.py)、[evaluator.py](prototype-py/app/evaluator.py)、[main.py](prototype-py/app/main.py)、[storage.py](prototype-py/app/storage.py)、[cloud-functions/_internal/blob.js](./cloud-functions/_internal/blob.js)、[cloud-functions/api/clips/[filename].js](./cloud-functions/api/clips/[filename].js)）**：
+  - 新增 MPEG Layer 3 帧头解析器 `parse_mp3_frames()`、`validate_mp3_file()`、`get_audio_duration_ms()` 与帧边界零重编码切片 `slice_mp3_clip()`（零 `ffmpeg` 依赖，Blob 切片体积同样缩小 8 倍）。
+  - `ai_clients` 自动识别 `wav` / `mp3`：StepFun 上传 `audio/mpeg`、OMNI 发送 `data:audio/mpeg;base64,...`（`format: "mp3"`）；EdgeOne Node 函数与 FastAPI 均支持 `.mp3`（`audio/mpeg`）鉴权直出。
+  - **Verified**：
+    - 实测 13.2s 中文绕口令 MP3（`53KB` vs `426KB` WAV，**8.0× 压缩**）：StepFun **`HTTP 200 / 1483ms`**、Qwen-Omni `audio/mpeg` **`HTTP 200 / 2187ms`**，中文字与填充词（`嗯/那个/然后/嗯`）100% 保留。
+    - `lamejs` 10s 编码耗时 `119ms`（`7.9×` 压缩），纯 Python 解析 `280` 帧并精确切出 `3024ms` 切片。
+
 ### Added（细粒度 HTTP 分阶段耗时 `httpcore` trace + `/admin` 境外网络测速探针）
 - **ASR 分阶段网络分解（[ai_clients.py](prototype-py/app/ai_clients.py)、[evaluator.py](prototype-py/app/evaluator.py)、[admin.js](prototype-py/app/static/admin.js)）**：
   - 使用 `httpcore` 内置 `extensions={"trace": ...}`（零新增依赖）采集每次 StepFun / OMNI 调用的 `tcp_ms`、`tls_ms`、`upload_ms`、`upload_kbps`、`ttfb_ms`、`read_ms` 与复用状态，并显式设置分阶段 `httpx.Timeout`（避免单次请求挂起超过 `90s`）。

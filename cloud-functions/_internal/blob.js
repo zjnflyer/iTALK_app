@@ -68,10 +68,11 @@ export async function onRequest(context) {
     if (!data) {
       return new Response("Not Found", { status: 404 });
     }
+    const contentType = key.toLowerCase().endsWith(".mp3") ? "audio/mpeg" : "audio/wav";
     return new Response(data, {
       status: 200,
       headers: {
-        "Content-Type": "audio/wav",
+        "Content-Type": contentType,
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
       },

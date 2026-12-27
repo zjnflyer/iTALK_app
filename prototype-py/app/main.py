@@ -463,19 +463,20 @@ async def get_clip(filename: str, user_id: str = Depends(_require_active_user_id
         owned = True
     if not owned:
         raise HTTPException(status_code=404, detail="未找到音频切片。")
+    media_type = "audio/mpeg" if safe_name.lower().endswith(".mp3") else "audio/wav"
     if storage.is_blob_storage():
         data = storage.read_clip_bytes(safe_name)
         if data is None:
             raise HTTPException(status_code=404, detail="未找到音频切片。")
         return Response(
             content=data,
-            media_type="audio/wav",
+            media_type=media_type,
             headers={"Cache-Control": "private, no-store"},
         )
     clip_path = db.CLIPS_DIR / safe_name
     if not clip_path.exists():
         raise HTTPException(status_code=404, detail="未找到音频切片。")
-    return FileResponse(clip_path, media_type="audio/wav")
+    return FileResponse(clip_path, media_type=media_type)
 
 
 @app.get("/api/bootstrap")
@@ -632,9 +633,16 @@ async def _save_upload_and_transcode(audio: UploadFile, tmp_dir: Path) -> Path:
         raise HTTPException(status_code=400, detail="录音文件过小或为空，请重新录制。")
     if len(raw_bytes) > 6 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="音频文件超过 6MB 限制。")
-    suffix = Path(audio.filename or "recording.wav").suffix or ".wav"
+    suffix = Path(audio.filename or "recording.wav").suffix.lower() or ".wav"
     raw_path = tmp_dir / f"upload{suffix}"
     raw_path.write_bytes(raw_bytes)
+    if audio_dsp.detect_audio_format(raw_path) == "mp3":
+        mp3_path = tmp_dir / "normalized.mp3"
+        try:
+            audio_dsp.validate_mp3_file(raw_path, mp3_path)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"无法解析 MP3 音频格式: {exc}") from exc
+        return mp3_path
     wav_path = tmp_dir / "normalized_16k.wav"
     try:
         audio_dsp.convert_to_wav16k(raw_path, wav_path)
@@ -668,11 +676,13 @@ async def analyze_warmup(
     warmup_type: str = Form("M01"),
     payload_json: str = Form("{}"),
     events_json: str = Form("{}"),
+    acoustics_json: str | None = Form(None),
     attempt_id: str | None = Form(None),
     user_id: str = Depends(_require_active_user_id),
 ):
     payload = _parse_json_form(payload_json, {})
     events = _parse_json_form(events_json, {})
+    precomputed_acoustics = _parse_json_form(acoustics_json, None)
     enforce_attempt = not (
         llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
     )
@@ -694,6 +704,7 @@ async def analyze_warmup(
                     events=events,
                     user_id=user_id,
                     attempt_id=attempt_id,
+                    precomputed_acoustics=precomputed_acoustics,
                 )
 
     try:
@@ -770,12 +781,14 @@ async def analyze_practice(
     events_json: str = Form("{}"),
     warmup_type: str | None = Form(None),
     warmup_metrics_json: str | None = Form(None),
+    acoustics_json: str | None = Form(None),
     attempt_id: str | None = Form(None),
     user_id: str = Depends(_require_active_user_id),
 ):
     payload = _parse_json_form(payload_json, {})
     events = _parse_json_form(events_json, {})
     warmup_metrics = _parse_json_form(warmup_metrics_json, None)
+    precomputed_acoustics = _parse_json_form(acoustics_json, None)
 
     enforce_attempt = not (
         llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
@@ -800,6 +813,7 @@ async def analyze_practice(
                     warmup_metrics=warmup_metrics,
                     user_id=user_id,
                     attempt_id=attempt_id,
+                    precomputed_acoustics=precomputed_acoustics,
                 )
 
     try:

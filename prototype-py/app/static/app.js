@@ -644,6 +644,7 @@ function resetAppForAuthGate() {
   state.attemptExpiresAt = null;
   state.warmupPendingSubmit = null;
   state.practicePendingSubmit = null;
+  state.lastAcousticsJson = null;
   state.recording = false;
   state.pausedForInterrupt = false;
   state.elapsedSec = 0;
@@ -760,6 +761,274 @@ async function resampleToTargetRate(samples, srcRate, dstRate = TARGET_WAV_SR) {
     }
   }
   return downsampleLinear(samples, srcRate, dstRate);
+}
+
+function percentileSorted(sorted, pct) {
+  const n = sorted.length;
+  if (n === 0) return 0;
+  if (n === 1) return sorted[0];
+  const pos = (pct / 100) * (n - 1);
+  const lo = Math.floor(pos);
+  const hi = Math.min(n - 1, lo + 1);
+  const frac = pos - lo;
+  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
+}
+
+function analyzePcmAcoustics(samples, sampleRate = TARGET_WAV_SR) {
+  const n = samples.length;
+  const durationMs = Math.round((n / Math.max(sampleRate, 1)) * 1000);
+  if (durationMs < 200 || n < sampleRate * 0.2) {
+    return {
+      duration_ms: durationMs,
+      effective_speech_ms: 0,
+      first_speech_latency_ms: durationMs,
+      speech_segments: [],
+      silence_segments: [[0, durationMs]],
+      pause_gaps: [[0, durationMs]],
+      valid_pause_count: 0,
+      valid_pause_ratio: 0,
+      f0_median_hz: 0,
+      f0_iqr_hz: 0,
+      f0_first_15s_ratio: 1,
+      pitch_variation_level: "unknown",
+      rms_cv: 0,
+    };
+  }
+  const frameLen = Math.max(2, Math.floor((sampleRate * 20) / 1000));
+  const hopLen = Math.max(1, Math.floor((sampleRate * 10) / 1000));
+  const nFrames = Math.max(1, 1 + Math.floor((n - frameLen) / hopLen));
+
+  const sqPrefix = new Float64Array(n + 1);
+  const zcPrefix = new Int32Array(n + 1);
+  let sqAcc = 0;
+  let zcAcc = 0;
+  let prev = samples[0];
+  sqAcc += prev * prev;
+  sqPrefix[1] = sqAcc;
+  for (let i = 1; i < n; i++) {
+    const cur = samples[i];
+    sqAcc += cur * cur;
+    sqPrefix[i + 1] = sqAcc;
+    if ((prev < 0 && cur > 0) || (prev > 0 && cur < 0)) zcAcc += 1;
+    zcPrefix[i + 1] = zcAcc;
+    prev = cur;
+  }
+
+  const invFrame = 1 / frameLen;
+  const invZc = 1 / Math.max(1, frameLen - 1);
+  const rms = new Float32Array(nFrames);
+  const zcr = new Float32Array(nFrames);
+  for (let i = 0; i < nFrames; i++) {
+    const s0 = i * hopLen;
+    const s1 = s0 + frameLen;
+    rms[i] = Math.sqrt((sqPrefix[s1] - sqPrefix[s0]) * invFrame + 1e-12);
+    zcr[i] = (zcPrefix[s1] - zcPrefix[s0]) * invZc;
+  }
+
+  const rmsSorted = Array.from(rms).sort((a, b) => a - b);
+  const noiseFloor = percentileSorted(rmsSorted, 15);
+  const peakRms = percentileSorted(rmsSorted, 95);
+  let thresh = Math.max(0.012, noiseFloor * 2.4, peakRms * 0.14);
+  if (peakRms < 0.02) thresh = Math.max(0.004, peakRms * 0.35);
+
+  const smoothed = new Uint8Array(nFrames);
+  for (let i = 0; i < nFrames; i++) smoothed[i] = rms[i] > thresh ? 1 : 0;
+
+  let i = 0;
+  while (i < nFrames) {
+    if (!smoothed[i]) {
+      let j = i;
+      while (j < nFrames && !smoothed[j]) j++;
+      if (i > 0 && j < nFrames && j - i <= 14) {
+        for (let k = i; k < j; k++) smoothed[k] = 1;
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+
+  const speechSegments = [];
+  const silenceSegments = [];
+  const pauseGaps = [];
+  let idx = 0;
+  while (idx < nFrames) {
+    const st = smoothed[idx];
+    let end = idx;
+    while (end < nFrames && smoothed[end] === st) end++;
+    const startMs = idx * 10;
+    const endMs = Math.min(durationMs, end * 10 + 20);
+    if (st) {
+      if (endMs - startMs >= 100) speechSegments.push([startMs, endMs]);
+    } else {
+      const gapMs = endMs - startMs;
+      if (gapMs >= 180) pauseGaps.push([startMs, endMs]);
+      if (gapMs >= 300) silenceSegments.push([startMs, endMs]);
+    }
+    idx = end;
+  }
+
+  const effectiveSpeechMs = speechSegments.reduce((acc, s) => acc + (s[1] - s[0]), 0);
+  const firstSpeechLatencyMs = speechSegments.length ? speechSegments[0][0] : durationMs;
+  const firstStart = speechSegments.length ? speechSegments[0][0] : 0;
+  const lastEnd = speechSegments.length ? speechSegments[speechSegments.length - 1][1] : durationMs;
+  const validPauses = speechSegments.length
+    ? silenceSegments.filter(([s, e]) => s >= firstStart && e <= lastEnd && e - s >= 450 && e - s <= 1800)
+    : [];
+  const validPauseMs = validPauses.reduce((acc, s) => acc + (s[1] - s[0]), 0);
+  const validPauseRatio = Math.round((validPauseMs / Math.max(durationMs, 1)) * 1000) / 1000;
+
+  // Fast YIN CMNDF F0 estimator (decimated to ~8kHz, up to 160 voiced frames)
+  const decim = sampleRate >= 16000 ? 2 : 1;
+  const srEff = sampleRate / decim;
+  const minLag = Math.max(2, Math.floor(srEff / 400));
+  const maxLag = Math.floor(srEff / 75);
+  const winW = maxLag;
+  const rawNeed = (winW + maxLag + 1) * decim;
+  let voicedCandidates = [];
+  for (let fi = 0; fi < nFrames; fi += 2) {
+    if (smoothed[fi] && zcr[fi] <= 0.35 && fi * hopLen + rawNeed < n) voicedCandidates.push(fi);
+  }
+  if (voicedCandidates.length > 160) {
+    const step = voicedCandidates.length / 160;
+    voicedCandidates = Array.from({ length: 160 }, (_, k) => voicedCandidates[Math.floor(k * step)]);
+  }
+  const f0Values = [];
+  const diff = new Float32Array(maxLag + 1);
+  const cmndf = new Float32Array(maxLag + 1);
+  for (let c = 0; c < voicedCandidates.length; c++) {
+    const fi = voicedCandidates[c];
+    const start = fi * hopLen;
+    let energyBase = 0;
+    for (let k = 0; k < winW; k++) {
+      const v = samples[start + k * decim];
+      energyBase += v * v;
+    }
+    if (energyBase < 1e-6) continue;
+    let eShift = energyBase;
+    for (let tau = 1; tau <= maxLag; tau++) {
+      const oldV = samples[start + (tau - 1) * decim];
+      const newV = samples[start + (tau + winW - 1) * decim];
+      eShift += newV * newV - oldV * oldV;
+      let cross = 0;
+      for (let k = 0; k < winW; k++) {
+        cross += samples[start + k * decim] * samples[start + (k + tau) * decim];
+      }
+      const d = energyBase + eShift - 2 * cross;
+      diff[tau] = d > 0 ? d : 0;
+    }
+    cmndf[0] = 1;
+    let runSum = 0;
+    for (let tau = 1; tau <= maxLag; tau++) {
+      runSum += diff[tau];
+      cmndf[tau] = runSum > 1e-9 ? (diff[tau] * tau) / runSum : 1;
+    }
+    let chosen = 0;
+    for (let tau = minLag; tau < maxLag; tau++) {
+      if (cmndf[tau] < 0.2 && cmndf[tau] <= cmndf[tau + 1]) {
+        while (tau + 1 < maxLag && cmndf[tau + 1] < cmndf[tau]) tau++;
+        chosen = tau;
+        break;
+      }
+    }
+    if (!chosen) {
+      let bestTau = minLag;
+      let bestVal = cmndf[minLag];
+      for (let tau = minLag + 1; tau <= maxLag; tau++) {
+        if (cmndf[tau] < bestVal) {
+          bestVal = cmndf[tau];
+          bestTau = tau;
+        }
+      }
+      if (bestVal < 0.35) chosen = bestTau;
+    }
+    if (chosen) {
+      const hz = srEff / chosen;
+      if (hz >= 75 && hz <= 400) f0Values.push([fi * 10, hz]);
+    }
+  }
+
+  let f0Median = 0;
+  let f0Iqr = 0;
+  let f0FirstRatio = 1;
+  if (f0Values.length >= 5) {
+    const hzSorted = f0Values.map((x) => x[1]).sort((a, b) => a - b);
+    f0Median = percentileSorted(hzSorted, 50);
+    f0Iqr = percentileSorted(hzSorted, 75) - percentileSorted(hzSorted, 25);
+    const first15 = f0Values.filter((x) => x[0] <= 15000).map((x) => x[1]).sort((a, b) => a - b);
+    const rest = f0Values.filter((x) => x[0] > 15000).map((x) => x[1]).sort((a, b) => a - b);
+    if (first15.length && rest.length) {
+      f0FirstRatio = percentileSorted(first15, 50) / Math.max(percentileSorted(rest, 50), 1);
+    }
+  }
+
+  let rmsSum = 0;
+  let rmsCnt = 0;
+  for (let fi = 0; fi < nFrames; fi++) {
+    if (smoothed[fi]) {
+      rmsSum += rms[fi];
+      rmsCnt++;
+    }
+  }
+  let rmsCv = 0;
+  if (rmsCnt > 3) {
+    const meanR = rmsSum / rmsCnt;
+    let varSum = 0;
+    for (let fi = 0; fi < nFrames; fi++) {
+      if (smoothed[fi]) {
+        const d = rms[fi] - meanR;
+        varSum += d * d;
+      }
+    }
+    rmsCv = Math.sqrt(varSum / rmsCnt) / (meanR + 1e-9);
+  }
+
+  let pitchLevel = "balanced";
+  if (f0Median !== 0) {
+    if (f0Iqr < 14) pitchLevel = "flat";
+    else if (f0FirstRatio > 1.16 || f0Iqr > 85) pitchLevel = "high_tense";
+  }
+
+  return {
+    duration_ms: durationMs,
+    effective_speech_ms: effectiveSpeechMs,
+    first_speech_latency_ms: firstSpeechLatencyMs,
+    speech_segments: speechSegments,
+    silence_segments: silenceSegments,
+    pause_gaps: pauseGaps,
+    valid_pause_count: validPauses.length,
+    valid_pause_ratio: validPauseRatio,
+    f0_median_hz: Math.round(f0Median * 10) / 10,
+    f0_iqr_hz: Math.round(f0Iqr * 10) / 10,
+    f0_first_15s_ratio: Math.round(f0FirstRatio * 1000) / 1000,
+    pitch_variation_level: pitchLevel,
+    rms_cv: Math.round(rmsCv * 1000) / 1000,
+  };
+}
+
+function encodeMp316kMono(samples, sampleRate = TARGET_WAV_SR, kbps = 32) {
+  if (!window.lamejs || typeof window.lamejs.Mp3Encoder !== "function") return null;
+  try {
+    const encoder = new window.lamejs.Mp3Encoder(1, sampleRate, kbps);
+    const n = samples.length;
+    const pcm16 = new Int16Array(n);
+    for (let i = 0; i < n; i++) {
+      const s = Math.max(-1, Math.min(1, samples[i]));
+      pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    const blockSize = 1152;
+    const chunks = [];
+    for (let i = 0; i < n; i += blockSize) {
+      const buf = encoder.encodeBuffer(pcm16.subarray(i, i + blockSize));
+      if (buf && buf.length > 0) chunks.push(new Int8Array(buf));
+    }
+    const tail = encoder.flush();
+    if (tail && tail.length > 0) chunks.push(new Int8Array(tail));
+    if (!chunks.length) return null;
+    return new Blob(chunks, { type: "audio/mpeg" });
+  } catch {
+    return null;
+  }
 }
 
 function encodeWav16BitMono(samples, sampleRate = TARGET_WAV_SR) {
@@ -979,6 +1248,13 @@ async function stopMicCapture() {
   const merged = mergeFloat32Chunks(chunks);
   if (merged.length < srcRate * 0.4) return null;
   const resampled = await resampleToTargetRate(merged, srcRate, TARGET_WAV_SR);
+  try {
+    state.lastAcousticsJson = JSON.stringify(analyzePcmAcoustics(resampled, TARGET_WAV_SR));
+  } catch {
+    state.lastAcousticsJson = null;
+  }
+  const mp3Blob = encodeMp316kMono(resampled, TARGET_WAV_SR, 32);
+  if (mp3Blob && mp3Blob.size >= 512) return mp3Blob;
   return encodeWav16BitMono(resampled, TARGET_WAV_SR);
 }
 
@@ -1838,6 +2114,7 @@ async function switchTab(tab) {
   // Leaving a flow drops any queued 429 retry blobs (in-memory only).
   state.warmupPendingSubmit = null;
   state.practicePendingSubmit = null;
+  state.lastAcousticsJson = null;
   state.tab = tab;
   state.view = tab;
   syncShellView(tab);
@@ -2344,17 +2621,22 @@ async function finishWarmupRecording() {
     renderWarmup();
     return;
   }
-  await submitWarmupAudio(blob, "warmup.wav", audioSec);
+  await submitWarmupAudio(blob, blob.type === "audio/mpeg" ? "warmup.mp3" : "warmup.wav", audioSec);
 }
 
 async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
   if (!state.activeCombo || !state.activeCombo.warmup) return;
   const w = state.activeCombo.warmup;
   const existingPending = state.warmupPendingSubmit;
-  // Preserve the exact events captured when this recording finished (retries re-render the view).
+  // Preserve the exact events & client acoustics captured when this recording finished.
   const events = existingPending && existingPending.events
     ? existingPending.events
     : { card_timestamps_ms: (state.cardTimestampsMs || []).slice() };
+  const acousticsJson =
+    existingPending && existingPending.acousticsJson !== undefined
+      ? existingPending.acousticsJson
+      : state.lastAcousticsJson || null;
+  if (!existingPending) state.lastAcousticsJson = null;
   const estSec = estimateWaitSeconds("warmup", audioSec);
   clearRetryCountdown();
   setAnalyzing(
@@ -2370,6 +2652,7 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
     fd.append("warmup_type", w.code);
     fd.append("payload_json", JSON.stringify(w));
     fd.append("events_json", JSON.stringify(events));
+    if (acousticsJson) fd.append("acoustics_json", acousticsJson);
     if (state.attemptId) fd.append("attempt_id", state.attemptId);
     const res = await apiPostForm("/api/warmup/analyze", fd);
     state.warmupPendingSubmit = null;
@@ -2392,6 +2675,7 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
       // 429 / 504 / network drop: keep the recorded WAV alive in memory and reuse the same attempt.
       const next = makePendingSubmit(blobOrFile, filename, audioSec, e, Date.now() - submitStartedAt);
       next.events = events;
+      next.acousticsJson = acousticsJson;
       state.warmupPendingSubmit = next;
       renderWarmup();
       const toastMsg =
@@ -2673,17 +2957,22 @@ async function finishPracticeRecording() {
     renderPractice();
     return;
   }
-  await submitPracticeAudio(blob, "practice.wav", audioSec);
+  await submitPracticeAudio(blob, blob.type === "audio/mpeg" ? "practice.mp3" : "practice.wav", audioSec);
 }
 
 async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
   if (!state.activeCombo || !state.activeCombo.practice) return;
   const pr = state.activeCombo.practice;
   const existingPending = state.practicePendingSubmit;
-  // Capture events & warmup metrics once so a 429 retry sends exactly the same payload.
+  // Capture events, warmup metrics & client acoustics once so a retry sends the exact same payload.
   const events = existingPending && existingPending.events
     ? existingPending.events
     : { inject_at_ms: state.twistEventMs, interrupt_end_ms: state.interruptEndMs };
+  const acousticsJson =
+    existingPending && existingPending.acousticsJson !== undefined
+      ? existingPending.acousticsJson
+      : state.lastAcousticsJson || null;
+  if (!existingPending) state.lastAcousticsJson = null;
   const warmupType =
     existingPending && existingPending.warmupType !== undefined
       ? existingPending.warmupType
@@ -2715,6 +3004,7 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
     fd.append("practice_type", pr.code);
     fd.append("payload_json", JSON.stringify(pr));
     fd.append("events_json", JSON.stringify(events));
+    if (acousticsJson) fd.append("acoustics_json", acousticsJson);
     if (state.attemptId) fd.append("attempt_id", state.attemptId);
     if (warmupType && warmupMetricsJson !== null) {
       fd.append("warmup_type", warmupType);
@@ -2745,6 +3035,7 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
       // 429 / 504 / network drop: keep the recorded WAV and retry with the same attempt_id.
       const next = makePendingSubmit(blobOrFile, filename, audioSec, e, Date.now() - submitStartedAt);
       next.events = events;
+      next.acousticsJson = acousticsJson;
       next.warmupType = warmupType;
       next.warmupMetricsJson = warmupMetricsJson;
       state.practicePendingSubmit = next;

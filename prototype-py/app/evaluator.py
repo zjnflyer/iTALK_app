@@ -482,15 +482,23 @@ def _align_chunked_transcript(
         ch_segs = ch.get("segments") or [{"text": ch_text}]
         merged_raw_segs.extend(ch_segs)
 
-        try:
-            ch_ac = audio_dsp.analyze_acoustics(ch["path"])
-        except Exception:
+        if audio_dsp.detect_audio_format(ch["path"]) == "mp3":
             ch_ac = {
                 "duration_ms": ch_dur_ms,
                 "speech_segments": [[0, ch_dur_ms]],
                 "pause_gaps": [],
                 "silence_segments": [],
             }
+        else:
+            try:
+                ch_ac = audio_dsp.analyze_acoustics(ch["path"])
+            except Exception:
+                ch_ac = {
+                    "duration_ms": ch_dur_ms,
+                    "speech_segments": [[0, ch_dur_ms]],
+                    "pause_gaps": [],
+                    "silence_segments": [],
+                }
         local_aligned = split_and_align_sentences(
             ch_text,
             ch_segs,
@@ -561,6 +569,54 @@ def _guard_degraded_slice_bounds(
 # MODULE 1: 30s WARM-UP EVALUATOR (M01 / M24 / M02)
 # =========================================================================
 
+def _resolve_acoustics(
+    audio_path: Path, precomputed: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Use client-computed PCM acoustics when valid; else compute pure-Python WAV DSP."""
+    if (
+        isinstance(precomputed, dict)
+        and int(precomputed.get("duration_ms") or 0) >= 200
+        and isinstance(precomputed.get("speech_segments"), list)
+    ):
+        dur_ms = int(precomputed["duration_ms"])
+        speech_segs = precomputed.get("speech_segments") or [[0, dur_ms]]
+        silence_segs = precomputed.get("silence_segments") or []
+        pause_gaps = precomputed.get("pause_gaps") or silence_segs
+        return {
+            "duration_ms": dur_ms,
+            "effective_speech_ms": int(precomputed.get("effective_speech_ms") or dur_ms),
+            "first_speech_latency_ms": int(precomputed.get("first_speech_latency_ms") or 0),
+            "speech_segments": speech_segs,
+            "silence_segments": silence_segs,
+            "pause_gaps": pause_gaps,
+            "valid_pause_count": int(precomputed.get("valid_pause_count") or 0),
+            "valid_pause_ratio": float(precomputed.get("valid_pause_ratio") or 0.0),
+            "f0_median_hz": float(precomputed.get("f0_median_hz") or 0.0),
+            "f0_iqr_hz": float(precomputed.get("f0_iqr_hz") or 0.0),
+            "f0_first_15s_ratio": float(precomputed.get("f0_first_15s_ratio") or 1.0),
+            "pitch_variation_level": str(precomputed.get("pitch_variation_level") or "balanced"),
+            "rms_cv": float(precomputed.get("rms_cv") or 0.0),
+        }
+    if audio_dsp.detect_audio_format(audio_path) == "mp3":
+        dur_ms = max(200, audio_dsp.get_audio_duration_ms(audio_path))
+        return {
+            "duration_ms": dur_ms,
+            "effective_speech_ms": dur_ms,
+            "first_speech_latency_ms": 0,
+            "speech_segments": [[0, dur_ms]],
+            "silence_segments": [],
+            "pause_gaps": [],
+            "valid_pause_count": 0,
+            "valid_pause_ratio": 0.0,
+            "f0_median_hz": 0.0,
+            "f0_iqr_hz": 0.0,
+            "f0_first_15s_ratio": 1.0,
+            "pitch_variation_level": "balanced",
+            "rms_cv": 0.0,
+        }
+    return audio_dsp.analyze_acoustics(audio_path)
+
+
 async def evaluate_warmup(
     *,
     wav_path: Path,
@@ -569,10 +625,11 @@ async def evaluate_warmup(
     events: dict[str, Any],
     user_id: str = db.DEFAULT_USER_ID,
     attempt_id: str | None = None,
+    precomputed_acoustics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     t_dsp = time.perf_counter()
-    acoustics = audio_dsp.analyze_acoustics(wav_path)
+    acoustics = _resolve_acoustics(wav_path, precomputed_acoustics)
     dsp_ms = int(round((time.perf_counter() - t_dsp) * 1000))
     asr_ms = 0
     duration_s = round(acoustics["duration_ms"] / 1000.0, 1)
@@ -876,11 +933,12 @@ async def evaluate_practice(
     warmup_metrics: dict[str, Any] | None = None,
     user_id: str = db.DEFAULT_USER_ID,
     attempt_id: str | None = None,
+    precomputed_acoustics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    # 1. Local Acoustic DSP Ground Truth
+    # 1. Local Acoustic DSP Ground Truth (or client-computed lossless 16kHz PCM DSP for MP3 uploads)
     t_dsp = time.perf_counter()
-    acoustics = audio_dsp.analyze_acoustics(wav_path)
+    acoustics = _resolve_acoustics(wav_path, precomputed_acoustics)
     dsp_ms = int(round((time.perf_counter() - t_dsp) * 1000))
     duration_ms = acoustics["duration_ms"]
     effective_ms = acoustics["effective_speech_ms"]
@@ -1195,8 +1253,9 @@ async def evaluate_practice(
 
     t_clip = time.perf_counter()
     clip_uid = uuid.uuid4().hex[:10]
-    hi_filename = f"hi_{clip_uid}.wav"
-    imp_filename = f"imp_{clip_uid}.wav"
+    clip_ext = ".mp3" if audio_dsp.detect_audio_format(wav_path) == "mp3" else ".wav"
+    hi_filename = f"hi_{clip_uid}{clip_ext}"
+    imp_filename = f"imp_{clip_uid}{clip_ext}"
     hi_url: str | None = None
     imp_url: str | None = None
     tmp_dir = wav_path.parent

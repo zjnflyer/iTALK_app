@@ -188,11 +188,11 @@ sequenceDiagram
 
 ### 5.1 浏览器直录 16kHz PCM WAV 跨端兼容架构（去 `ffmpeg`）
 
-1. **端侧 Web Audio 统一采集**：
+1. **端侧 Web Audio 统一采集与 MP3 压缩上传**：
    - 前端通过 `AudioWorkletNode`（`/static/pcm-recorder-worklet.js`，不可用时自动降级 `ScriptProcessorNode`）直接采集单声道 Float32 PCM 帧；M19 AI 插话期间暂停写入，天然避免 TTS 回声污染。
-   - 停止录音时通过 `OfflineAudioContext`（含盒式低通抗混叠线性降采样兜底）重采样至 `16000 Hz`，前端 5ms 内封装为标准 44 字节头 `16kHz / 16-bit / Mono` RIFF PCM WAV（`audio/wav`）上传。
-2. **后端零 `ffmpeg` 纯 Python `wave` 归一化**：
-   - `audio_dsp.convert_to_wav16k()` 使用 Python 标准库 `wave` 校验 RIFF/WAVE 头；若已是 `16kHz / 16-bit / Mono` 则 0ms 零重采样直通；若接收到其他采样率/位深/立体声 WAV（如 48kHz 立体声），由纯 `wave` + `numpy` 自动降混并抗混叠重采样为 16kHz 单声道 WAV，直接满足 `qwen3.8-omni-flash` `data:audio/wav;base64,...` 规范。
+   - 停止录音时通过 `OfflineAudioContext` 重采样至 `16000 Hz`，先在无损 PCM 上运行纯 JS `analyzePcmAcoustics()` 产出 `acoustics_json`，再由自托管 `lamejs.min.js`（`58KB` gzipped）编码为 **16kHz / 32kbps CBR / Mono MP3** 上传（30s ≈ `120KB`、90s ≈ `360KB`，较 WAV 缩小 **8×**，编码失败自动兜底 WAV）。
+2. **后端零 `ffmpeg` WAV/MP3 双格式支持与帧精确切片**：
+   - `audio_dsp` 同时支持标准 16kHz PCM WAV（测试模式/向后兼容）与 CBR MP3：`parse_mp3_frames()` 纯 Python 解析 MPEG Layer 3 帧边界并实现零重编码 `slice_mp3_clip()`；StepFun（`audio/mpeg`）与 `qwen3.8-omni-flash`（`data:audio/mpeg;base64,...`, `format: "mp3"`）均已实测通过且填充词 100% 保留。
 
 ### 5.2 声学 DSP 引擎指标定义
 

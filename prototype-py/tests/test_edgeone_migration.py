@@ -458,3 +458,35 @@ def test_admin_asr_switch_and_stepfun_json_format(isolated_db, monkeypatch, tmp_
     assert out["transcript"] == "测试录音，嗯，你好。"
     assert out["asr_meta"]["used_dedicated_asr"] is True
     assert seen == [("stepfun", "json")]
+
+
+# =========================================================================
+# 9. Pure-Python CBR MP3 frame parser, slicer & MP3 routing
+# =========================================================================
+
+
+def test_mp3_frame_parser_and_slicer(tmp_path):
+    from app import ai_clients, audio_dsp
+
+    # Construct 100 valid MPEG-2 Layer III 16kHz 32kbps mono CBR frames (144 bytes / 36ms each)
+    # Header bytes: 0xFF 0xF3 0x48 0xC4 -> sync=11111111111, MPEG-2(10), LayerIII(01), no CRC(1),
+    # bitrate_idx=4(32kbps), sr_idx=2(16000Hz), pad=0, mono(11).
+    frame = bytes([0xFF, 0xF3, 0x48, 0xC4]) + (b"\x00" * 140)
+    mp3_path = tmp_path / "sample.mp3"
+    mp3_path.write_bytes(frame * 100)
+
+    assert audio_dsp.detect_audio_format(mp3_path) == "mp3"
+    frames = audio_dsp.parse_mp3_frames(mp3_path.read_bytes())
+    assert len(frames) == 100
+    assert audio_dsp.get_audio_duration_ms(mp3_path) == 3600
+
+    out_path = tmp_path / "slice.mp3"
+    audio_dsp.slice_audio_clip(mp3_path, 720, 1800, out_path)
+    assert out_path.exists()
+    slice_ms = audio_dsp.get_audio_duration_ms(out_path)
+    assert 1000 <= slice_ms <= 1200
+
+    am = ai_clients._audio_meta(mp3_path)
+    assert am["format"] == "mp3"
+    assert am["mime"] == "audio/mpeg"
+    assert am["duration_s"] == 3.6

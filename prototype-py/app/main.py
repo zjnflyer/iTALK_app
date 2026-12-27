@@ -199,6 +199,7 @@ class AdminInviteRequest(BaseModel):
 class AdminSettingsRequest(BaseModel):
     signup_open: bool | None = None
     invite_expires_in_days: int | None = None
+    asr_engine: str | None = None
 
 
 def _client_ip(request: Request) -> str:
@@ -1113,6 +1114,7 @@ async def admin_settings(
     return auth.admin_update_settings(
         signup_open=body.signup_open,
         invite_expires_in_days=body.invite_expires_in_days,
+        asr_engine=body.asr_engine,
     )
 
 

@@ -262,6 +262,7 @@ def init_db() -> None:
               signup_open INTEGER NOT NULL DEFAULT 0,
               invite_code_hash TEXT,
               invite_expires_at TEXT,
+              asr_engine TEXT DEFAULT 'auto',
               updated_at TEXT
             );
 
@@ -412,6 +413,12 @@ def init_db() -> None:
                         r["id"],
                     ),
                 )
+
+        tc_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(trial_config)").fetchall()
+        }
+        if "asr_engine" not in tc_cols:
+            conn.execute("ALTER TABLE trial_config ADD COLUMN asr_engine TEXT DEFAULT 'auto'")
 
         _ensure_profile(conn, DEFAULT_USER_ID)
         conn.commit()
@@ -2440,6 +2447,43 @@ def record_analysis_log(entry: dict[str, Any]) -> None:
             obs_log.log_event("analysis_log_write_failed", level="warning", error=str(exc)[:160])
         except Exception:
             pass
+
+
+_ASR_ENGINE_CACHE: dict[str, Any] = {"val": None, "ts": 0.0}
+
+
+def invalidate_asr_engine_cache() -> None:
+    _ASR_ENGINE_CACHE["ts"] = 0.0
+    _ASR_ENGINE_CACHE["val"] = None
+
+
+def get_asr_engine_override() -> str | None:
+    """Return persisted admin ASR engine override ('omni' | 'stepfun') or None (auto)."""
+    import time as _time
+
+    now = _time.monotonic()
+    if now - float(_ASR_ENGINE_CACHE["ts"]) < 5.0:
+        return _ASR_ENGINE_CACHE["val"]
+    val: str | None = None
+    try:
+        if is_pg_backend():
+            from . import pg_client
+
+            row = pg_client.select("trial_config", {"id": "eq.1", "select": "asr_engine"}, single=True)
+            raw = str((row or {}).get("asr_engine") or "").strip().lower()
+        else:
+            init_db()
+            with get_conn() as conn:
+                row = conn.execute("SELECT asr_engine FROM trial_config WHERE id = 1").fetchone()
+            raw = str(row["asr_engine"] or "").strip().lower() if row else ""
+        if raw in ("omni", "stepfun"):
+            val = raw
+    except Exception:
+        # Column may not exist yet before running migrations/004_asr_engine_setting.sql
+        val = None
+    _ASR_ENGINE_CACHE["val"] = val
+    _ASR_ENGINE_CACHE["ts"] = now
+    return val
 
 
 def list_analysis_logs(limit: int = 40) -> list[dict[str, Any]]:

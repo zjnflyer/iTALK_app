@@ -505,8 +505,11 @@ def admin_overview() -> dict[str, Any]:
             "prompt_tokens": 0,
             "completion_tokens": 0,
         }
+    from . import ai_clients
+
     return {
         "trial": get_trial_status(),
+        "asr": ai_clients.get_asr_switch_status(),
         "accounts": accounts,
         "seats": seats,
         "pending_count": sum(1 for a in accounts if a.get("status") == "pending_review"),
@@ -533,18 +536,41 @@ def admin_rotate_invite(expires_in_days: int | None = None) -> dict[str, Any]:
     return {"ok": True, "invite_code": code, "expires_at": expires_at, "trial": get_trial_status()}
 
 
-def admin_update_settings(signup_open: bool | None = None, invite_expires_in_days: int | None = None) -> dict[str, Any]:
+def admin_update_settings(
+    signup_open: bool | None = None,
+    invite_expires_in_days: int | None = None,
+    asr_engine: str | None = None,
+) -> dict[str, Any]:
+    from . import ai_clients
+
     updates: dict[str, Any] = {}
     if signup_open is not None:
         updates["signup_open"] = 1 if signup_open else 0
     if invite_expires_in_days is not None:
         days = int(invite_expires_in_days)
         updates["invite_expires_at"] = _auth.iso(_auth.utc_now() + timedelta(days=days)) if days > 0 else None
+    if asr_engine is not None:
+        updates["asr_engine"] = asr_engine
     if updates:
         updates["updated_at"] = _auth.iso()
         pg_client.update("trial_config", updates, {"id": "eq.1"})
-        _audit(None, "trial_settings", None, {"signup_open": signup_open, "invite_expires_in_days": invite_expires_in_days})
-    return {"ok": True, "trial": get_trial_status()}
+        _audit(
+            None,
+            "asr_engine_changed" if asr_engine is not None else "trial_settings",
+            None,
+            {
+                "signup_open": signup_open,
+                "invite_expires_in_days": invite_expires_in_days,
+                "asr_engine": asr_engine,
+            },
+        )
+    if asr_engine is not None:
+        db.invalidate_asr_engine_cache()
+    return {
+        "ok": True,
+        "trial": get_trial_status(),
+        "asr": ai_clients.get_asr_switch_status(),
+    }
 
 
 def _admin_action(action: str, account_id: str) -> dict[str, Any]:

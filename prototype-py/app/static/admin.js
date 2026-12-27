@@ -739,6 +739,61 @@
       </section>`;
   }
 
+  function asrCardHtml(overview) {
+    const asr = overview.asr || {};
+    const selected = asr.selected_engine === "stepfun" ? "stepfun" : "omni";
+    const isStepfun = selected === "stepfun";
+    const stepReady = !!asr.stepfun_configured;
+    const omniReady = !!asr.omni_configured;
+    const stepModel = asr.stepfun_model || "stepaudio-2.5-asr";
+    const omniModel = asr.omni_model || "qwen3.8-omni-flash";
+    const activeLabel = isStepfun ? stepModel : omniModel;
+    const nextEngine = isStepfun ? "omni" : "stepfun";
+    const disableToggle = nextEngine === "stepfun" && !stepReady;
+    return `
+      <section class="admin-card" aria-labelledby="card-asr-title">
+        <div class="admin-card-head">
+          <div>
+            <h2 class="admin-card-title" id="card-asr-title">ASR 语音转写引擎</h2>
+            <p class="admin-card-sub">当前生效：<code>${esc(activeLabel)}</code> · 切换立即生效（无需重启）</p>
+          </div>
+          <span class="badge ${isStepfun ? "is-active" : "is-muted"}">${isStepfun ? "StepFun" : "Qwen-Omni"}</span>
+        </div>
+        <div class="trial-control-row">
+          <div>
+            <strong>${isStepfun ? "已启用 stepaudio-2.5-asr" : "已启用 qwen3.8-omni-flash"}</strong>
+            <div class="muted-cell">${
+              isStepfun
+                ? "专用极速转写（同步 /v1/audio/transcriptions），失败时自动回退至 Qwen-Omni"
+                : "多模态直通转写 + 原生听觉评价（耗时较长）"
+            }</div>
+          </div>
+          <button
+            type="button"
+            class="toggle-btn"
+            role="switch"
+            aria-checked="${isStepfun ? "true" : "false"}"
+            aria-label="切换 ASR 模型为 stepaudio-2.5-asr"
+            data-admin-action="toggle-asr"
+            data-asr-next="${nextEngine}"
+            ${disableToggle ? "disabled" : ""}
+          >
+            <span>${isStepfun ? "StepFun" : "Omni"}</span>
+            <span class="toggle-track" aria-hidden="true"><span class="toggle-knob"></span></span>
+          </button>
+        </div>
+        <div class="fact-list" style="margin-top:12px;">
+          <div class="fact"><span>${esc(stepModel)} 密钥（ASR_API_KEY）</span><strong>${stepReady ? "已配置" : "未配置"}</strong></div>
+          <div class="fact"><span>${esc(omniModel)} 密钥（OMNI_API_KEY）</span><strong>${omniReady ? "已配置" : "未配置"}</strong></div>
+        </div>
+        ${
+          !stepReady
+            ? `<p class="admin-note">请在服务端环境变量添加 <code>ASR_API_KEY</code>（可选 <code>ASR_BASE_URL</code> / <code>ASR_MODEL</code>）并重新部署，随后即可打开此开关切换至 <code>${esc(stepModel)}</code>。</p>`
+            : `<p class="admin-note">启用 <code>${esc(stepModel)}</code> 时默认跳过慢速 OMNI 二次听觉上传，评分仅依赖 StepFun 转写 + 本地 DSP + TEXT 模型（如需叠加 OMNI 听觉诊断可设环境变量 <code>ITALK_OMNI_VOCAL_DIAG=1</code>）。</p>`
+        }
+      </section>`;
+  }
+
   function logsCardHtml(logs) {
     const items = Array.isArray(logs) ? logs : [];
     const fmtMs = (v) => {
@@ -824,6 +879,8 @@
         ${trialCardHtml(overview, pendingCount)}
         ${usageCardHtml(overview)}
       </div>
+
+      ${asrCardHtml(overview)}
 
       <div class="admin-grid-2">
         ${inviteCardHtml(overview)}
@@ -1067,6 +1124,22 @@
     });
   }
 
+  async function toggleAsrEngine(nextEngine) {
+    const asr = (state.overview && state.overview.asr) || {};
+    const target = nextEngine === "stepfun" ? "stepfun" : "omni";
+    if (target === "stepfun" && !asr.stepfun_configured) {
+      showError("未检测到 ASR_API_KEY，请先在服务端环境变量配置 StepFun API Key 并重新部署。");
+      return;
+    }
+    const label = target === "stepfun" ? asr.stepfun_model || "stepaudio-2.5-asr" : asr.omni_model || "qwen3.8-omni-flash";
+    await runAdminAction({
+      url: "/api/admin/settings",
+      body: { asr_engine: target },
+      confirmText: `确认将 ASR 语音转写引擎切换为 ${label}？切换立即对新练习生效。`,
+      successText: `已将 ASR 引擎切换为 ${label}`,
+    });
+  }
+
   async function toggleSignup() {
     const trial = (state.overview && state.overview.trial) || {};
     const next = !trial.signup_open;
@@ -1202,6 +1275,10 @@
       }
       if (action === "toggle-signup") {
         toggleSignup();
+        return;
+      }
+      if (action === "toggle-asr") {
+        toggleAsrEngine(trigger.dataset.asrNext);
         return;
       }
       if (action === "copy-invite") {

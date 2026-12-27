@@ -1004,8 +1004,13 @@ async def evaluate_practice(
         # Ideal natural Chinese speaking rate: 165~255 CPM
         rate_penalty = 0 if 165 <= speech_rate_cpm <= 255 else (8 if speech_rate_cpm > 0 else 15)
     pitch_bonus = 6 if acoustics["pitch_variation_level"] == "balanced" else (-5 if acoustics["pitch_variation_level"] == "flat" else -3)
-    omni_tone_score = int(vocal_diag.get("tone_energy_score") or 78)
-    rule_vocal = int(max(50, min(96, round(0.55 * omni_tone_score + 0.45 * (84 - rate_penalty + pitch_bonus)))))
+    dsp_vocal_score = 84 - rate_penalty + pitch_bonus
+    raw_omni_tone = vocal_diag.get("tone_energy_score")
+    if raw_omni_tone is not None:
+        omni_tone_score = int(raw_omni_tone)
+        rule_vocal = int(max(50, min(96, round(0.55 * omni_tone_score + 0.45 * dsp_vocal_score))))
+    else:
+        rule_vocal = int(max(50, min(96, round(dsp_vocal_score))))
 
     acoustic_summary = {
         "language": language,

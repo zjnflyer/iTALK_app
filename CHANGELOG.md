@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+### Added（后台 ASR 模型切换开关 + StepFun `stepaudio-2.5-asr` 对接校准）
+- **新增 `/admin`「ASR 语音转写引擎」切换开关（[db.py](prototype-py/app/db.py)、[auth.py](prototype-py/app/auth.py)、[pg_auth.py](prototype-py/app/pg_auth.py)、[main.py](prototype-py/app/main.py)、[admin.js](prototype-py/app/static/admin.js)、[migrations/001_init_pg.sql](./migrations/001_init_pg.sql)、[migrations/004_asr_engine_setting.sql](./migrations/004_asr_engine_setting.sql)）**：
+  - 在 `trial_config` 新增 `asr_engine` 列（SQLite 自动幂等迁移；EdgeOne PG 提供 1 行增量 SQL `004_asr_engine_setting.sql`，未执行迁移前自动回退环境默认策略）。
+  - `GET /api/admin/overview` 返回 `asr` 状态，`POST /api/admin/settings` 支持 `asr_engine: "omni" | "stepfun"`（未配置 `ASR_API_KEY` 时返回 `400 ASR_KEY_MISSING`），切后立即对新练习生效并记入审计日志 `asr_engine_changed`。
+- **对齐 StepFun 官方 `stepaudio-2.5-asr` 协议（[ai_clients.py](prototype-py/app/ai_clients.py)、[evaluator.py](prototype-py/app/evaluator.py)、[.env.example](./.env.example)）**：
+  - 对照官方文档将 `POST /v1/audio/transcriptions` 的 `response_format` 从 `verbose_json` 修正为 `json`（返回 `{"text": "..."}`，句段由现有双语音节 + VAD 停顿谷底精准对齐）。
+  - 当选用 `stepaudio-2.5-asr` 且转写成功时，默认跳过慢速 `qwen3.8-omni-flash` 二次音频听觉上传（可通过 `ITALK_OMNI_VOCAL_DIAG=1` 重新开启），`rule_vocal` 改用本地 DSP 物理特征独立锚定；StepFun 异常时仍自动兜底回退至 `qwen3.8-omni-flash`。
+  - **Verified**：
+    - 真实 StepFun `stepaudio-2.5-asr` 链路实测（经 `ai_clients.transcribe_and_listen`）：13.2s 中文绕口令 **`1429ms`**（`嗯/那个/然后/嗯` 逐字 100% 保留），10.2s 英文 **`655ms`**（`Um/basically/ah/like` 全保留），`used_dedicated_asr=True` 且零二次 OMNI 调用。
+    - `node --check prototype-py/app/static/admin.js` 通过；`npm run build` 已重建 `dist/` 与 `cloud-functions/api/_italk_bundle_data.py`；自动化测试 **70/70 通过**（含新增 `test_admin_asr_switch_and_stepfun_json_format`）。
+
 ### Changed（评分低延时优化、Thinking 关闭实测与结构化观测日志）
 - **实测并默认关闭 OMNI / TEXT 思考链（[ai_clients.py](prototype-py/app/ai_clients.py)、[.env.example](./.env.example)）**：
   - 探针实测 `openclaw.sany.com.cn`：传 `"thinking": {"type": "disabled"}` 后，`deepseek-v4.1-flash`（TEXT）耗时从 `1480ms` 降至 `682ms`（`reasoning_tokens: 165 → 0`，提速约 **54%**）；`qwen3.8-omni-flash`（OMNI）中文 13.2s 绕口令从 `4352ms` 降至 `2323ms`（`reasoning_tokens: 86 → 0`，提速约 **47%**），英文 10.2s 从 `2952ms` 降至 `1512ms`（`reasoning_tokens: 76 → 0`，提速约 **49%**），中英文逐字与填充词（`嗯/那个/然后/um/uh/like/basically`）100% 保留。

@@ -26,7 +26,7 @@
 
 | 配置段 | 模型名称 | 接口地址与形态 | 当前密钥状态 | 实测可用性与工程适配要点 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`[ASR]`** | **`stepaudio-2.5-asr`**（StepFun） | `POST https://api.stepfun.com/v1/audio/transcriptions`<br>（multipart 上传音频，非流式一次性返回完整结果） | ⏳ **未配置**<br>（`.env` 中 `ASR_API_KEY` 为空） | 作为首选专用语音转写通道预留；一旦填入 `ASR_API_KEY`，后端 `ASRAdapter` 自动切换至 StepFun 专用转写接口。 |
+| **`[ASR]`** | **`stepaudio-2.5-asr`**（StepFun） | `POST https://api.stepfun.com/v1/audio/transcriptions`<br>（multipart 上传音频，`response_format="json"`，返回 `{"text": "..."}`） | ✅ **已配置并实测可用** | 实测 13.2s 中文绕口令 **`1429ms`**（`嗯/那个/然后/嗯` 逐字 100% 保留）、10.2s 英文 **`655ms`**（`Um/basically/ah/like` 全保留）；启用后默认跳过 OMNI 二次音频听觉上传（`ITALK_OMNI_VOCAL_DIAG=0`），由本地 DSP 锚定声音活力。 |
 | **`[OMNI]`** | **`qwen3.8-omni-flash`** | `POST https://openclaw.sany.com.cn/v1/chat/completions`<br>（OpenAI 兼容多模态 Chat Completions） | ✅ **已配置并实测可用** | ① **实测关键约束**：`input_audio.data` 必须传入 Data URI 格式（`data:audio/wav;base64,<b64>`，`format: "wav"`），裸 base64 会返回 `404`；<br>② 属于推理增强模型，响应包含 `reasoning_content` 与 `content`，需预留充足 `max_tokens`（≥ 1500）；<br>③ **中英双语实测表现**：英文绕口令（16 词）与 28s 英文即兴汇报（74 词）均达成 **100% 逐词准确与 100% 填充词保留**（`um/uh/like/you know` 零丢失）；但听觉情绪诊断存在一定语义先验，需与本地 DSP 物理特征联合锚定；<br>④ **双重职责**：当 `ASR_API_KEY` 为空时，自动承担逐字保真转写 + 原生语气/真诚度诊断；`ASR_API_KEY` 就绪后，专注高阶关卡的原生听觉评估。 |
 | **`[TEXT]`** | **`deepseek-v4.1-flash`** | `POST https://openclaw.sany.com.cn/v1/chat/completions`<br>（OpenAI 兼容文本 Chat Completions） | ✅ **已配置并实测可用** | ① 支持 `response_format: {"type": "json_object"}` 严格 JSON 输出；<br>② **实测关键约束**：模型默认输出 `reasoning_content` 再输出 `content`，若 `max_tokens` 过小（如 50）会导致 `content` 为空，业务调用统一设置 `max_tokens ≥ 1500`；<br>③ 负责 WSN/PSB/PPF 结构拆解、BLUF 前 10 秒切题检查、预先道歉复核、4 维评分、切片句号选择、精简改写示范与周报总结。 |
 
@@ -530,6 +530,9 @@ POST /api/warmup/analyze | /api/practice/analyze（multipart 带 attempt_id）
 | `ITALK_GUEST_MAX_PER_IP_DAY` | 5 | 每 IP 每日游客启动上限 |
 | `ITALK_LLM_CONCURRENCY` / `ITALK_LLM_WAIT_MAX_S` / `ITALK_LLM_SLOT_TTL_S` | 2 / 20 / 120 | 并发槽数 / 最长排队秒数 / 槽租约秒数 |
 | `ITALK_LLM_THINKING_OFF` | `1` | 默认向 OMNI/TEXT 传递 `thinking: {"type": "disabled"}`（实测提速 47%~54% 且 `reasoning_tokens=0`，中英填充词零丢失）；设 `0` 可一键回滚 |
+| `ITALK_OMNI_VOCAL_DIAG` | `0` | 启用 StepFun `stepaudio-2.5-asr` 时是否仍追加调用 `qwen3.8-omni-flash` 做原生听觉诊断（默认关闭，避免二次慢速音频上传） |
+
+> **StepFun `stepaudio-2.5-asr` 实测接口契约（已对齐官方文档）**：`POST /v1/audio/transcriptions`（`multipart/form-data`）仅支持 `response_format="json"` 或 `"text"`（不支持 `verbose_json`），返回 `{"text": "..."}`；若使用 Step Plan 套餐密钥，`ASR_BASE_URL` 需改为 `https://api.stepfun.com/step_plan/v1`。管理员可在 `/admin` 通过开关动态切换 `omni` / `stepfun`（持久化于 `trial_config.asr_engine`，增量迁移见 `migrations/004_asr_engine_setting.sql`）。
 
 ### 9.6 结构化日志与分阶段耗时（`obs_log.py` + `analysis_logs`）
 

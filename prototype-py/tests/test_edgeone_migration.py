@@ -394,3 +394,65 @@ def test_edgeone_python_entry_normalizes_stripped_and_unstripped_api_paths(isola
         ("/_edgeone_probe", "/api"),
     ):
         assert asyncio.run(_raw_call(p, rp)) == 200, (p, rp)
+
+
+# =========================================================================
+# 8. Admin ASR engine switch (qwen-omni <-> stepaudio-2.5-asr)
+# =========================================================================
+
+
+def test_admin_asr_switch_and_stepfun_json_format(isolated_db, monkeypatch, tmp_path):
+    import asyncio
+    import dataclasses
+    import wave
+
+    from app import ai_clients, db, errors
+
+    db.invalidate_asr_engine_cache()
+
+    # Without ASR_API_KEY, switching to stepfun must fail cleanly with 400 ASR_KEY_MISSING
+    monkeypatch.setattr(ai_clients.ms, "asr", dataclasses.replace(ai_clients.ms.asr, api_key=""))
+    with pytest.raises(errors.ApiError) as exc_info:
+        auth.admin_update_settings(asr_engine="stepfun")
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.code == "ASR_KEY_MISSING"
+
+    # Switching to omni works even without ASR_API_KEY
+    res_omni = auth.admin_update_settings(asr_engine="omni")
+    assert res_omni["asr"]["selected_engine"] == "omni"
+
+    # With ASR_API_KEY present, switching to stepfun persists and uses response_format="json"
+    monkeypatch.setattr(ai_clients.ms, "asr", dataclasses.replace(ai_clients.ms.asr, api_key="test-step-key"))
+    monkeypatch.setattr(ai_clients.ms, "omni", dataclasses.replace(ai_clients.ms.omni, api_key="test-omni-key"))
+    monkeypatch.setenv("ITALK_OMNI_VOCAL_DIAG", "0")
+
+    res_sf = auth.admin_update_settings(asr_engine="stepfun")
+    assert res_sf["asr"]["selected_engine"] == "stepfun"
+    assert ai_clients.resolve_asr_engine() == "stepfun"
+
+    wav_path = tmp_path / "tiny.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 16000)
+
+    seen: list[tuple[str, str]] = []
+
+    class _FakeAsyncClient:
+        async def post(self, url, headers=None, data=None, files=None, json=None, timeout=None):
+            del headers, files, json, timeout
+            req = httpx.Request("POST", url)
+            if "/audio/transcriptions" in url:
+                seen.append(("stepfun", str((data or {}).get("response_format"))))
+                return httpx.Response(200, json={"text": "测试录音，嗯，你好。"}, request=req)
+            seen.append(("omni", "unexpected"))
+            return httpx.Response(500, json={"error": "should not call omni"}, request=req)
+
+    monkeypatch.setattr(ai_clients, "_get_async_client", lambda: _FakeAsyncClient())
+
+    out = asyncio.run(ai_clients.transcribe_and_listen(wav_path, need_vocal_diag=True))
+    assert out["engine"] == "stepaudio-2.5-asr"
+    assert out["transcript"] == "测试录音，嗯，你好。"
+    assert out["asr_meta"]["used_dedicated_asr"] is True
+    assert seen == [("stepfun", "json")]

@@ -1337,8 +1337,11 @@ def admin_overview() -> dict[str, Any]:
         ).fetchall():
             seats.append(dict(row))
     trial = get_trial_status()
+    from . import ai_clients
+
     return {
         "trial": trial,
+        "asr": ai_clients.get_asr_switch_status(),
         "accounts": accounts,
         "seats": seats,
         "pending_count": sum(1 for a in accounts if a.get("status") == "pending_review"),
@@ -1386,11 +1389,25 @@ def admin_rotate_invite(expires_in_days: int | None = None) -> dict[str, Any]:
 def admin_update_settings(
     signup_open: bool | None = None,
     invite_expires_in_days: int | None = None,
+    asr_engine: str | None = None,
 ) -> dict[str, Any]:
+    from . import ai_clients
+
+    norm_asr: str | None = None
+    if asr_engine is not None:
+        norm_asr = str(asr_engine).strip().lower()
+        if norm_asr not in ("omni", "stepfun"):
+            raise ApiError("不支持的 ASR 引擎选项（仅支持 omni / stepfun）。", 400, "INVALID_ASR_ENGINE")
+        if norm_asr == "stepfun" and not ai_clients.ms.asr.api_key:
+            raise ApiError(
+                "未检测到 ASR_API_KEY，请先在服务端环境变量配置 StepFun API Key 并重新部署。",
+                400,
+                "ASR_KEY_MISSING",
+            )
     if db.is_pg_backend():
         from . import pg_auth
 
-        return pg_auth.admin_update_settings(signup_open, invite_expires_in_days)
+        return pg_auth.admin_update_settings(signup_open, invite_expires_in_days, norm_asr)
     with db.get_conn() as conn:
         cfg = _trial_config_row(conn)
         updates: list[str] = []
@@ -1403,13 +1420,32 @@ def admin_update_settings(
             expires = iso(utc_now() + timedelta(days=days)) if days > 0 else None
             updates.append("invite_expires_at = ?")
             params.append(expires)
+        if norm_asr is not None:
+            updates.append("asr_engine = ?")
+            params.append(norm_asr)
         if updates:
             updates.append("updated_at = ?")
             params.append(iso())
             conn.execute(f"UPDATE trial_config SET {', '.join(updates)} WHERE id = 1", (*params,))
-            _audit(conn, None, "trial_settings", None, {"signup_open": signup_open, "invite_expires_in_days": invite_expires_in_days})
+            _audit(
+                conn,
+                None,
+                "asr_engine_changed" if norm_asr is not None else "trial_settings",
+                None,
+                {
+                    "signup_open": signup_open,
+                    "invite_expires_in_days": invite_expires_in_days,
+                    "asr_engine": norm_asr,
+                },
+            )
             conn.commit()
-    return {"ok": True, "trial": get_trial_status()}
+    if norm_asr is not None:
+        db.invalidate_asr_engine_cache()
+    return {
+        "ok": True,
+        "trial": get_trial_status(),
+        "asr": ai_clients.get_asr_switch_status(),
+    }
 
 
 def _release_seat(conn: sqlite3.Connection, account_id: str) -> None:

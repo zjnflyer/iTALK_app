@@ -687,7 +687,7 @@ create table audit_events (
 | `GET /api/admin/overview` | — | `{trial, accounts:[...], seats:[...20], pending_count, usage_today, invite_expires_at}`；`accounts` 不含手势哈希/salt；`usage_today` 为当日 `llm_usage_daily`（无记录时各计数为 0） |
 | `GET /api/admin/logs` | `?limit=40` | `{logs:[...]}`；返回 `analysis_logs` 中最近评分请求的分阶段耗时、`reasoning_tokens`、`asr_retried` 与错误码（不含密钥、原音与完整逐字稿） |
 | `POST /api/admin/invite/rotate` | 可选 `{expires_in_days}` | `{ok, invite_code, expires_at, trial}`；`invite_code` **仅此一次明文返回** |
-| `POST /api/admin/settings` | `{signup_open?, invite_expires_in_days?}` | `{ok, trial}`；`invite_expires_in_days <= 0` 清除过期 |
+| `POST /api/admin/settings` | `{signup_open?, invite_expires_in_days?, asr_engine?}` | `{ok, trial, asr}`；`invite_expires_in_days <= 0` 清除过期；`asr_engine` 支持 `omni` / `stepfun`（切至 `stepfun` 需已配置 `ASR_API_KEY`，持久化于 `trial_config.asr_engine`） |
 | `POST /api/admin/accounts/{account_id}/approve` | — | `{ok, account, trial}`；`NOT_PENDING / ACCOUNT_NOT_FOUND` |
 | `POST /api/admin/accounts/{account_id}/reject` | — | `{ok, account, trial}`；释放席位 + 撤销会话 |
 | `POST /api/admin/accounts/{account_id}/disable` | — | `{ok, account, trial}`；释放席位 + 撤销会话；`CANNOT_DISABLE_ADMIN` |

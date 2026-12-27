@@ -64,16 +64,70 @@ def _apply_thinking_policy(body: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+def _omni_vocal_diag_with_stepfun() -> bool:
+    """When StepFun ASR is active, skip slow OMNI audio upload unless explicitly enabled."""
+    return os.getenv("ITALK_OMNI_VOCAL_DIAG", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def resolve_asr_engine() -> str:
+    """Return active ASR engine key: 'stepfun' or 'omni'."""
+    override: str | None = None
+    try:
+        from . import db
+
+        override = db.get_asr_engine_override()
+    except Exception:
+        override = None
+    if override == "omni":
+        return "omni"
+    if override == "stepfun":
+        return "stepfun" if ms.asr.api_key else "omni"
+    return "stepfun" if ms.asr.api_key else "omni"
+
+
+def get_asr_switch_status() -> dict[str, Any]:
+    """Return key-free ASR switch metadata for /admin."""
+    override: str | None = None
+    try:
+        from . import db
+
+        override = db.get_asr_engine_override()
+    except Exception:
+        override = None
+    selected = resolve_asr_engine()
+    return {
+        "selected_engine": selected,
+        "configured_override": override,
+        "stepfun_configured": bool(ms.asr.api_key),
+        "omni_configured": bool(ms.omni.api_key),
+        "stepfun_model": ms.asr.model,
+        "omni_model": ms.omni.model,
+        "active_engine": ms.asr.model if selected == "stepfun" else ms.omni.model,
+        "omni_vocal_diag_with_stepfun": _omni_vocal_diag_with_stepfun(),
+    }
+
+
 def get_model_status() -> dict[str, Any]:
     """Return safe, key-free runtime model availability for /api/health."""
     asr_ready = bool(ms.asr.api_key)
     omni_ready = bool(ms.omni.api_key)
     text_ready = bool(ms.text.api_key)
+    selected = resolve_asr_engine()
     return {
         "asr": {
             "model": ms.asr.model,
             "configured": asr_ready,
-            "active_engine": ms.asr.model if asr_ready else f"{ms.omni.model} (OMNI Audio Fallback)",
+            "selected_engine": selected,
+            "active_engine": (
+                ms.asr.model
+                if selected == "stepfun"
+                else f"{ms.omni.model} (OMNI Audio Fallback)"
+            ),
         },
         "omni": {
             "model": ms.omni.model,
@@ -327,13 +381,17 @@ async def transcribe_and_listen(
         "latency_ms": 0,
     }
 
-    # Path A: Dedicated StepFun ASR when ASR_API_KEY is configured
-    if ms.asr.api_key:
+    selected_engine = resolve_asr_engine()
+
+    # Path A: Dedicated StepFun ASR when selected AND ASR_API_KEY is configured
+    # Official StepAudio 2.5 ASR sync endpoint: POST /v1/audio/transcriptions
+    # supports response_format="json"|"text" (NOT "verbose_json") and returns {"text": "..."}.
+    if selected_engine == "stepfun" and ms.asr.api_key:
         t0 = time.perf_counter()
         try:
             with wav_path.open("rb") as f:
                 files = {"file": (wav_path.name, f, "audio/wav")}
-                data = {"model": ms.asr.model, "response_format": "verbose_json"}
+                data = {"model": ms.asr.model, "response_format": "json"}
                 headers = {"Authorization": f"Bearer {ms.asr.api_key}"}
                 resp = await _get_async_client().post(
                     ms.asr.endpoint, headers=headers, data=data, files=files, timeout=35.0
@@ -356,11 +414,13 @@ async def transcribe_and_listen(
                 asr_meta["latency_ms"] = elapsed_ms
                 if raw_segments:
                     timestamp_source = "asr"
+                _record_usage_safe(ms.asr.model, {"prompt_tokens": 0, "completion_tokens": 0})
                 obs_log.log_event(
                     "llm_call",
                     stage="stepfun_asr",
                     model=ms.asr.model,
                     elapsed_ms=elapsed_ms,
+                    chars=len(transcript),
                     segments=len(raw_segments),
                 )
         except Exception as exc:
@@ -376,9 +436,13 @@ async def transcribe_and_listen(
             )
             vocal_diag["asr_warning"] = f"StepFun ASR fallback triggered: {exc}"
 
-    # Path B: OMNI multimodal audio (acts as primary ASR fallback when StepFun key is empty,
-    # AND provides native vocal/tone/sincerity diagnosis when need_vocal_diag=True!)
-    if ms.omni.api_key and (not transcript or need_vocal_diag):
+    # Path B: OMNI multimodal audio
+    # - Used as primary ASR when admin selects 'omni' or StepFun fails/unconfigured.
+    # - When StepFun succeeded, skip slow OMNI vocal_diag audio upload unless ITALK_OMNI_VOCAL_DIAG=1.
+    run_omni_vocal_diag = need_vocal_diag and (
+        not asr_meta["used_dedicated_asr"] or _omni_vocal_diag_with_stepfun()
+    )
+    if ms.omni.api_key and (not transcript or run_omni_vocal_diag):
         audio_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
         data_uri = f"data:audio/wav;base64,{audio_b64}"
         wav_dur_s = _wav_duration_s(wav_path)

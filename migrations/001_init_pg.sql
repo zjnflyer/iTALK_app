@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS trial_config (
   signup_open INTEGER NOT NULL DEFAULT 0,
   invite_code_hash TEXT,
   invite_expires_at TEXT,
+  asr_engine TEXT DEFAULT 'auto',
   updated_at TEXT
 );
 

@@ -1038,13 +1038,11 @@ async def admin_diagnostics(request: Request):
     except Exception:
         body = {}
 
-    import numpy as np
-
     report: dict[str, Any] = {
         "ok": True,
         "runtime": {
             "python": sys.version.split()[0],
-            "numpy": np.__version__,
+            "dsp_engine": "pure-python-stdlib",
             "env": os.getenv("ITALK_ENV", ""),
             "db_backend": "pg" if db.is_pg_backend() else "sqlite",
             "clip_storage": "blob" if storage.is_blob_storage() else "local",

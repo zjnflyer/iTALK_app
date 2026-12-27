@@ -1,77 +1,138 @@
-"""Pure-Python Acoustic DSP & WAV audio processing engine (ffmpeg-free, EdgeOne-ready).
+"""Pure-Python Acoustic DSP & WAV audio processing engine (zero numpy / zero ffmpeg).
+
+Uses only Python standard library modules (``array``, ``math``, ``operator``,
+``shutil``, ``sys``, ``wave``) so it runs identically on local dev machines and
+inside strict serverless containers (EdgeOne Makers Python 3.10) without native
+OpenBLAS/C-extension ELF alignment issues.
 
 Capabilities:
-- Pure stdlib `wave` + `numpy` WAV normalizer (8/16/24/32-bit PCM, mono/stereo, any sample rate -> 16kHz 16-bit Mono WAV)
-- Adaptive-noise-floor VAD: speech segments, pause gaps (>= 180ms), silence segments (>= 300ms),
-  first-speech latency, effective speech duration, valid inter-sentence pause ratio (0.45s~1.8s)
-- Pitch F0 estimation via true YIN CMNDF on voiced frames (75Hz~400Hz)
+- WAV normalizer (8/16/24/32-bit PCM, mono/stereo, any sample rate -> 16kHz 16-bit Mono WAV)
+- O(N) prefix-sum adaptive-noise-floor VAD: speech segments, pause gaps (>= 180ms),
+  silence segments (>= 300ms), first-speech latency, effective speech duration,
+  valid inter-sentence pause ratio (0.45s~1.8s)
+- Fast YIN CMNDF pitch F0 estimation on voiced frames (75Hz~400Hz)
 - RMS energy coefficient of variation (rms_cv)
-- Adaptive silence-valley boundary snapping (respects complete sentence boundaries without fixed 10s padding/chopping)
-- Frame-accurate pure-Python `wave` clip slicing with 15ms click-free fade-in/fade-out
+- Adaptive silence-valley boundary snapping (respects complete sentence boundaries)
+- Frame-accurate pure-Python ``wave`` clip slicing with 15ms click-free fade-in/fade-out
 """
 
 from __future__ import annotations
 
+import array
+import math
+import operator
 import shutil
+import sys
 import wave
 from pathlib import Path
-from typing import Any
-
-import numpy as np
+from typing import Any, Sequence
 
 SAMPLE_RATE = 16000
 FRAME_MS = 20
 HOP_MS = 10
 
 
-def _decode_pcm_bytes(raw: bytes, sampwidth: int, channels: int) -> np.ndarray:
+def _decode_pcm_bytes(raw: bytes, sampwidth: int, channels: int) -> array.array:
     """Decode raw PCM bytes (1/2/3/4 bytes per sample) to float32 mono in [-1.0, 1.0]."""
+    out = array.array("f")
     if sampwidth == 1:
-        samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        interleaved = [(b - 128.0) / 128.0 for b in raw]
     elif sampwidth == 2:
-        samples = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        usable = (len(raw) // 2) * 2
+        ints = array.array("h")
+        ints.frombytes(raw[:usable])
+        if sys.byteorder != "little":
+            ints.byteswap()
+        inv = 1.0 / 32768.0
+        interleaved = [v * inv for v in ints]
     elif sampwidth == 3:
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        n_vals = len(arr) // 3
-        arr = arr[: n_vals * 3].reshape(-1, 3)
-        signed = (
-            arr[:, 0].astype(np.int32)
-            | (arr[:, 1].astype(np.int32) << 8)
-            | (arr[:, 2].astype(np.int32) << 16)
-        )
-        signed = np.where(signed & 0x800000, signed - 0x1000000, signed)
-        samples = signed.astype(np.float32) / 8388608.0
+        n_vals = len(raw) // 3
+        inv = 1.0 / 8388608.0
+        interleaved = []
+        mv = memoryview(raw)
+        for i in range(0, n_vals * 3, 3):
+            v = mv[i] | (mv[i + 1] << 8) | (mv[i + 2] << 16)
+            if v & 0x800000:
+                v -= 0x1000000
+            interleaved.append(v * inv)
     elif sampwidth == 4:
-        samples = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+        usable = (len(raw) // 4) * 4
+        ints = array.array("i")
+        ints.frombytes(raw[:usable])
+        if sys.byteorder != "little":
+            ints.byteswap()
+        inv = 1.0 / 2147483648.0
+        interleaved = [v * inv for v in ints]
     else:
         raise ValueError(f"不支持的 WAV 位深: {sampwidth * 8}-bit")
 
     if channels > 1:
-        usable = (len(samples) // channels) * channels
-        samples = samples[:usable].reshape(-1, channels).mean(axis=1)
-    return samples
+        n_frames = len(interleaved) // channels
+        inv_ch = 1.0 / float(channels)
+        for i in range(n_frames):
+            base = i * channels
+            s = 0.0
+            for c in range(channels):
+                s += interleaved[base + c]
+            out.append(s * inv_ch)
+    else:
+        out.extend(interleaved)
+    return out
 
 
-def _resample_mono(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
-    """Resample mono float32 audio cleanly using box anti-aliasing + linear interpolation."""
-    if src_sr == dst_sr or len(samples) == 0:
+def _resample_mono(samples: array.array, src_sr: int, dst_sr: int) -> array.array:
+    """Resample mono float32 audio using O(N) box anti-aliasing + linear interpolation."""
+    n = len(samples)
+    if src_sr == dst_sr or n == 0:
         return samples
-    # Apply light moving-average low-pass filter when downsampling to prevent aliasing
+
     ratio = src_sr / float(dst_sr)
     work = samples
     if ratio > 1.25:
         win = max(2, int(round(ratio)))
-        kernel = np.ones(win, dtype=np.float32) / float(win)
-        work = np.convolve(samples, kernel, mode="same").astype(np.float32)
-    dst_len = max(1, int(round(len(work) * dst_sr / float(src_sr))))
-    src_x = np.linspace(0.0, len(work) - 1, num=len(work), dtype=np.float64)
-    dst_x = np.linspace(0.0, len(work) - 1, num=dst_len, dtype=np.float64)
-    return np.interp(dst_x, src_x, work).astype(np.float32)
+        half = win // 2
+        # O(N) prefix-sum moving-average low-pass filter
+        prefix = [0.0] * (n + 1)
+        acc = 0.0
+        for i, v in enumerate(samples):
+            acc += v
+            prefix[i + 1] = acc
+        filtered = array.array("f")
+        for i in range(n):
+            lo = i - half
+            if lo < 0:
+                lo = 0
+            hi = lo + win
+            if hi > n:
+                hi = n
+            filtered.append((prefix[hi] - prefix[lo]) / float(hi - lo))
+        work = filtered
+
+    dst_len = max(1, int(round(n * dst_sr / float(src_sr))))
+    if dst_len == 1 or n == 1:
+        return array.array("f", [work[0]] * dst_len)
+
+    scale = (n - 1) / float(dst_len - 1)
+    out = array.array("f")
+    for i in range(dst_len):
+        pos = i * scale
+        lo = int(pos)
+        hi = lo + 1 if lo + 1 < n else lo
+        frac = pos - lo
+        out.append(work[lo] * (1.0 - frac) + work[hi] * frac)
+    return out
 
 
-def _write_wav16k(output_wav_path: Path, samples: np.ndarray, sr: int = SAMPLE_RATE) -> Path:
-    clipped = np.clip(samples, -1.0, 1.0)
-    pcm16 = np.round(clipped * 32767.0).astype("<i2")
+def _write_wav16k(output_wav_path: Path, samples: Sequence[float], sr: int = SAMPLE_RATE) -> Path:
+    pcm16 = array.array("h")
+    for v in samples:
+        if v > 1.0:
+            v = 1.0
+        elif v < -1.0:
+            v = -1.0
+        pcm16.append(int(round(v * 32767.0)))
+    if sys.byteorder != "little":
+        pcm16.byteswap()
     output_wav_path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(output_wav_path), "wb") as wf:
         wf.setnchannels(1)
@@ -113,7 +174,7 @@ def convert_to_wav16k(input_path: Path, output_wav_path: Path) -> Path:
     return _write_wav16k(output_wav_path, resampled, SAMPLE_RATE)
 
 
-def load_wav_mono(wav_path: Path) -> tuple[np.ndarray, int]:
+def load_wav_mono(wav_path: Path) -> tuple[array.array, int]:
     with wave.open(str(wav_path), "rb") as wf:
         sr = wf.getframerate()
         n_frames = wf.getnframes()
@@ -124,11 +185,31 @@ def load_wav_mono(wav_path: Path) -> tuple[np.ndarray, int]:
     return samples, sr
 
 
+def _percentile_sorted(sorted_vals: Sequence[float], pct: float) -> float:
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    if n == 1:
+        return float(sorted_vals[0])
+    pos = (pct / 100.0) * (n - 1)
+    lo = int(math.floor(pos))
+    hi = min(n - 1, lo + 1)
+    frac = pos - lo
+    return float(sorted_vals[lo] * (1.0 - frac) + sorted_vals[hi] * frac)
+
+
+def _median(vals: Sequence[float]) -> float:
+    if not vals:
+        return 0.0
+    return _percentile_sorted(sorted(vals), 50.0)
+
+
 def analyze_acoustics(wav_path: Path) -> dict[str, Any]:
-    """Run full frame-level VAD, Pitch F0, and RMS dynamics analysis."""
+    """Run full frame-level VAD, Pitch F0 (YIN CMNDF), and RMS dynamics analysis."""
     samples, sr = load_wav_mono(wav_path)
-    duration_ms = int(round(len(samples) / sr * 1000))
-    if duration_ms < 200 or len(samples) < int(sr * 0.2):
+    n_samples = len(samples)
+    duration_ms = int(round(n_samples / sr * 1000))
+    if duration_ms < 200 or n_samples < int(sr * 0.2):
         return {
             "duration_ms": duration_ms,
             "effective_speech_ms": 0,
@@ -145,28 +226,48 @@ def analyze_acoustics(wav_path: Path) -> dict[str, Any]:
             "rms_cv": 0.0,
         }
 
-    frame_len = int(sr * FRAME_MS / 1000)
-    hop_len = int(sr * HOP_MS / 1000)
-    n_frames = max(1, 1 + (len(samples) - frame_len) // hop_len)
+    frame_len = max(2, int(sr * FRAME_MS / 1000))
+    hop_len = max(1, int(sr * HOP_MS / 1000))
+    n_frames = max(1, 1 + (n_samples - frame_len) // hop_len)
 
-    rms = np.zeros(n_frames, dtype=np.float32)
-    zcr = np.zeros(n_frames, dtype=np.float32)
+    # O(N) prefix sums for frame RMS and ZCR
+    sq_prefix = [0.0] * (n_samples + 1)
+    zc_prefix = [0] * (n_samples + 1)
+    sq_acc = 0.0
+    zc_acc = 0
+    prev = samples[0]
+    sq_acc += prev * prev
+    sq_prefix[1] = sq_acc
+    for i in range(1, n_samples):
+        cur = samples[i]
+        sq_acc += cur * cur
+        sq_prefix[i + 1] = sq_acc
+        if (prev < 0.0 and cur > 0.0) or (prev > 0.0 and cur < 0.0):
+            zc_acc += 1
+        zc_prefix[i + 1] = zc_acc
+        prev = cur
+
+    inv_frame = 1.0 / float(frame_len)
+    inv_zc = 1.0 / float(max(1, frame_len - 1))
+    rms = [0.0] * n_frames
+    zcr = [0.0] * n_frames
     for i in range(n_frames):
-        seg = samples[i * hop_len : i * hop_len + frame_len]
-        rms[i] = float(np.sqrt(np.mean(seg * seg) + 1e-12))
-        zcr[i] = float(np.mean(seg[:-1] * seg[1:] < 0))
+        s0 = i * hop_len
+        s1 = s0 + frame_len
+        rms[i] = math.sqrt((sq_prefix[s1] - sq_prefix[s0]) * inv_frame + 1e-12)
+        zcr[i] = (zc_prefix[s1] - zc_prefix[s0]) * inv_zc
 
     # Adaptive noise floor based on 15th percentile RMS
-    noise_floor = float(np.percentile(rms, 15))
-    peak_rms = float(np.percentile(rms, 95))
+    rms_sorted = sorted(rms)
+    noise_floor = _percentile_sorted(rms_sorted, 15.0)
+    peak_rms = _percentile_sorted(rms_sorted, 95.0)
     thresh = max(0.012, noise_floor * 2.4, peak_rms * 0.14)
     if peak_rms < 0.02:
         thresh = max(0.004, peak_rms * 0.35)
 
-    active = rms > thresh
+    smoothed = [r > thresh for r in rms]
     # Smooth tiny gaps (< 140ms) inside active speech
     max_gap_frames = 14
-    smoothed = active.copy()
     i = 0
     while i < n_frames:
         if not smoothed[i]:
@@ -174,7 +275,8 @@ def analyze_acoustics(wav_path: Path) -> dict[str, Any]:
             while j < n_frames and not smoothed[j]:
                 j += 1
             if i > 0 and j < n_frames and (j - i) <= max_gap_frames:
-                smoothed[i:j] = True
+                for k in range(i, j):
+                    smoothed[k] = True
             i = j
         else:
             i += 1
@@ -185,9 +287,9 @@ def analyze_acoustics(wav_path: Path) -> dict[str, Any]:
     pause_gaps: list[list[int]] = []
     idx = 0
     while idx < n_frames:
-        state = bool(smoothed[idx])
+        state = smoothed[idx]
         end = idx
-        while end < n_frames and bool(smoothed[end]) == state:
+        while end < n_frames and smoothed[end] == state:
             end += 1
         start_ms = idx * HOP_MS
         end_ms = min(duration_ms, end * HOP_MS + FRAME_MS)
@@ -215,31 +317,55 @@ def analyze_acoustics(wav_path: Path) -> dict[str, Any]:
     valid_pause_ms = sum(e - s for s, e in valid_pauses)
     valid_pause_ratio = round(valid_pause_ms / max(duration_ms, 1), 3)
 
-    # Estimate F0 on active frames using true YIN CMNDF (octave-error resistant)
-    min_lag = int(sr / 400)  # 400 Hz
-    max_lag = int(sr / 75)   # 75 Hz
-    f0_values: list[tuple[int, float]] = []
+    # Fast pure-Python YIN CMNDF F0 estimator (decimated to ~8kHz when sr >= 16kHz,
+    # evenly subsampling up to ~180 voiced frames to stay < 150ms even for 90s audio).
+    decim = 2 if sr >= 16000 else 1
+    sr_eff = sr / float(decim)
+    min_lag = max(2, int(sr_eff / 400.0))  # 400 Hz
+    max_lag = int(sr_eff / 75.0)           # 75 Hz
     win_w = max_lag
-    for fi in range(0, n_frames, 2):
-        if not smoothed[fi] or zcr[fi] > 0.35:
-            continue
+    raw_need = (win_w + max_lag + 1) * decim
+
+    voiced_candidates = [
+        fi
+        for fi in range(0, n_frames, 2)
+        if smoothed[fi] and zcr[fi] <= 0.35 and (fi * hop_len + raw_need) < n_samples
+    ]
+    max_f0_frames = 180
+    if len(voiced_candidates) > max_f0_frames:
+        step = len(voiced_candidates) / float(max_f0_frames)
+        voiced_candidates = [
+            voiced_candidates[int(k * step)] for k in range(max_f0_frames)
+        ]
+
+    mul = operator.mul
+    f0_values: list[tuple[int, float]] = []
+    for fi in voiced_candidates:
         start = fi * hop_len
-        if start + win_w + max_lag >= len(samples):
+        seg = samples[start : start + raw_need : decim]
+        if len(seg) < win_w + max_lag + 1:
             continue
-        seg = samples[start : start + win_w + max_lag]
         base = seg[:win_w]
-        energy = float(np.dot(base, base))
-        if energy < 1e-6:
+        energy_base = sum(map(mul, base, base))
+        if energy_base < 1e-6:
             continue
-        diff = np.zeros(max_lag + 1, dtype=np.float32)
+        # Running energy of shifted window seg[tau : tau + win_w]
+        diff = [0.0] * (max_lag + 1)
+        e_shift = energy_base
         for tau in range(1, max_lag + 1):
-            delta = base - seg[tau : tau + win_w]
-            diff[tau] = float(np.dot(delta, delta))
-        cmndf = np.ones(max_lag + 1, dtype=np.float32)
+            old_v = seg[tau - 1]
+            new_v = seg[tau + win_w - 1]
+            e_shift += new_v * new_v - old_v * old_v
+            cross = sum(map(mul, base, seg[tau : tau + win_w]))
+            d = energy_base + e_shift - 2.0 * cross
+            diff[tau] = d if d > 0.0 else 0.0
+
+        cmndf = [1.0] * (max_lag + 1)
         running_sum = 0.0
         for tau in range(1, max_lag + 1):
-            running_sum += float(diff[tau])
+            running_sum += diff[tau]
             cmndf[tau] = (diff[tau] * tau / running_sum) if running_sum > 1e-9 else 1.0
+
         chosen_tau = None
         for tau in range(min_lag, max_lag):
             if cmndf[tau] < 0.20 and cmndf[tau] <= cmndf[tau + 1]:
@@ -248,23 +374,28 @@ def analyze_acoustics(wav_path: Path) -> dict[str, Any]:
                 chosen_tau = tau
                 break
         if chosen_tau is None:
-            sub = cmndf[min_lag : max_lag + 1]
-            best_rel = int(np.argmin(sub))
-            if float(sub[best_rel]) < 0.35:
-                chosen_tau = min_lag + best_rel
+            best_tau = min_lag
+            best_val = cmndf[min_lag]
+            for tau in range(min_lag + 1, max_lag + 1):
+                v = cmndf[tau]
+                if v < best_val:
+                    best_val = v
+                    best_tau = tau
+            if best_val < 0.35:
+                chosen_tau = best_tau
         if chosen_tau:
-            hz = sr / chosen_tau
+            hz = sr_eff / chosen_tau
             if 75.0 <= hz <= 400.0:
                 f0_values.append((fi * HOP_MS, float(hz)))
 
     if len(f0_values) >= 5:
-        all_hz = np.array([v for _, v in f0_values], dtype=np.float32)
-        f0_median = float(np.median(all_hz))
-        f0_iqr = float(np.percentile(all_hz, 75) - np.percentile(all_hz, 25))
+        all_hz_sorted = sorted(v for _, v in f0_values)
+        f0_median = _percentile_sorted(all_hz_sorted, 50.0)
+        f0_iqr = _percentile_sorted(all_hz_sorted, 75.0) - _percentile_sorted(all_hz_sorted, 25.0)
         first_15 = [v for t, v in f0_values if t <= 15000]
         rest = [v for t, v in f0_values if t > 15000]
         if first_15 and rest:
-            f0_first_ratio = float(np.median(first_15) / max(np.median(rest), 1.0))
+            f0_first_ratio = _median(first_15) / max(_median(rest), 1.0)
         else:
             f0_first_ratio = 1.0
     else:
@@ -272,8 +403,13 @@ def analyze_acoustics(wav_path: Path) -> dict[str, Any]:
         f0_iqr = 0.0
         f0_first_ratio = 1.0
 
-    voiced_rms = rms[smoothed]
-    rms_cv = float(np.std(voiced_rms) / (np.mean(voiced_rms) + 1e-9)) if len(voiced_rms) > 3 else 0.0
+    voiced_rms = [rms[i] for i in range(n_frames) if smoothed[i]]
+    if len(voiced_rms) > 3:
+        mean_r = sum(voiced_rms) / float(len(voiced_rms))
+        var_r = sum((v - mean_r) ** 2 for v in voiced_rms) / float(len(voiced_rms))
+        rms_cv = math.sqrt(var_r) / (mean_r + 1e-9)
+    else:
+        rms_cv = 0.0
 
     if f0_median == 0.0:
         pitch_level = "balanced"
@@ -323,7 +459,6 @@ def snap_clip_bounds(
     start_ms = max(0, min(int(raw_start_ms), max(0, duration_ms - 600)))
     end_ms = max(start_ms + 600, min(int(raw_end_ms), duration_ms))
 
-    # Optional hard bounds only when caller explicitly requests them
     if min_clip_ms is not None and end_ms - start_ms < min_clip_ms and duration_ms >= min_clip_ms:
         pad = (min_clip_ms - (end_ms - start_ms)) // 2
         start_ms = max(0, start_ms - pad)
@@ -331,18 +466,15 @@ def snap_clip_bounds(
     if max_clip_ms is not None and end_ms - start_ms > max_clip_ms:
         end_ms = start_ms + max_clip_ms
 
-    # Collect silence midpoints and edges as valley candidates
     valleys = [int((s + e) / 2) for s, e in silence_segments]
 
     def snap_start(target: int) -> int:
-        # If target already sits inside a silence gap, anchor gently before speech resumes
         for s, e in silence_segments:
             if s <= target <= e:
                 return max(s, e - pad_before_ms)
         best = None
         best_dist = snap_window_ms + 1
         for s, e in silence_segments:
-            # Prefer silence gap ending near target
             dist = abs(e - target)
             if dist <= snap_window_ms and dist < best_dist:
                 best_dist = dist
@@ -359,14 +491,12 @@ def snap_clip_bounds(
         return max(0, target - pad_before_ms)
 
     def snap_end(target: int) -> int:
-        # If target already sits inside a silence gap, keep a natural trailing tail
         for s, e in silence_segments:
             if s <= target <= e:
                 return min(e, s + pad_after_ms)
         best = None
         best_dist = snap_window_ms + 1
         for s, e in silence_segments:
-            # Prefer silence gap starting near target
             dist = abs(s - target)
             if dist <= snap_window_ms and dist < best_dist:
                 best_dist = dist
@@ -385,7 +515,6 @@ def snap_clip_bounds(
     snapped_start = max(0, snap_start(start_ms))
     snapped_end = min(duration_ms, snap_end(end_ms))
 
-    # Prevent bleeding into adjacent sentences when boundaries are known
     if prev_end_ms is not None and snapped_start < prev_end_ms:
         snapped_start = max(prev_end_ms, min(start_ms, prev_end_ms + 40))
     if next_start_ms is not None and snapped_end > next_start_ms:
@@ -414,15 +543,18 @@ def slice_audio_clip(
         raw = wf.readframes(end_frame - start_frame)
 
     samples = _decode_pcm_bytes(raw, sampwidth, channels)
-    if len(samples) == 0:
+    n = len(samples)
+    if n == 0:
         raise RuntimeError("切片裁剪失败：目标区间为空")
 
     # Apply subtle 15ms linear fade-in / fade-out to prevent click artifacts
-    fade_len = min(int(sr * 0.015), len(samples) // 6)
+    fade_len = min(int(sr * 0.015), n // 6)
     if fade_len > 1:
-        ramp = np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
-        samples[:fade_len] *= ramp
-        samples[-fade_len:] *= ramp[::-1]
+        denom = float(fade_len - 1)
+        for i in range(fade_len):
+            g = i / denom
+            samples[i] *= g
+            samples[n - 1 - i] *= g
 
     return _write_wav16k(out_wav_path, samples, sr)
 
@@ -436,11 +568,7 @@ def split_wav_on_pauses(
     max_chunk_s: float = 34.0,
     acoustics: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Split a long WAV cleanly on real pause midpoints for reliable chunked ASR retry.
-
-    Returns a list of `{"path": Path, "start_ms": int, "end_ms": int}` covering `[0, duration_ms]`.
-    Never cuts inside a spoken word when a pause gap exists inside the search window.
-    """
+    """Split a long WAV cleanly on real pause midpoints for reliable chunked ASR retry."""
     ac = acoustics if acoustics is not None else analyze_acoustics(wav_path)
     duration_ms = int(ac.get("duration_ms") or 0)
     if duration_ms <= int(max_chunk_s * 1000):
@@ -464,21 +592,18 @@ def split_wav_on_pauses(
             mid = int((gs + ge) // 2)
             if win_lo <= mid <= win_hi:
                 gap_dur = max(0, int(ge - gs))
-                # Strongly favor longer breath pauses while staying near target chunk length
                 score = gap_dur * 2.2 - abs(mid - ideal) * 0.12
                 if score > best_score:
                     best_score = score
                     best_mid = mid
 
         if best_mid is None:
-            # No pause inside window: split evenly near target
             best_mid = max(win_lo, min(win_hi, ideal))
         split_points.append(best_mid)
         cursor = best_mid
 
     split_points.append(duration_ms)
 
-    # Merge a tiny trailing tail (< 4s) into the previous chunk if it stays reasonable
     if len(split_points) >= 3 and (split_points[-1] - split_points[-2]) < 4000:
         split_points.pop(-2)
 

@@ -6,7 +6,9 @@ dedicated `test-sandbox-user` account so testing never pollutes real user data.
 
 from __future__ import annotations
 
+import array
 import json
+import math
 import os
 import re
 import subprocess
@@ -16,8 +18,6 @@ import uuid
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
-
-import numpy as np
 
 from . import audio_dsp, curriculum, db
 
@@ -42,30 +42,36 @@ def _make_cadence_samples(
     *,
     sr: int = audio_dsp.SAMPLE_RATE,
     f0_base: float = 172.0,
-) -> np.ndarray:
+) -> array.array:
     total_s = max((e for _, e in segments_s), default=2.0) + 0.45
     n = int(sr * total_s)
-    out = np.zeros(n, dtype=np.float32)
+    out = array.array("f", [0.0]) * n
+    two_pi = 2.0 * math.pi
+    inv_sr = 1.0 / float(sr)
+    sin = math.sin
     for idx, (s, e) in enumerate(segments_s):
         i0 = max(0, int(s * sr))
         i1 = min(n, int(e * sr))
         if i1 <= i0:
             continue
-        t = np.arange(i1 - i0, dtype=np.float32) / float(sr)
-        f0 = f0_base + 22.0 * np.sin(2.0 * np.pi * (1.2 + idx * 0.15) * t)
-        phase = np.cumsum(2.0 * np.pi * f0 / float(sr))
-        wave_seg = 0.34 * np.sin(phase) + 0.14 * np.sin(2.0 * phase) + 0.06 * np.sin(3.0 * phase)
-        # Smooth 20ms attack/release envelope
-        env_n = min(int(sr * 0.02), len(wave_seg) // 4)
-        if env_n > 1:
-            ramp = np.linspace(0.0, 1.0, env_n, dtype=np.float32)
-            wave_seg[:env_n] *= ramp
-            wave_seg[-env_n:] *= ramp[::-1]
-        out[i0:i1] = wave_seg.astype(np.float32)
+        seg_len = i1 - i0
+        env_n = min(int(sr * 0.02), seg_len // 4)
+        mod_w = two_pi * (1.2 + idx * 0.15) * inv_sr
+        phase = 0.0
+        for k in range(seg_len):
+            f0 = f0_base + 22.0 * sin(mod_w * k)
+            phase += two_pi * f0 * inv_sr
+            val = 0.34 * sin(phase) + 0.14 * sin(2.0 * phase) + 0.06 * sin(3.0 * phase)
+            if env_n > 1:
+                if k < env_n:
+                    val *= k / float(env_n - 1)
+                elif k >= seg_len - env_n:
+                    val *= (seg_len - 1 - k) / float(env_n - 1)
+            out[i0 + k] = val
     return out
 
 
-def _samples_to_wav_bytes(samples: np.ndarray, sr: int = audio_dsp.SAMPLE_RATE) -> bytes:
+def _samples_to_wav_bytes(samples: array.array, sr: int = audio_dsp.SAMPLE_RATE) -> bytes:
     with tempfile.TemporaryDirectory(prefix="italk_wav_") as td:
         out_path = Path(td) / "out.wav"
         audio_dsp._write_wav16k(out_path, samples, sr)
@@ -141,10 +147,10 @@ def synthesize_speech_wav(
             else:
                 chunks_text = [clean_text]
 
-            all_arrays: list[np.ndarray] = []
+            all_arrays: list[array.array] = []
             sapi_ok = True
-            silence_gap = np.zeros(int(audio_dsp.SAMPLE_RATE * safe_pause_ms / 1000.0), dtype=np.float32)
-            lead_pad = np.zeros(int(audio_dsp.SAMPLE_RATE * 0.25), dtype=np.float32)
+            silence_gap = array.array("f", [0.0]) * int(audio_dsp.SAMPLE_RATE * safe_pause_ms / 1000.0)
+            lead_pad = array.array("f", [0.0]) * int(audio_dsp.SAMPLE_RATE * 0.25)
 
             for idx, part in enumerate(chunks_text):
                 raw_wav = td_path / f"seg_{idx}.wav"
@@ -161,7 +167,9 @@ def synthesize_speech_wav(
                     all_arrays.append(silence_gap)
             if sapi_ok and all_arrays:
                 all_arrays.append(lead_pad)
-                merged = np.concatenate(all_arrays)
+                merged = array.array("f")
+                for arr in all_arrays:
+                    merged.extend(arr)
                 return _samples_to_wav_bytes(merged), f"windows-sapi-{norm_lang}"
 
     # Deterministic cadence fallback (works on all OSes and when mode == 'cadence')

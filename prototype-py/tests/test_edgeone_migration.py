@@ -309,3 +309,38 @@ def test_admin_diagnostics_requires_valid_admin_token(isolated_db, monkeypatch):
         assert data["runtime"]["db_backend"] == "sqlite"
         assert data["runtime"]["clip_storage"] == "local"
         assert "diag-secret-token-12345678" not in json.dumps(data)
+
+
+# =========================================================================
+# 7. EdgeOne Python Cloud Function ASGI entry wrapper
+# =========================================================================
+
+
+def test_edgeone_python_entry_normalizes_stripped_and_unstripped_api_paths(isolated_db, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    entry_path = Path(__file__).resolve().parents[2] / "cloud-functions" / "api" / "[[default]].py"
+    spec = importlib.util.spec_from_file_location("edgeone_api_entry", entry_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    monkeypatch.setenv("ADMIN_TOKEN", "entry-diag-token-12345678")
+    monkeypatch.setenv("ITALK_DB_BACKEND", "sqlite")
+    monkeypatch.setenv("ITALK_CLIP_STORAGE", "local")
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: orig_client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+            **kw,
+        ),
+    )
+
+    with TestClient(mod.app) as client:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/health").status_code == 200
+        assert client.post("/api/admin/diagnostics", headers={"X-Admin-Token": "entry-diag-token-12345678"}).status_code == 200
+        assert client.post("/admin/diagnostics", headers={"X-Admin-Token": "entry-diag-token-12345678"}).status_code == 200

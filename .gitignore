@@ -11,3 +11,4 @@ prototype-py/.venv/
 .pytest_cache/
 dist/
 node_modules/
+cloud-functions/api/_italk_bundle.zip

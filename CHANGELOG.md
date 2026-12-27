@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+### Fixed（约 60s 客户端/链路断连丢失评分结果 + 长音频 ASR 回退超时叠加 · 2026-12-27）
+- **问题 1：约 61s 触发「网络或网关连接中断」，后端 85s 完成却无法在 App 显示结果**
+  - **根因（已更正）**：后端在 85s 成功落库，说明 EdgeOne 函数并未在 60s 被杀死；原 `edgeone.json` 的 `cloudFunctions.maxDuration: 120` 本来就是当前官方 schema 的合法写法（默认 30s、范围 10–120s）。60s 断连更可能来自**客户端/链路空闲超时**（iOS Safari / WebKit 在未显式设置超时时的 fetch/URLSession 默认请求超时约 60s），或中间网络设备；尚需用 `curl` 与真机 Safari 对照确认。`edgeone.json` 唯一无效字段是**根级** `overseasRegions`（当前 schema 应为 `cloudFunctions.regions.overseas`；根级字段会被忽略，而默认海外地域本来就是 `ap-singapore`）。此前把 60s 归因于 `maxDuration` 层级错误是不准确的，已撤回。无论 60s 来自 WebKit 还是链路，结果丢失的真正原因是：前端在 `Failed to fetch` 后只保留重试卡，而服务端的 successful response 没有可按 `attempt_id` 取回的副本。
+  - **修复**：
+    - `edgeone.json` 按 EdgeOne Makers 当前官方 schema 整理为 `cloudFunctions.maxDuration = 120` + `cloudFunctions.regions.overseas = ["ap-singapore"]`（旧 `cloudFunctions.python.maxDuration` / `overseasRegions` 仅作兼容映射并会产生弃用告警；根级 `overseasRegions` 非法）。后端 100s 预算与 120s 上限留 20s 余量。**此整理不声称“修复了 60s 断连”**；60s 断连由下方结果恢复链路兜底。
+    - 新增 `analysis_results` 表（本地 SQLite 幂等建表；EdgeOne PG 增量迁移 [migrations/005_analysis_results.sql](./migrations/005_analysis_results.sql)，并同步 `001_init_pg.sql`），按 `(attempt_id, kind)` 保存完整响应 JSON 与 `running/done/failed` 状态；`analysis_logs.error_msg` 存储上限放宽至 480。
+    - 新增 `GET /api/analysis/result?attempt_id=...&kind=warmup|practice`（活动会话鉴权、仅本人、`Cache-Control: no-store`），返回 `done(result)` / `running` / `failed(code,message)` / `none`；`running` 超过 `ITALK_ANALYSIS_TIMEOUT_S+30s` 判 `failed(STALE_RUNNING)`。
+    - 同一 `attempt_id + kind` 的重复 analyze 请求：已完成时幂等返回已存结果（`X-Analysis-Replay: 1`，不重复调用模型/不重复扣费）；有效运行中返回 `409 ANALYSIS_RUNNING`（`Retry-After: 3`）；失败/超时可正常重试。
+    - 前端 `app.js` 新增 `recoverAnalyzedResult()`：可重试失败且已等待 ≥25s（或 `ANALYSIS_RUNNING`）、非 429、非后端明确 504 时，保留等待遮罩并每 1.5s 轮询结果最长约 55s；取到 `done` 直接走正常成功渲染（热身奖励/实战反馈），失败/`none`/连续 3 次网络错误/登录失效才回退重试卡。重试卡新增 `ANALYSIS_RUNNING` 标题「AI 仍在后台生成，你的…已保留」。因此即使 iOS Safari 仍在 60s 断连，约 85s 写回的结果也会在轮询中被取回并正常展示。
+- **问题 2：最后一次 ASR 耗时 59.6s(+19.2s)，StepFun 为何失败**
+  - **日志拆解**：50.2s 实战录音，StepFun `ReadTimeout 38273ms`（读超时预算耗尽）→ 整段 OMNI 回退 `WriteTimeout 21312ms`（base64 请求体上传写超时）→ 完整性门触发停顿分片 OMNI 并发重试成功 `+19.2s`；ASR 合计 78.8s，加上 TEXT 3.8s、切片 2.2s、DB 227ms，总 85.0s。38.3s/21.3s 是超时等待，不是模型计算；同链路 22:41/22:32 warmup 用 StepFun 2.8s/3.2s 成功（38KB，ttfb 1346ms），说明 StepFun 密钥/协议/服务当时整体可用。两个不同上游在短时间内分别卡在读/写阶段，**更可能是当时函数出网/上传链路拥塞或慢速**（OMNI `WriteTimeout` 明确指向请求体写入未完成）；在补充 `net` 分阶段前无法进一步区分网络、出网带宽与服务端背压，因此不把原因说死。确定的是：整段回退策略把一次 50s 音频重复上传两次，放大了等待。
+  - **修复**（[ai_clients.py](./prototype-py/app/ai_clients.py)、[evaluator.py](./prototype-py/app/evaluator.py) 路径复用既有 Layer 3）：
+    - StepFun 单次尝试加**总预算** `ITALK_STEPFUN_TOTAL_TIMEOUT_S=30`（`asyncio.wait_for` 包住 connect+上传+推理），不再让分阶段超时叠加到近 40s。
+    - 实战路径音频 > `ITALK_OMNI_FULL_FALLBACK_MAX_S=34s` 且 StepFun 失败时，**跳过整段 OMNI base64 上传**，直接由既有停顿分片并发 OMNI 重试（2~4 段、并发 3、MP3 帧边界零重编码/WAV 纯 Python 切片）；短音频仍保留整段 OMNI + `vocal_diag` 回退。长音频跳过整段 OMNI 时 `vocal_diag` 缺失，`rule_vocal` 改用本地 DSP 物理特征锚定。
+    - 分片 OMNI 单次调用也加总预算 `ITALK_OMNI_CHUNK_TOTAL_TIMEOUT_S=30`，并接入 `_PhaseTimer`/`net` 诊断；失败 chunk 的 `error_type/耗时` 汇总写入 `asr_meta.retry_failed_chunks` 与 `analysis_logs.error_msg`。
+    - 修正常量输入不一致：`transcribe_and_listen` 新增 `duration_hint_s`（与 `split_wav_on_pauses` 使用同一 `acoustics.duration_ms`）；若时长源仍不一致导致单 chunk，`_force_bisect_audio()` 在真实音频中点强制二分，**绝不把长音频 `skip_full_omni` 退化成整段 `transcribe_chunk_omni`**；`skip_full_omni` 且空转写时强制命中分片重试（即使 VAD 有效语音 <3s）。修正整段 OMNI 回退中 MP3 的 `input_audio.format`（原硬编码 `"wav"`，现为 `am["format"]`）；`engine_used` 保持 `"fallback"` 以免 StepFun 超时污染 OMNI 延迟校准。
+    - 失败诊断补充 `tcp/tls/up/ttfb/rd` 分阶段；`_PhaseTimer.finalize_open()` 在超时/取消时关闭未完成 span（因此能看出 OMNI 是上传卡住而非等响应）；`/admin` 日志显示前 240 字符并提供完整 `error_msg` tooltip。
+    - `.env.example` / 用户系统 SSOT 增加 `ITALK_STEPFUN_TOTAL_TIMEOUT_S`、`ITALK_OMNI_FULL_FALLBACK_MAX_S` 与 `ITALK_OMNI_CHUNK_TOTAL_TIMEOUT_S`。
+- **Verified**：
+  - `cd prototype-py && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q`：**`80 passed, 1 warning in 19.62s`**（无 skip/xfail）。新增/更新覆盖：结果恢复端点与 owner 隔离、`done` 重放、`409 ANALYSIS_RUNNING`、过期 running、超时标记 `TIMEOUT_504`、PG `analysis_results` 往返/不覆盖 done；StepFun 长/短音频回退分流、总预算、失败 net 诊断、`_PhaseTimer.finalize_open`；分片 OMNI 总预算与 net；MP3 整段 OMNI 格式；`skip_full_omni` 强制分片与单 chunk 强制二分；`edgeone.json` 当前 schema；attempt 重复提交断言改为幂等重放。
+  - `node --check prototype-py/app/static/app.js`、`admin.js` 与 `json.load(edgeone.json)` 通过；用官方 `@edgeone/makers@1.0.5` 的 `validateConfig` 校验 `edgeone.json` 返回 `{success:true}`（`cloudFunctions.maxDuration=120` + `regions.overseas=["ap-singapore"]`，无弃用/冲突）；`npm run build` 重建 `dist/` 与 `cloud-functions/api/_italk_bundle_data.py`。
+  - **待上线验证**：重新部署（含结果恢复代码与当前 schema 的 `edgeone.json`）；在 EdgeOne PostgreSQL SQL Editor 执行 `migrations/005_analysis_results.sql`；用 `curl` 与手机 Safari 对照一条 >60s 的真实分析（判断 60s 断连是客户端/链路还是平台）；真实断网/杀客户端确认 `GET /api/analysis/result` 能取回 `done` 且重试返回 `X-Analysis-Replay: 1`；核对 `/admin` 日志中 `SF失败(...)` 是否带 `up/ttfb/rd`。真实浏览器断网恢复 UI、真实 504 UI 未在仓库自动化/本轮浏览器实测内，保持待补。
+
 ### Added（端到端 MP3 压缩上传 + 纯 Python 帧精确 MP3 切片 · 体积缩小约 8 倍）
 - **浏览器端 16kHz 32kbps CBR 单声道 MP3 编码 + 无损 PCM DSP（[lamejs.min.js](prototype-py/app/static/vendor/lamejs.min.js)、[index.html](prototype-py/app/static/index.html)、[app.js](prototype-py/app/static/app.js)）**：
   - 引入自托管 `@breezystack/lamejs` v1.2.7（`165KB` 原始 / `58KB` gzipped，零 CDN 依赖）。

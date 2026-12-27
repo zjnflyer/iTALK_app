@@ -530,6 +530,27 @@ def _align_chunked_transcript(
     return full_transcript, merged_raw_segs, aligned_sentences
 
 
+def _force_bisect_audio(audio_path: Path, out_dir: Path) -> list[dict[str, Any]]:
+    """Defensive fallback when the duration source disagrees with pause splitting.
+
+    If StepFun failed on a long recording, we must never fall back to another
+    full-file OMNI upload; a single-chunk split is therefore bisected at the
+    real audio midpoint (MP3 frames / WAV PCM, zero re-encode for MP3).
+    """
+    total_ms = int(audio_dsp.get_audio_duration_ms(audio_path))
+    if total_ms <= 2000:
+        return [{"path": audio_path, "start_ms": 0, "end_ms": total_ms}]
+    mid_ms = total_ms // 2
+    ext = ".mp3" if audio_dsp.detect_audio_format(audio_path) == "mp3" else ".wav"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    chunks: list[dict[str, Any]] = []
+    for idx, (s_ms, e_ms) in enumerate(((0, mid_ms), (mid_ms, total_ms))):
+        out_path = out_dir / f"forced_chunk_{idx:02d}{ext}"
+        audio_dsp.slice_audio_clip(audio_path, s_ms, e_ms, out_path)
+        chunks.append({"path": out_path, "start_ms": s_ms, "end_ms": e_ms})
+    return chunks
+
+
 def _guard_degraded_slice_bounds(
     raw_start_ms: int,
     raw_end_ms: int,
@@ -950,6 +971,7 @@ async def evaluate_practice(
         wav_path,
         context_hint=context_hint,
         need_vocal_diag=True,
+        duration_hint_s=duration_ms / 1000.0,
     )
     asr_ms = int(round((time.perf_counter() - t_asr) * 1000))
     asr_retry_ms = 0
@@ -965,6 +987,16 @@ async def evaluate_practice(
         timestamp_source=asr_res.get("timestamp_source") or "none",
     )
     quality = check_asr_completeness(transcript, sentences, acoustics, asr_meta)
+    if (
+        asr_meta.get("skip_full_omni")
+        and not str(transcript or "").strip()
+        and not quality["needs_retry"]
+    ):
+        # StepFun failed on a long recording: never accept a silent empty
+        # transcript without trying the pause-aligned chunked rescue, even if
+        # VAD reports very short effective speech.
+        quality["needs_retry"] = True
+        quality["reasons"].append("stepfun_failed_empty_transcript")
     asr_meta["initial_check"] = quality
     asr_meta["retried"] = False
     asr_meta["retry_mode"] = None
@@ -983,6 +1015,10 @@ async def evaluate_practice(
                 max_chunk_s=34.0,
                 acoustics=acoustics,
             )
+            if asr_meta.get("skip_full_omni") and len(chunks) <= 1 and duration_ms > 4000:
+                # Never let a duration-source mismatch turn the long-audio
+                # fallback back into a full-file OMNI upload.
+                chunks = _force_bisect_audio(wav_path, Path(retry_td))
             asr_meta["chunks_count"] = len(chunks)
             if len(chunks) > 1:
                 asr_meta["retry_mode"] = "chunked_omni"
@@ -991,6 +1027,17 @@ async def evaluate_practice(
                     context_hint=context_hint,
                     max_concurrency=3,
                 )
+                failed_chunks = [
+                    f"#{idx + 1} {c.get('error_type') or 'error'} {int(c.get('latency_ms') or 0)}ms"
+                    for idx, c in enumerate(chunk_results)
+                    if c.get("finish_reason") == "error" or c.get("error")
+                ]
+                asr_meta["retry_chunks_count"] = len(chunk_results)
+                asr_meta["retry_failed_chunks"] = failed_chunks[:4]
+                if failed_chunks:
+                    prior_diag = str(asr_meta.get("diag_line") or "")
+                    suffix = " | 分片失败:" + ", ".join(failed_chunks[:4])
+                    asr_meta["diag_line"] = (prior_diag + suffix)[:480]
                 r_transcript, _r_raw, r_sentences = _align_chunked_transcript(chunk_results)
                 chunk_finishes = [str(c.get("finish_reason") or "") for c in chunk_results]
                 retry_finish = "length" if "length" in chunk_finishes else (chunk_finishes[0] if chunk_finishes else "")

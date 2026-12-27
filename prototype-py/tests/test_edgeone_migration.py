@@ -127,6 +127,24 @@ def test_pg_client_rpc_and_health_check(monkeypatch):
     assert calls[0][2]["authorization"] == "Bearer sk_test_123"
 
 
+def test_edgeone_json_uses_current_max_duration_and_regions_schema():
+    """Pin the current Makers schema: top-level maxDuration + regions.overseas.
+
+    Legacy cloudFunctions.python.maxDuration / cloudFunctions.overseasRegions are
+    still mapped by the CLI but emit deprecation warnings; root-level
+    overseasRegions is invalid and silently ignored.
+    """
+    from pathlib import Path
+
+    cfg = json.loads((Path(__file__).resolve().parents[2] / "edgeone.json").read_text())
+    cf = cfg["cloudFunctions"]
+    assert cf["maxDuration"] == 120
+    assert cf["regions"]["overseas"] == ["ap-singapore"]
+    assert "python" not in cf  # legacy nested runtime config is deprecated
+    assert "overseasRegions" not in cf
+    assert "overseasRegions" not in cfg
+
+
 # =========================================================================
 # 3. pg_auth / pg_llm_guard / pg_db backend delegation smoke tests
 # =========================================================================
@@ -202,6 +220,78 @@ def test_pg_db_owns_clip_and_profile(monkeypatch):
 
     monkeypatch.setattr(pg_client, "select", lambda table, params=None, single=False: [])
     assert db.user_owns_clip("u2", "hi_abc.wav") is False
+
+
+def test_pg_analysis_result_roundtrip_and_failed_guard(monkeypatch):
+    """PG backend stores/replays results and never overwrites a done row with failed."""
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_x")
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def fake_upsert(table, row, on_conflict, **_kwargs):
+        assert table == "analysis_results"
+        assert on_conflict == "attempt_id,kind"
+        rows[(row["attempt_id"], row["kind"])] = dict(row)
+
+    def fake_select(table, params=None, single=False):
+        assert table == "analysis_results"
+        aid = str((params or {}).get("attempt_id", "")).replace("eq.", "")
+        kind = str((params or {}).get("kind", "")).replace("eq.", "")
+        uid = str((params or {}).get("user_id", "")).replace("eq.", "")
+        row = rows.get((aid, kind))
+        if not row or (uid and row.get("user_id") != uid):
+            return None
+        return {
+            k: row.get(k)
+            for k in ("status", "result_json", "error_code", "error_msg", "updated_at")
+        }
+
+    def fake_update(table, values, filters, **_kwargs):
+        assert table == "analysis_results"
+        aid = str(filters["attempt_id"]).replace("eq.", "")
+        kind = str(filters["kind"]).replace("eq.", "")
+        uid = str(filters.get("user_id", "")).replace("eq.", "")
+        row = rows.get((aid, kind))
+        if row is None or (uid and row.get("user_id") != uid):
+            return
+        if filters.get("status") == "neq.done" and row.get("status") == "done":
+            return
+        row.update(values)
+
+    monkeypatch.setattr(pg_client, "upsert", fake_upsert)
+    monkeypatch.setattr(pg_client, "select", fake_select)
+    monkeypatch.setattr(pg_client, "update", fake_update)
+    deleted: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        pg_client,
+        "delete",
+        lambda table, filters, **_kwargs: deleted.append({"table": table, "filters": filters}),
+    )
+
+    db.mark_analysis_result_running("attempt-pg", "practice", "u1")
+    running = db.get_analysis_result("attempt-pg", "practice", "u1")
+    assert running["status"] == "running"
+    assert running["result"] is None
+
+    db.save_analysis_result("attempt-pg", "practice", "u1", {"ok": True, "score": 88})
+    done = db.get_analysis_result("attempt-pg", "practice", "u1")
+    assert done["status"] == "done"
+    assert done["result"] == {"ok": True, "score": 88}
+    assert any(
+        d["table"] == "analysis_results"
+        and str((d["filters"] or {}).get("updated_at", "")).startswith("lt.")
+        for d in deleted
+    )
+
+    # Failed update must not clobber a completed result.
+    db.mark_analysis_result_failed("attempt-pg", "practice", "u1", "X", "boom")
+    still_done = db.get_analysis_result("attempt-pg", "practice", "u1")
+    assert still_done["status"] == "done"
+    assert still_done["result"] == {"ok": True, "score": 88}
+
+    # Wrong owner sees nothing.
+    assert db.get_analysis_result("attempt-pg", "practice", "u2") is None
 
 
 # =========================================================================
@@ -458,6 +548,426 @@ def test_admin_asr_switch_and_stepfun_json_format(isolated_db, monkeypatch, tmp_
     assert out["transcript"] == "测试录音，嗯，你好。"
     assert out["asr_meta"]["used_dedicated_asr"] is True
     assert seen == [("stepfun", "json")]
+
+
+def test_stepfun_long_audio_skip_full_omni_and_short_audio_keeps_fallback(
+    isolated_db, monkeypatch, tmp_path
+):
+    """StepFun failure behavior is duration-aware.
+
+    - Long practice audio (> ITALK_OMNI_FULL_FALLBACK_MAX_S): skip the full-file
+      OMNI base64 upload (the same large payload that just stalled) and let the
+      evaluator's pause-aligned chunked OMNI retry recover it.
+    - Short audio: keep the existing whole-file OMNI fallback with vocal diag.
+    """
+    import asyncio
+    import dataclasses
+    import json
+    import wave
+
+    from app import ai_clients
+
+    monkeypatch.setattr(ai_clients.ms, "asr", dataclasses.replace(ai_clients.ms.asr, api_key="sf-key"))
+    monkeypatch.setattr(ai_clients.ms, "omni", dataclasses.replace(ai_clients.ms.omni, api_key="omni-key"))
+    monkeypatch.setattr(ai_clients, "resolve_asr_engine", lambda: "stepfun")
+    monkeypatch.setenv("ITALK_OMNI_VOCAL_DIAG", "0")
+    monkeypatch.setenv("ITALK_STEPFUN_TOTAL_TIMEOUT_S", "30")
+    monkeypatch.setenv("ITALK_OMNI_FULL_FALLBACK_MAX_S", "34")
+
+    wav_path = tmp_path / "audio.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 16000)
+
+    real_audio_meta = ai_clients._audio_meta
+    duration_box = {"value": 50.2}
+
+    def fake_audio_meta(path):
+        meta = real_audio_meta(path)
+        meta["duration_s"] = duration_box["value"]
+        return meta
+
+    monkeypatch.setattr(ai_clients, "_audio_meta", fake_audio_meta)
+
+    calls: list[str] = []
+
+    class _FakeAsyncClient:
+        async def post(self, url, **kwargs):
+            del kwargs
+            calls.append(str(url))
+            req = httpx.Request("POST", url)
+            if "/audio/transcriptions" in url:
+                raise httpx.ReadTimeout("timed out", request=req)
+            raise AssertionError("full OMNI upload must be skipped for long practice audio")
+
+    monkeypatch.setattr(ai_clients, "_get_async_client", lambda: _FakeAsyncClient())
+    long_out = asyncio.run(
+        ai_clients.transcribe_and_listen(
+            wav_path, context_hint="M09 practice", need_vocal_diag=True
+        )
+    )
+    assert len(calls) == 1 and "/audio/transcriptions" in calls[0]
+    assert long_out["transcript"] == ""
+    assert long_out["engine"] == "fallback"
+    meta = long_out["asr_meta"]
+    assert meta["used_dedicated_asr"] is False
+    assert meta["stepfun_failed"] is True
+    assert meta["skip_full_omni"] is True
+    assert "ReadTimeout" in meta["diag_line"]
+    assert "直接分片OMNI" in meta["diag_line"]
+    assert "tcp" in meta["diag_line"] and "up" in meta["diag_line"] and "rd" in meta["diag_line"]
+    assert "stepfun_net" in meta
+
+    # Short audio keeps the legacy whole-file OMNI fallback.
+    duration_box["value"] = 20.0
+    calls.clear()
+    omni_content = json.dumps(
+        {
+            "transcript": "测试转写，嗯，保留填充词。",
+            "segments": ["测试转写，嗯，保留填充词。"],
+            "vocal_diag": {"tone_energy_score": 79, "sincerity_note": "声音自然"},
+        },
+        ensure_ascii=False,
+    )
+
+    class _FakeFallbackClient:
+        async def post(self, url, **kwargs):
+            del kwargs
+            calls.append(str(url))
+            req = httpx.Request("POST", url)
+            if "/audio/transcriptions" in url:
+                raise httpx.ReadTimeout("timed out", request=req)
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {"message": {"content": omni_content}, "finish_reason": "stop"}
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+                },
+                request=req,
+            )
+
+    monkeypatch.setattr(ai_clients, "_get_async_client", lambda: _FakeFallbackClient())
+    short_out = asyncio.run(
+        ai_clients.transcribe_and_listen(
+            wav_path, context_hint="M09 practice", need_vocal_diag=True
+        )
+    )
+    assert any("/audio/transcriptions" in c for c in calls)
+    assert any("/chat/completions" in c for c in calls)
+    assert short_out["asr_meta"]["skip_full_omni"] is False
+    assert "回退OMNI" in short_out["asr_meta"]["diag_line"]
+    assert short_out["transcript"] == "测试转写，嗯，保留填充词。"
+    assert short_out["vocal_diag"]["tone_energy_score"] == 79
+
+
+def test_stepfun_total_timeout_caps_slow_attempt(isolated_db, monkeypatch, tmp_path):
+    """A slow/hanging StepFun attempt is bounded by the overall budget, not phase timeouts."""
+    import asyncio
+    import dataclasses
+    import time
+    import wave
+
+    from app import ai_clients
+
+    monkeypatch.setattr(ai_clients.ms, "asr", dataclasses.replace(ai_clients.ms.asr, api_key="sf-key"))
+    monkeypatch.setattr(ai_clients.ms, "omni", dataclasses.replace(ai_clients.ms.omni, api_key="omni-key"))
+    monkeypatch.setattr(ai_clients, "resolve_asr_engine", lambda: "stepfun")
+    monkeypatch.setenv("ITALK_STEPFUN_TOTAL_TIMEOUT_S", "0.05")
+    monkeypatch.setenv("ITALK_OMNI_FULL_FALLBACK_MAX_S", "34")
+
+    wav_path = tmp_path / "slow.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 16000)
+
+    real_audio_meta = ai_clients._audio_meta
+
+    def fake_audio_meta(path):
+        meta = real_audio_meta(path)
+        meta["duration_s"] = 50.2
+        return meta
+
+    monkeypatch.setattr(ai_clients, "_audio_meta", fake_audio_meta)
+
+    class _SlowClient:
+        async def post(self, url, **kwargs):
+            del url, kwargs
+            await asyncio.sleep(1.0)
+            raise AssertionError("wait_for should cancel the slow StepFun call")
+
+    monkeypatch.setattr(ai_clients, "_get_async_client", lambda: _SlowClient())
+    started = time.perf_counter()
+    out = asyncio.run(
+        ai_clients.transcribe_and_listen(
+            wav_path, context_hint="M09 practice", need_vocal_diag=True
+        )
+    )
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5
+    assert out["asr_meta"]["stepfun_failed"] is True
+    assert out["asr_meta"]["skip_full_omni"] is True
+    assert "Timeout" in out["asr_meta"]["stepfun_error"]
+    assert "直接分片OMNI" in out["asr_meta"]["diag_line"]
+
+
+def test_omni_chunk_total_timeout_and_net_diagnostics(isolated_db, monkeypatch, tmp_path):
+    """Chunked OMNI calls have their own total budget and failure phase diagnostics."""
+    import asyncio
+    import dataclasses
+    import time
+    import wave
+
+    from app import ai_clients
+
+    monkeypatch.setattr(ai_clients.ms, "omni", dataclasses.replace(ai_clients.ms.omni, api_key="omni-key"))
+    monkeypatch.setenv("ITALK_OMNI_CHUNK_TOTAL_TIMEOUT_S", "0.05")
+
+    wav_path = tmp_path / "chunk.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * 16000)
+
+    captured: list[dict[str, Any]] = []
+
+    class _SlowChunkClient:
+        async def post(self, url, **kwargs):
+            captured.append({"url": str(url), **kwargs})
+            trace = (kwargs.get("extensions") or {}).get("trace")
+            if trace:
+                await trace("http.send_request_body.started", {})
+            await asyncio.sleep(1.0)
+            raise AssertionError("wait_for should cancel the slow chunk call")
+
+    monkeypatch.setattr(ai_clients, "_get_async_client", lambda: _SlowChunkClient())
+    started = time.perf_counter()
+    out = asyncio.run(
+        ai_clients.transcribe_chunk_omni(
+            wav_path, context_hint="M09", chunk_index=1, chunk_total=2
+        )
+    )
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5
+    assert out["finish_reason"] == "error"
+    assert out["transcript"] == ""
+    assert "Timeout" in str(out["error_type"])
+    assert "net" in out and out["net"]["upload_ms"] >= 20
+    assert len(captured) == 1
+    assert isinstance(captured[0]["content"], bytes)
+    assert isinstance(captured[0]["timeout"], httpx.Timeout)
+
+
+def test_mp3_omni_fallback_uses_mp3_format(monkeypatch, tmp_path, isolated_db):
+    """Full-file OMNI fallback must send format='mp3' with an audio/mpeg data URI."""
+    import asyncio
+    import dataclasses
+    import json
+
+    from app import ai_clients
+
+    monkeypatch.setattr(ai_clients.ms, "asr", dataclasses.replace(ai_clients.ms.asr, api_key="sf-key"))
+    monkeypatch.setattr(ai_clients.ms, "omni", dataclasses.replace(ai_clients.ms.omni, api_key="omni-key"))
+    monkeypatch.setattr(ai_clients, "resolve_asr_engine", lambda: "stepfun")
+    monkeypatch.setenv("ITALK_OMNI_VOCAL_DIAG", "0")
+
+    # 100 valid MPEG-2 Layer III 16kHz 32kbps mono CBR frames = 3.6s
+    frame = bytes([0xFF, 0xF3, 0x48, 0xC4]) + (b"\x00" * 140)
+    mp3_path = tmp_path / "sample.mp3"
+    mp3_path.write_bytes(frame * 100)
+
+    requests: list[dict[str, Any]] = []
+    omni_content = json.dumps(
+        {"transcript": "测试 MP3 转写。", "segments": ["测试 MP3 转写。"]},
+        ensure_ascii=False,
+    )
+
+    class _FakeClient:
+        async def post(self, url, **kwargs):
+            req = httpx.Request("POST", url)
+            if "/audio/transcriptions" in url:
+                requests.append({"kind": "stepfun", "url": str(url)})
+                raise httpx.ReadTimeout("timed out", request=req)
+            requests.append({"kind": "omni", "url": str(url)})
+            body = json.loads(kwargs["content"].decode("utf-8"))
+            requests[-1]["audio"] = body["messages"][0]["content"][0]["input_audio"]
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [
+                        {"message": {"content": omni_content}, "finish_reason": "stop"}
+                    ],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+                },
+                request=req,
+            )
+
+    monkeypatch.setattr(ai_clients, "_get_async_client", lambda: _FakeClient())
+    out = asyncio.run(
+        ai_clients.transcribe_and_listen(
+            mp3_path, context_hint="M09", need_vocal_diag=True, duration_hint_s=3.6
+        )
+    )
+    assert out["transcript"] == "测试 MP3 转写。"
+    omni_req = next(r for r in requests if r["kind"] == "omni")
+    assert omni_req["audio"]["format"] == "mp3"
+    assert omni_req["audio"]["data"].startswith("data:audio/mpeg;base64,")
+
+
+def test_long_stepfun_failure_forces_chunked_retry_even_with_low_speech(
+    isolated_db, monkeypatch, tmp_path
+):
+    """P0 guard: skip_full_omni must never degrade into a full-file OMNI retry.
+
+    - A 50s recording with <3s effective speech would normally pass the
+      completeness gate with an empty transcript; StepFun failure must force
+      the pause-aligned chunked rescue instead of silently returning empty.
+    - If the duration source ever disagrees with split_wav_on_pauses and yields
+      one chunk, the evaluator bisects at the real file midpoint and still calls
+      chunked OMNI (never transcribe_chunk_omni on the full file).
+    """
+    import asyncio
+    import wave
+
+    from app import ai_clients, audio_dsp, db, evaluator
+
+    wav_path = tmp_path / "long_50s.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * (16000 * 50))
+
+    acoustics = {
+        "duration_ms": 50000,
+        "effective_speech_ms": 1000,
+        "first_speech_latency_ms": 0,
+        "speech_segments": [[0, 1000]],
+        "silence_segments": [[1000, 50000]],
+        "pause_gaps": [[1000, 50000]],
+        "valid_pause_count": 0,
+        "valid_pause_ratio": 0.0,
+        "f0_median_hz": 0.0,
+        "f0_iqr_hz": 0.0,
+        "f0_first_15s_ratio": 1.0,
+        "pitch_variation_level": "balanced",
+        "rms_cv": 0.0,
+    }
+
+    async def fake_initial(*_args, **_kwargs):
+        return {
+            "engine": "fallback",
+            "timestamp_source": "none",
+            "transcript": "",
+            "raw_segments": [],
+            "vocal_diag": {},
+            "asr_meta": {
+                "used_dedicated_asr": False,
+                "finish_reason": "",
+                "stepfun_failed": True,
+                "skip_full_omni": True,
+                "diag_line": "SF失败(ReadTimeout 30000ms; net —)→直接分片OMNI",
+            },
+        }
+
+    chunk_calls: list[int] = []
+
+    async def fake_chunked(chunk_list, **_kwargs):
+        chunk_calls.append(len(chunk_list))
+        return [
+            {
+                "start_ms": ch["start_ms"],
+                "end_ms": ch["end_ms"],
+                "path": ch["path"],
+                "transcript": "这是一段用于验证分片回退的转写内容。",
+                "segments": [{"text": "这是一段用于验证分片回退的转写内容。"}],
+                "finish_reason": "stop",
+                "usage": {},
+            }
+            for ch in chunk_list
+        ]
+
+    async def fake_text(*, system_prompt, user_payload, max_tokens=2200):
+        del system_prompt, max_tokens
+        sents = user_payload["sentences"]
+        return {
+            "scores": {"fluency": 82, "structure": 84, "presence": 83, "vocal_energy": 80},
+            "overall_summary": "结构清晰。",
+            "pre_apology_alert": {"triggered": False, "sentence_id": None, "phrase": "", "feedback": ""},
+            "structure_check": {
+                "bluf_first_10s": True,
+                "covered_parts": ["Past", "Present", "Future"],
+                "missing_parts": [],
+                "comment": "完整",
+            },
+            "special_mode_check": {"passed": True, "note": "通过"},
+            "clips": {
+                "highlight": {"sentence_ids": [sents[0]["id"]], "reason": "开场具体"},
+                "improve": {
+                    "sentence_ids": [sents[-1]["id"]],
+                    "reason": "可更聚焦",
+                    "issue": "铺垫略长",
+                    "rewrite_demo": "先说结论。",
+                },
+            },
+        }
+
+    async def forbidden_full_chunk(*_args, **_kwargs):
+        raise AssertionError("skip_full_omni must never call transcribe_chunk_omni on the full file")
+
+    monkeypatch.setattr(ai_clients, "transcribe_and_listen", fake_initial)
+    monkeypatch.setattr(ai_clients, "transcribe_wav_chunked_omni", fake_chunked)
+    monkeypatch.setattr(ai_clients, "transcribe_chunk_omni", forbidden_full_chunk)
+    monkeypatch.setattr(ai_clients, "chat_text_json", fake_text)
+    # Force the duration-source mismatch: the pause splitter returns one chunk.
+    monkeypatch.setattr(
+        audio_dsp,
+        "split_wav_on_pauses",
+        lambda *a, **k: [{"path": wav_path, "start_ms": 0, "end_ms": 50000}],
+    )
+
+    res = asyncio.run(
+        evaluator.evaluate_practice(
+            wav_path=wav_path,
+            practice_type="M09",
+            payload={"code": "M09", "name": "先热爱后姓名", "title": "测试"},
+            events={},
+            user_id=db.TEST_SANDBOX_USER_ID,
+            precomputed_acoustics=acoustics,
+        )
+    )
+    assert chunk_calls == [2]
+    meta = res["rule_diagnostics"]["asr_meta"]
+    assert meta["retry_mode"] == "chunked_omni"
+    assert meta["chunks_count"] == 2
+    assert meta["retry_accepted"] is True
+    assert "stepfun_failed_empty_transcript" in meta["initial_check"]["reasons"]
+    assert res["acoustic_summary"]["asr_engine"] == "fallback + retry:chunked_omni"
+
+
+def test_phase_timer_finalize_open_records_inflight_span():
+    """Failure diagnostics must include spans that never emitted a .complete event."""
+    import asyncio
+
+    from app import ai_clients
+
+    timer = ai_clients._PhaseTimer(1024)
+
+    async def scenario():
+        await timer.trace("http.send_request_body.started", {})
+        await asyncio.sleep(0.03)
+        timer.finalize_open()
+        return timer.summary(30)
+
+    summary = asyncio.run(scenario())
+    assert summary["upload_ms"] >= 20
+    assert summary["total_ms"] == 30
 
 
 # =========================================================================

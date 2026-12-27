@@ -11,7 +11,7 @@ import tempfile
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -668,6 +668,80 @@ def _parse_json_form(raw: str | None, default: Any) -> Any:
         return default
 
 
+def _analysis_result_is_fresh(row: dict[str, Any] | None) -> bool:
+    """A ``running`` marker is trustworthy only within the backend budget (+ grace)."""
+    if not row or str(row.get("status") or "") != "running":
+        return False
+    raw = str(row.get("updated_at") or "").strip()
+    if not raw:
+        return False
+    try:
+        updated = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if updated.tzinfo is not None:
+        updated = updated.astimezone(timezone.utc).replace(tzinfo=None)
+    age_s = (datetime.now(timezone.utc).replace(tzinfo=None) - updated).total_seconds()
+    return age_s <= _analysis_timeout_s() + 30.0
+
+
+def _prior_analysis_or_raise(
+    attempt_id: str | None,
+    kind: str,
+    user_id: str,
+    *,
+    enforce_attempt: bool,
+) -> dict[str, Any] | None:
+    """Return a stored result on idempotent replay; reject a still-running duplicate."""
+    if not attempt_id or not enforce_attempt:
+        return None
+    prior = db.get_analysis_result(attempt_id, kind, user_id)
+    if not prior:
+        return None
+    if str(prior.get("status") or "") == "done" and prior.get("result") is not None:
+        return prior["result"]
+    if str(prior.get("status") or "") == "running" and _analysis_result_is_fresh(prior):
+        raise ApiError(
+            "本次分析仍在后台生成，请稍候，结果会自动取回。",
+            409,
+            "ANALYSIS_RUNNING",
+            retry_after=3,
+        )
+    return None
+
+
+@app.get("/api/analysis/result")
+async def get_analysis_result(
+    attempt_id: str,
+    kind: str = "practice",
+    user_id: str = Depends(_require_active_user_id),
+):
+    """Recover a completed analysis after a gateway/network drop (owner-only, no-store)."""
+    kind_norm = str(kind or "").strip().lower()
+    if kind_norm not in ("warmup", "practice"):
+        raise ApiError("不支持的分析类型。", 400, "INVALID_ANALYSIS_KIND")
+    row = db.get_analysis_result(attempt_id, kind_norm, user_id)
+    if not row:
+        return JSONResponse({"status": "none"}, headers={"Cache-Control": "no-store"})
+    status = str(row.get("status") or "running")
+    if status == "done":
+        if row.get("result") is None:
+            payload = {"status": "failed", "code": "RESULT_MISSING"}
+        else:
+            payload = {"status": "done", "result": row["result"]}
+    elif status == "failed":
+        payload = {
+            "status": "failed",
+            "code": row.get("error_code") or "ANALYSIS_FAILED",
+            "message": row.get("error_msg") or "",
+        }
+    elif _analysis_result_is_fresh(row):
+        payload = {"status": "running"}
+    else:
+        payload = {"status": "failed", "code": "STALE_RUNNING"}
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/warmup/analyze")
 async def analyze_warmup(
     request: Request,
@@ -686,15 +760,28 @@ async def analyze_warmup(
     enforce_attempt = not (
         llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
     )
+    replayed = _prior_analysis_or_raise(
+        attempt_id, "warmup", user_id, enforce_attempt=enforce_attempt
+    )
     trace_id = obs_log.new_trace_id()
     response.headers["X-Trace-Id"] = trace_id
     t0 = time.perf_counter()
     tok = obs_log.set_trace_id(trace_id)
 
+    if replayed is not None:
+        obs_log.reset_trace_id(tok)
+        response.headers["X-Analysis-Replay"] = "1"
+        return replayed
+
+    run_marker = {"started": False}
+
     async def _run_warmup() -> dict[str, Any]:
         async with llm_guard.analysis_guard(
             user_id, attempt_id, "warmup", enforce_attempt=enforce_attempt
         ):
+            if attempt_id:
+                db.mark_analysis_result_running(attempt_id, "warmup", user_id)
+                run_marker["started"] = True
             with tempfile.TemporaryDirectory(prefix="italk_warmup_") as td:
                 wav_path = await _save_upload_and_transcode(audio, Path(td))
                 return await evaluator.evaluate_warmup(
@@ -708,9 +795,16 @@ async def analyze_warmup(
                 )
 
     try:
-        return await asyncio.wait_for(_run_warmup(), timeout=_analysis_timeout_s())
+        result = await asyncio.wait_for(_run_warmup(), timeout=_analysis_timeout_s())
+        if attempt_id and run_marker["started"]:
+            db.save_analysis_result(attempt_id, "warmup", user_id, result)
+        return result
     except asyncio.TimeoutError:
         total_ms = int(round((time.perf_counter() - t0) * 1000))
+        if attempt_id and run_marker["started"]:
+            db.mark_analysis_result_failed(
+                attempt_id, "warmup", user_id, "TIMEOUT_504", f"Exceeded {_analysis_timeout_s()}s"
+            )
         obs_log.log_event(
             "analysis_timeout",
             level="error",
@@ -739,6 +833,10 @@ async def analyze_warmup(
             headers={"X-Trace-Id": trace_id},
         ) from None
     except Exception as exc:
+        if attempt_id and run_marker["started"]:
+            db.mark_analysis_result_failed(
+                attempt_id, "warmup", user_id, type(exc).__name__, str(exc)[:240]
+            )
         if isinstance(exc, (ApiError, HTTPException)):
             raise
         total_ms = int(round((time.perf_counter() - t0) * 1000))
@@ -793,15 +891,28 @@ async def analyze_practice(
     enforce_attempt = not (
         llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
     )
+    replayed = _prior_analysis_or_raise(
+        attempt_id, "practice", user_id, enforce_attempt=enforce_attempt
+    )
     trace_id = obs_log.new_trace_id()
     response.headers["X-Trace-Id"] = trace_id
     t0 = time.perf_counter()
     tok = obs_log.set_trace_id(trace_id)
 
+    if replayed is not None:
+        obs_log.reset_trace_id(tok)
+        response.headers["X-Analysis-Replay"] = "1"
+        return replayed
+
+    run_marker = {"started": False}
+
     async def _run_practice() -> dict[str, Any]:
         async with llm_guard.analysis_guard(
             user_id, attempt_id, "practice", enforce_attempt=enforce_attempt
         ):
+            if attempt_id:
+                db.mark_analysis_result_running(attempt_id, "practice", user_id)
+                run_marker["started"] = True
             with tempfile.TemporaryDirectory(prefix="italk_practice_") as td:
                 wav_path = await _save_upload_and_transcode(audio, Path(td))
                 return await evaluator.evaluate_practice(
@@ -817,9 +928,16 @@ async def analyze_practice(
                 )
 
     try:
-        return await asyncio.wait_for(_run_practice(), timeout=_analysis_timeout_s())
+        result = await asyncio.wait_for(_run_practice(), timeout=_analysis_timeout_s())
+        if attempt_id and run_marker["started"]:
+            db.save_analysis_result(attempt_id, "practice", user_id, result)
+        return result
     except asyncio.TimeoutError:
         total_ms = int(round((time.perf_counter() - t0) * 1000))
+        if attempt_id and run_marker["started"]:
+            db.mark_analysis_result_failed(
+                attempt_id, "practice", user_id, "TIMEOUT_504", f"Exceeded {_analysis_timeout_s()}s"
+            )
         obs_log.log_event(
             "analysis_timeout",
             level="error",
@@ -848,6 +966,10 @@ async def analyze_practice(
             headers={"X-Trace-Id": trace_id},
         ) from None
     except Exception as exc:
+        if attempt_id and run_marker["started"]:
+            db.mark_analysis_result_failed(
+                attempt_id, "practice", user_id, type(exc).__name__, str(exc)[:240]
+            )
         if isinstance(exc, (ApiError, HTTPException)):
             raise
         total_ms = int(round((time.perf_counter() - t0) * 1000))

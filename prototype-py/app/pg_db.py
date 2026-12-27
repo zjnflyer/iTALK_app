@@ -962,7 +962,7 @@ def record_analysis_log(entry: dict[str, Any]) -> None:
                 "db_ms": int(entry.get("db_ms") or 0),
                 "total_ms": int(entry.get("total_ms") or 0),
                 "error_code": str(entry.get("error_code") or "")[:64] or None,
-                "error_msg": str(entry.get("error_msg") or "")[:240] or None,
+                "error_msg": str(entry.get("error_msg") or "")[:480] or None,
                 "created_at": now_s,
             },
         )
@@ -973,6 +973,148 @@ def record_analysis_log(entry: dict[str, Any]) -> None:
             obs_log.log_event("analysis_log_write_failed", level="warning", error=str(exc)[:160])
         except Exception:
             pass
+
+
+def mark_analysis_result_running(attempt_id: str, kind: str, user_id: str) -> None:
+    """Idempotently mark an attempt/kind analysis as running (never overwrite a saved result)."""
+    if not attempt_id or not kind:
+        return
+    try:
+        existing = pg_client.select(
+            "analysis_results",
+            {
+                "attempt_id": f"eq.{attempt_id}",
+                "kind": f"eq.{kind}",
+                "select": "status",
+            },
+            single=True,
+        )
+        if isinstance(existing, dict) and existing.get("status") == "done":
+            return
+        now_s = _utc_now_iso()
+        pg_client.upsert(
+            "analysis_results",
+            {
+                "attempt_id": attempt_id,
+                "kind": kind,
+                "user_id": user_id,
+                "status": "running",
+                "result_json": None,
+                "error_code": None,
+                "error_msg": None,
+                "created_at": now_s,
+                "updated_at": now_s,
+            },
+            "attempt_id,kind",
+        )
+    except Exception as exc:
+        _log_result_store_failure("mark_running", exc)
+
+
+def save_analysis_result(
+    attempt_id: str, kind: str, user_id: str, result: dict[str, Any]
+) -> None:
+    """Persist final analysis JSON keyed by (attempt_id, kind) for recovery/idempotent retries."""
+    if not attempt_id or not kind:
+        return
+    try:
+        now_s = _utc_now_iso()
+        pg_client.upsert(
+            "analysis_results",
+            {
+                "attempt_id": attempt_id,
+                "kind": kind,
+                "user_id": user_id,
+                "status": "done",
+                "result_json": json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                "error_code": None,
+                "error_msg": None,
+                "created_at": now_s,
+                "updated_at": now_s,
+            },
+            "attempt_id,kind",
+        )
+        # Recovery is only useful for minutes after a request; keep the table bounded.
+        cutoff = (
+            datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=48)
+        ).isoformat(timespec="seconds")
+        pg_client.delete("analysis_results", {"updated_at": f"lt.{cutoff}"})
+    except Exception as exc:
+        _log_result_store_failure("save", exc)
+
+
+def mark_analysis_result_failed(
+    attempt_id: str, kind: str, user_id: str, error_code: str, error_msg: str
+) -> None:
+    if not attempt_id or not kind:
+        return
+    try:
+        pg_client.update(
+            "analysis_results",
+            {
+                "status": "failed",
+                "error_code": str(error_code or "")[:64] or None,
+                "error_msg": str(error_msg or "")[:240] or None,
+                "updated_at": _utc_now_iso(),
+            },
+            {
+                "attempt_id": f"eq.{attempt_id}",
+                "kind": f"eq.{kind}",
+                "user_id": f"eq.{user_id}",
+                "status": "neq.done",
+            },
+        )
+    except Exception as exc:
+        _log_result_store_failure("mark_failed", exc)
+
+
+def get_analysis_result(attempt_id: str, kind: str, user_id: str) -> dict[str, Any] | None:
+    if not attempt_id or not kind or not user_id:
+        return None
+    try:
+        row = pg_client.select(
+            "analysis_results",
+            {
+                "attempt_id": f"eq.{attempt_id}",
+                "kind": f"eq.{kind}",
+                "user_id": f"eq.{user_id}",
+                "select": "status,result_json,error_code,error_msg,updated_at",
+            },
+            single=True,
+        )
+        if not isinstance(row, dict):
+            return None
+        result = None
+        raw = row.get("result_json")
+        if raw:
+            try:
+                result = json.loads(raw) if isinstance(raw, str) else raw
+            except (TypeError, ValueError):
+                result = None
+        return {
+            "status": str(row.get("status") or "running"),
+            "result": result,
+            "error_code": row.get("error_code"),
+            "error_msg": row.get("error_msg"),
+            "updated_at": row.get("updated_at"),
+        }
+    except Exception as exc:
+        _log_result_store_failure("get", exc)
+        return None
+
+
+def _log_result_store_failure(stage: str, exc: Exception) -> None:
+    try:
+        from . import obs_log
+
+        obs_log.log_event(
+            "analysis_result_store_failed",
+            level="warning",
+            stage=stage,
+            error=str(exc)[:160],
+        )
+    except Exception:
+        pass
 
 
 def list_analysis_logs(limit: int = 40) -> list[dict[str, Any]]:

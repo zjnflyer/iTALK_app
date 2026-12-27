@@ -389,8 +389,14 @@ POST /api/auth/* 会话校验（活动账号）
   - `warmup/analyze`、`practice/analyze` 新增 multipart 字段 `attempt_id`（普通账号**必填**）。
   - `claim` 使用条件更新 `SET warmup_claimed_at = now WHERE ... AND warmup_claimed_at IS NULL AND expires_at > now`；重复提交 → `409 ATTEMPT_ALREADY_CLAIMED`；过期 → `409 ATTEMPT_EXPIRED`；缺失 → `409 ATTEMPT_REQUIRED`；不存在或不属于当前账号 → `409 ATTEMPT_INVALID`。
   - `practice` 额外要求 `warmup_done_at IS NOT NULL`，否则 `409 WARMUP_REQUIRED`（“请先完成 30 秒热身分析，再提交 90 秒实战。”）。
-  - 分析成功：写入 `warmup_done_at` / `practice_done_at`（`mark_attempt_step_done`），同一 step 不可再次提交。
-  - 分析失败/异常（含排队超时、预算不足、音频校验失败、模型异常）：释放该 step 的 claim（`*_claimed_at = NULL`），**同一 attempt 内可重试**；已经完成过的 step 不会被释放（`warmup_done_at` 保持）。
+  - 分析成功：写入 `warmup_done_at` / `practice_done_at`（`mark_attempt_step_done`），并把完整响应 JSON 写入 `analysis_results(attempt_id, kind, status='done')`；同一 step **不会再次调用模型**。
+  - 分析失败/异常（含排队超时、预算不足、音频校验失败、模型异常）：释放该 step 的 claim（`*_claimed_at = NULL`），`analysis_results` 标记 `failed`（不覆盖已 `done` 的结果），**同一 attempt 内可重试**；已经完成过的 step 不会被释放（`warmup_done_at` 保持）。
+  - **幂等重放与断连恢复（2026-12-27 新增）**：analyze 入口在 claim 之前先查 `analysis_results(attempt_id, kind, user_id)`（仅 `enforce_attempt=True` 的普通账号流程）：
+    - 若已 `status='done'` 且存在结果 JSON → 直接 `200` 返回已存结果（响应头 `X-Analysis-Replay: 1`），**不重复扣费/不重复调用模型**；
+    - 若 `status='running'` 且更新时间在 `ITALK_ANALYSIS_TIMEOUT_S + 30s` 内 → `409 ANALYSIS_RUNNING`（`Retry-After: 3`，不释放/重复领取 claim）；
+    - 若 `failed` 或过期 `running`（如函数被杀）→ 不阻止正常 claim 重试；`running` 超过预算+宽限会被 `GET /api/analysis/result` 判为 `failed(Code=STALE_RUNNING)`。
+  - 当前 `running` 标记在 `analysis_guard` 成功拿槽/claim 之后、转码与模型调用之前写入；成功保存最终响应，超时（`TIMEOUT_504`）与异常在端点 `except` 中标记 `failed`。保存结果失败仅记 warning 日志，不影响分析响应。
+  - 结果存放在 `analysis_results` 表（只允许本人查询；`GET /api/analysis/result?attempt_id=...&kind=warmup|practice`，活动会话鉴权，`Cache-Control: no-store`），详见 9.6、10.2 与 11.3。
   - 已完成的 attempt 不会被“关闭”；其行在 TTL 内仍计入全局活跃数，TTL 后自然不再计数。当前没有物理清理任务（见 17 节）。
 - **沙盒例外**：本地测试模式下 `X-iTALK-User-Id: test-sandbox-user` 的请求 `enforce_attempt=False`——不需要 `attempt_id`，也不占用/校验 attempt；但仍会经过并发槽、每日预算与每用户日上限。测试模式下 START 仍可创建 attempt（若前端/工具调用），只是分析不强制。生产关闭测试模式后该例外不可用。
 - **本地测试台直注豁免**（2026-12-27 补）：测试台启用时前端 `getScopedHeaders` 自动附加 `X-iTALK-Test-Bypass: 1`；服务器**仅当 `ITALK_ALLOW_TEST_MODE=1` 且非 production** 时据此对 analyze 设 `enforce_attempt=False`。用于保持旧测试台（含「正式账号 production」目标与「直达实战」）不经 `practice/start` 直接注入音频的用法；`ITALK_ALLOW_TEST_MODE=0`/production 下该头完全无效（实测 on→200、off→409 `ATTEMPT_REQUIRED`）。
@@ -424,8 +430,14 @@ POST /api/auth/* 会话校验（活动账号）
 
 - **整请求超时（已实现）**：两个 analyze 端点用 `asyncio.wait_for` 包住「attempt claim → 并发槽等待 → attempt claim 校验 → 评测 → 切片」全程，默认 **`ITALK_ANALYSIS_TIMEOUT_S=100` 秒**（最小 5 秒；`asyncio.wait_for` 兼容 Python 3.10）。超时后协程被取消，`analysis_guard` 的 `finally` 释放 attempt claim 与并发槽，端点返回 `504`（`HTTPException` 形式：`{"detail":"本次分析超时了，请稍后重试；本次分析凭证已释放，不会重复扣减能量。"}`，**无 `code` 字段**）。
   - 该 504 不会退回已扣的 5 点能量（能量在 `practice/start` 时已消耗），也不会退回已自增的当日用户分析计数与每日预算计数（它们按“已受理”计）；同一 attempt 的 claim 已释放，可用**同一个 `attempt_id` + 同一份录音重试**。
-  - 前端 `isRetryableAnalyzeError` 把 504 视为可重试：保留内存中的 WAV 录音、展示“重试提交本次录音”卡片，复用同一 `attempt_id`（`app.js`）。前端本身仍未使用 `AbortController` 主动中止 `fetch`，而是等待后端 504 后重试；对 429/502/503（非 `DAILY_BUDGET_EXHAUSTED`）/网络错误同样保留录音可重试。
-- `ai_clients` 自身的 HTTP 超时沿用既有实现；100 秒是服务端分析入口的整体超时预算，低于 EdgeOne Cloud Functions 的 120 秒上限（见第 15 节）。
+  - 前端 `isRetryableAnalyzeError` 把 504 视为可重试：保留内存中的 MP3/WAV 录音、展示“重试提交本次录音”卡片，复用同一 `attempt_id`（`app.js`）。对 429/502/503（非 `DAILY_BUDGET_EXHAUSTED`）/网络错误/`409 ANALYSIS_RUNNING` 同样保留录音可重试；`ANALYSIS_RUNNING` 的重试卡标题为「AI 仍在后台生成，你的…已保留」。
+- **客户端/链路断连自动恢复（2026-12-27 新增）**：线上观测到请求约 61 秒时浏览器报 `Failed to fetch`，而后端仍在 85 秒完成并落库。**后端能完成说明 EdgeOne 函数并未在 60 秒被杀死**；原 `cloudFunctions.maxDuration: 120` 本就是当前 schema 的合法值（默认 30s、范围 10–120s）。60 秒断连更可能来自 **iOS Safari/WebKit 默认请求超时约 60 秒** 或链路空闲超时（待 `curl` 与真机 Safari 对照确认）。`edgeone.json` 原文件唯一无效字段是**根级** `overseasRegions`（当前 schema 为 `cloudFunctions.regions.overseas`；根级被忽略，而默认海外地域本就是 `ap-singapore`）。真正解决结果丢失的是恢复链路：
+  - `edgeone.json` 按当前官方 schema 整理为 `cloudFunctions.maxDuration = 120` + `cloudFunctions.regions.overseas = ["ap-singapore"]`（旧 `cloudFunctions.python.maxDuration` / `overseasRegions` 仅作兼容映射并会产生弃用告警）；后端 100 秒预算保留，与 120 秒上限留 20 秒余量。**不把 60 秒断连归因于该配置。**
+  - 前端 `recoverAnalyzedResult()`：当失败为可重试错误、存在 `attempt_id`、非 429、非后端明确 504（`detail` 含「本次分析超时」），且已等待 ≥25 秒或 `code=ANALYSIS_RUNNING` 时，不立即弹重试卡，而是每 1.5 秒轮询 `GET /api/analysis/result` 最长约 55 秒；取到 `done` 直接走正常成功渲染（热身弹窗 / 实战反馈页），`failed`、`none`、连续 3 次轮询网络错误或登录失效则回退到原重试卡。恢复成功不会重复扣能量或重复调用模型。因此即使 iOS Safari 仍在约 60s 断开原 fetch，85s 写回的结果仍会在轮询中被取回并正常展示。
+  - 后端在请求开始时写入 `running`，成功时保存完整响应 JSON；超时/异常标记 `failed`。同一 `attempt_id + kind` 已 `done` 的重复 analyze 直接返回已存结果；有效 `running` 返回 `409 ANALYSIS_RUNNING`。因此即使用户手动点「重试提交本次录音」，也不会重新跑一遍模型或丢失已完成的评分。
+  - 该恢复依赖 `analysis_results` 表：SQLite 由 `init_db()` 幂等建表；EdgeOne PG 需执行 `migrations/005_analysis_results.sql`（005 未执行时保存/查询均 best-effort 降级，原有分析链路与重试卡不受阻断）。保存时顺带清理 48 小时前记录，避免无限增长。
+- 前端仍未使用 `AbortController` 主动中止 `fetch`：正常 504 由后端返回；若网关仍提前断开，则由上述轮询恢复兜底，而不是依赖浏览器端超时。
+- `ai_clients` 的 StepFun 单次尝试新增总预算 `ITALK_STEPFUN_TOTAL_TIMEOUT_S=30`、单个 OMNI 分片新增 `ITALK_OMNI_CHUNK_TOTAL_TIMEOUT_S=30`（见 13.2 与 [技术架构](./iTALK_MVP_Tech_Architecture.md) 2.1 节）；长音频 StepFun 失败后跳过整段 OMNI，直接走停顿分片 OMNI，并用 `duration_hint_s` + `_force_bisect_audio()` 防止退化为整段 `single_pure_omni`，避免 38s 读超时 + 21s 写超时 + 19s 分片重试叠加成 79 秒 ASR。100 秒仍是服务端分析入口的整体超时预算，低于 EdgeOne 120 秒函数上限（见第 15 节）。
 - `LLM_BUSY` / `RATE_LIMITED` / `USER_DAILY_LIMIT` / `ATTEMPT_BUSY` / `DAILY_BUDGET_EXHAUSTED` 的响应均保留原始 `detail` 与 `code`；前端在 429/504/网络错误时保留录音并允许用**同一个 `attempt_id`** 重试（`ATTEMPT_BUSY` 是 409，当前前端按 409 失效处理，需回首页重新开始；见 [design.md](./design.md)）。
 
 ### 9.7 周报刷新
@@ -452,9 +464,10 @@ POST /api/auth/* 会话校验（活动账号）
 
 ### 10.1 总览
 
-- 存储：**本地 SQLite**（`prototype-py/data/italk.db`）；`init_db()` 幂等建表/迁移，应用启动时执行。**当前没有任何 PostgreSQL/EdgeOne 部署或迁移脚本**。
+- 存储：**本地 SQLite**（`prototype-py/data/italk.db`）；`init_db()` 幂等建表/迁移，应用启动时执行。EdgeOne PostgreSQL 的迁移脚本见第 15 节（`migrations/001_init_pg.sql` + `002_rpc_functions.sql` + 增量 `003/004/005`），生产需先执行迁移再启用 `analysis_results` 恢复能力。
 - 原有 6 张表**结构未改**：`profiles`、`practice_sessions`、`weekly_reports`、`daily_combo_overrides`、`user_achievements`、`analysis_timings`（完整字段见 [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md) 第 6 节）。
 - 新增 **12 张表**：`accounts`、`trial_seats`、`trial_config`、`email_otps`、`auth_sessions`、`rate_limits`、**`login_guards`**（v1.1 新增）、`practice_attempts`、`llm_slots`、`llm_usage_daily`、`guest_trials`、`audit_events`。
+- 可观测/恢复 **2 张表**：`analysis_logs`（阶段耗时与诊断，`003_analysis_logs.sql`）、`analysis_results`（按 `(attempt_id, kind)` 保存最终响应 JSON 与 `running/done/failed` 状态，`005_analysis_results.sql`）。
 - 关联关系：`accounts.id` 即业务 `user_id`；每个账号在 `profiles` 中有一行同 `id` 记录；`practice_sessions.user_id`、`weekly_reports.user_id` 等沿用该 id。原有本地用户 `local-mvp-user` 与测试沙盒 `test-sandbox-user` 仍保留（测试模式用），真实注册账号使用各自 UUID。
 - 无外键约束：使用应用层校验与事务保证一致性；SQLite 使用 `BEGIN IMMEDIATE` 串行化写事务（单机单进程原型）。
 
@@ -588,6 +601,23 @@ create table audit_events (
   meta text,
   created_at text default current_timestamp
 );
+
+-- 分析结果恢复（2026-12-27 新增；attempt_id + kind 唯一）
+-- status: running | done | failed；result_json 仅在 done 时写入完整响应 JSON
+create table analysis_results (
+  attempt_id text not null,
+  kind text not null,                      -- warmup | practice
+  user_id text not null,
+  status text not null default 'running',
+  result_json text,
+  error_code text,
+  error_msg text,
+  created_at text not null,
+  updated_at text not null,
+  primary key (attempt_id, kind)
+);
+create index idx_analysis_results_user_updated
+  on analysis_results(user_id, updated_at desc);
 ```
 
 ### 10.3 字段取值约定
@@ -618,6 +648,8 @@ create table audit_events (
 | 扣能量 + 建 attempt | `llm_guard.start_practice_attempt` | `BEGIN IMMEDIATE`：对齐每日状态 → 全局活跃 attempt 上限 → 能量检查/扣除 → 插入 attempt → 提交；失败全部回滚 |
 | claim step | `llm_guard.claim_attempt_step` | 条件 `UPDATE ... WHERE claimed IS NULL AND expires_at > now`，`rowcount==0` 判重复/过期；`practice` 另查 `warmup_done_at` |
 | 完成/释放 step | `mark_attempt_step_done` / `release_attempt_claim` | 单条 UPDATE，幂等；仅在对应 claim 存在时释放 |
+| 分析结果标记/保存 | `db.mark_analysis_result_running` / `save_analysis_result` / `mark_analysis_result_failed` | SQLite `INSERT ... ON CONFLICT(attempt_id, kind) DO UPDATE`；`mark_failed` 与 `mark_running` 不会覆盖 `done` 结果；PG 走 `pg_client.upsert/update`，均 best-effort（失败只记 warning，不影响分析主链路） |
+| 分析结果读取 | `db.get_analysis_result` | 按 `(attempt_id, kind, user_id)` 读取；只返回本人结果；不存在返回 `None`；`running` 是否过期由端点按 `updated_at` 判定 |
 | 获取并发槽 | `llm_guard._try_acquire_slot` | `BEGIN IMMEDIATE` 选槽 + 条件 UPDATE（`holder_id IS NULL OR expires_at < now`）；`rowcount==1` 才算成功 |
 | 消费每日预算 | `llm_guard.consume_daily_budget` | `BEGIN IMMEDIATE` 惰性建当日行 + 条件 UPDATE `analyses_started < limit`；`rowcount==1` 才算成功 |
 | 审批/停用/启用 | `auth.admin_*` | 各自事务内更新账号状态、`trial_seats`、`auth_sessions` 与 audit；`enable` 无空席时 `SEAT_FULL` 回滚 |
@@ -673,6 +705,7 @@ create table audit_events (
 | `GET /api/prompt/warmup/{code}`、`GET /api/prompt/practice/{code}` | 需登录（测试沙盒头部亦可） |
 | `POST /api/warmup/analyze` | multipart 新增 `attempt_id`（普通账号必填）；`analysis_guard(kind="warmup")`；音频校验仍为 HTTPException 400；整请求超时 100s → `504 {"detail": ...}`（无 `code`） |
 | `POST /api/practice/analyze` | multipart 新增 `attempt_id`；`analysis_guard(kind="practice")`；需先完成 warmup；音频校验同上；整请求超时 100s → 504 |
+| `GET /api/analysis/result?attempt_id=...&kind=warmup|practice` | 需登录；只返回本人结果，`Cache-Control: no-store`；`{"status":"done","result":<完整响应>}` / `{"status":"running"}` / `{"status":"failed","code":...,"message":...}` / `{"status":"none"}`；`kind` 非法 → `400 INVALID_ANALYSIS_KIND`；`running` 超过 `ITALK_ANALYSIS_TIMEOUT_S + 30s` → `failed(STALE_RUNNING)`。用于约 60s 断连后自动取回评分，不消耗能量/预算 |
 | `POST /api/sessions/{session_id}/reflect` | 需登录；`save_reflection` 以 `user_id` 过滤归属，非本人 session 返回 404 |
 | `GET /api/weekly-report` | 需登录；`?refresh=true` 每用户 10 分钟 1 次（`RATE_LIMITED`） |
 | `GET /api/sessions` | 需登录；行为不变 |
@@ -706,7 +739,7 @@ create table audit_events (
 | 管理员二步/状态机 | `ADMIN_TOKEN_INVALID`(401)、`ADMIN_CHALLENGE_INVALID`(400)、`ADMIN_TOKEN_UNCONFIGURED`(503)、`NOT_PENDING`(400)、`CANNOT_DISABLE_ADMIN`(400) |
 | OTP/邮箱 | `OTP_INVALID`(400)、`OTP_EXPIRED`(400)、`OTP_TOO_MANY`(400)、`MAIL_UNAVAILABLE`(503)、`MAIL_SEND_FAILED`(503) |
 | 游客 | `GUEST_USED`(409)、`RATE_LIMITED`(429) |
-| attempt/限额 | `ATTEMPT_REQUIRED`(409)、`ATTEMPT_INVALID`(409)、`ATTEMPT_EXPIRED`(409)、`ATTEMPT_ALREADY_CLAIMED`(409)、`WARMUP_REQUIRED`(409)、`ATTEMPT_BUSY`(409)、`ENERGY_INSUFFICIENT`(409)、`LLM_BUSY`(429)、`USER_DAILY_LIMIT`(429)、`DAILY_BUDGET_EXHAUSTED`(503) |
+| attempt/限额 | `ATTEMPT_REQUIRED`(409)、`ATTEMPT_INVALID`(409)、`ATTEMPT_EXPIRED`(409)、`ATTEMPT_ALREADY_CLAIMED`(409)、`ANALYSIS_RUNNING`(409，带 `Retry-After: 3`)、`WARMUP_REQUIRED`(409)、`ATTEMPT_BUSY`(409)、`ENERGY_INSUFFICIENT`(409)、`LLM_BUSY`(429)、`USER_DAILY_LIMIT`(429)、`DAILY_BUDGET_EXHAUSTED`(503)、`INVALID_ANALYSIS_KIND`(400) |
 | 通用频控 | `RATE_LIMITED`(429) |
 
 > 未列入的既有 `HTTPException` 错误（音频过小/过大/无法解析、换一换超限、周报/会话不存在、测试模式未开启、`/admin` 页面缺失等）仍为 `{"detail": "..."}` 形式。`405`/`422` 为 FastAPI 默认行为。
@@ -806,6 +839,9 @@ create table audit_events (
 | `ITALK_LLM_SLOT_TTL_S` | `120`（最小 5） | 槽位租约 TTL；进程异常退出后槽位到期自动可抢占（`.env.example` 已列） |
 | `ITALK_LLM_THINKING_OFF` | `1` | 默认向 OMNI/TEXT 传递 `thinking: {"type": "disabled"}` 以关闭推理链、降低端到端延时；设 `0` 可回滚（`.env.example` 已列） |
 | `ITALK_ANALYSIS_TIMEOUT_S` | `100`（最小 5） | 两个 analyze 入口的整请求超时预算（`asyncio.wait_for`）；超时 504 并释放 claim/槽位（`.env.example` 已列） |
+| `ITALK_STEPFUN_TOTAL_TIMEOUT_S` | `30`（秒，>0） | StepFun 单次尝试的总预算（connect+上传+推理）；超时即进入 OMNI 回退/分片重试，避免分阶段超时叠加（`.env.example` 已列） |
+| `ITALK_OMNI_FULL_FALLBACK_MAX_S` | `34`（秒，>0） | 实战音频超过该时长时，StepFun 失败后跳过整段 OMNI base64 上传，直接走停顿分片 OMNI（`.env.example` 已列） |
+| `ITALK_OMNI_CHUNK_TOTAL_TIMEOUT_S` | `30`（秒，>0） | 单个 OMNI 分片调用的总预算（connect+上传+推理）；超时该 chunk 返回 `error` 并记录分阶段诊断（`.env.example` 已列） |
 | `ITALK_DAILY_ANALYSIS_BUDGET` | `60` | 全局每日分析次数预算（Asia/Shanghai）；`<= 0` 等价于紧急停机，所有分析返回 503 |
 | `ITALK_USER_DAILY_ANALYSES` | `8` | 每账号每日分析许可上限（Asia/Shanghai） |
 | `ITALK_MAX_ACTIVE_ATTEMPTS` | `8`（最小 1） | 全局未过期 attempt 上限；达到后 `practice/start` → `409 ATTEMPT_BUSY` |
@@ -909,18 +945,18 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 
 - 标准命令：`cd prototype-py && uv run pytest`（沙箱不可用 `uv` 时用 `.venv/bin/python -m pytest`）。
 - 测试环境基线见 `prototype-py/tests/conftest.py`（`ITALK_ENV=test`、`ITALK_ALLOW_TEST_MODE=1`、`ITALK_DEV_ECHO_OTP=1`、`ITALK_LOCAL_ADMIN_BOOTSTRAP=0`、`ADMIN_TOKEN=qa-admin-token`、`ITALK_ADMIN_TOKEN=""`、测试密钥、放大限额默认值，逐测试 `monkeypatch` 复位）。
-- 实际通过用例数、耗时与浏览器回归结论见第 16 节与 [CHANGELOG.md](./CHANGELOG.md) 本轮条目的 `Verified`；**pytest 自动化、隔离接口冒烟、手工/浏览器回归三类证据分开记录**，浏览器证据不计入仓库自动化覆盖。本轮 UX v1.1：**56 passed, 0 failed, 1 warning**（QA `65.65s`、本文件作者独立复跑 `62.24s`，区间 `62.24–65.65s`；无 skip/xfail；`test_mvp_e2e.py` 16 项 + `test_user_system.py` 40 项，较上轮 +10）；**前端最终浏览器实测已完成**（真实 Chrome + 隔离副本；含两次真实 60 秒锁定与解锁等；未验项见第 16.6/16.9 节）。
+- 实际通过用例数、耗时与浏览器回归结论见第 16 节与 [CHANGELOG.md](./CHANGELOG.md) 本轮条目的 `Verified`；**pytest 自动化、隔离接口冒烟、手工/浏览器回归三类证据分开记录**，浏览器证据不计入仓库自动化覆盖。本轮（2026-12-27 断连恢复/ASR 修复）本地独立复跑：**`80 passed, 1 warning in 19.62s`**（`cd prototype-py && .venv/bin/python -m pytest -q`，无 skip/xfail）。新增/更新覆盖：`GET /api/analysis/result` 恢复与 owner 隔离、`done` 重放 `X-Analysis-Replay`、`409 ANALYSIS_RUNNING`、过期 running、超时标记 `TIMEOUT_504`、PG `analysis_results` 往返；StepFun 长/短音频回退分流、总预算、失败 net 分阶段与 `_PhaseTimer.finalize_open`；分片 OMNI 总预算/net；MP3 整段 OMNI 格式；`skip_full_omni` 强制分片与单 chunk 强制二分；`edgeone.json` 当前 schema；`test_attempt_guard...` 的重复提交断言改为「返回已存结果且不重复调用模型」。**真实浏览器断网恢复、真实 504 UI、EdgeOne 线上部署复验仍未在仓库自动化内**（见 16.4/16.6）。
 
 ---
 
 ## 15. 后续阶段（代码与 SQL 迁移已就绪，待控制台部署验证）：EdgeOne Makers + PostgreSQL + Resend + Blob
 
-> **当前状态（2026-12-27）**：已完成 PostgreSQL SQL 迁移（`migrations/001_init_pg.sql`、`002_rpc_functions.sql`）、Python HTTPS Data API 适配层（`pg_client.py` / `pg_db.py` / `pg_auth.py` / `pg_llm_guard.py`）、Resend REST API 邮件（`mailer.py`）、EdgeOne Blob 混合函数（`storage.py` + `cloud-functions/_internal/blob.js` + `cloud-functions/api/clips/[filename].js`）、Python 3.10 ASGI 入口（`cloud-functions/api/[[default]].py`）、静态构建脚本（`scripts/build_edgeone.mjs`）及 `POST /api/admin/diagnostics` 探针，**尚未在 EdgeOne 线上控制台完成创建、执行 SQL 与端到端部署验证**。
+> **当前状态（2026-12-27）**：已完成 PostgreSQL SQL 迁移（`migrations/001_init_pg.sql`、`002_rpc_functions.sql` 及增量 `003_analysis_logs.sql` / `004_asr_engine_setting.sql` / `005_analysis_results.sql`）、Python HTTPS Data API 适配层（`pg_client.py` / `pg_db.py` / `pg_auth.py` / `pg_llm_guard.py`）、Resend REST API 邮件（`mailer.py`）、EdgeOne Blob 混合函数（`storage.py` + `cloud-functions/_internal/blob.js` + `cloud-functions/api/clips/[filename].js`）、Python 3.10 ASGI 入口（`cloud-functions/api/[[default]].py`）、静态构建脚本（`scripts/build_edgeone.mjs`）及 `POST /api/admin/diagnostics` 探针。**本轮将 `edgeone.json` 地域字段改为当前 schema 的 `cloudFunctions.regions.overseas`（原根级 `overseasRegions` 无效；`maxDuration:120` 原本已合法），并新增 `analysis_results` 断连恢复；需重新部署并执行 `005_analysis_results.sql` 后生效。**
 
 | 能力 | 当前（本地原型） | 目标（EdgeOne 线上，代码已就绪） | 迁移要点 / 风险 |
 | :--- | :--- | :--- | :--- |
-| 运行时 | 本地 FastAPI + Uvicorn（Python 3.11） | **EdgeOne Makers Cloud Functions（Python 3.10 ASGI + Node 函数）** | `cloud-functions/api/[[default]].py` + 根目录 `requirements.txt`（已避开 Python 3.11+ 特性）；超时需在控制台配至 120s |
-| 数据库 | SQLite（`prototype-py/data/italk.db`） | **EdgeOne Makers PostgreSQL（`ap-singapore`，HTTPS Data API + RPC + RLS）** | 18 张表全量映射并全开 RLS；16 个原子操作已封装为 `plpgsql` `SECURITY DEFINER` 函数；`ITALK_DB_BACKEND=pg` 自动切换；待 SQL Editor 执行与并发抢席实测 |
+| 运行时 | 本地 FastAPI + Uvicorn（Python 3.11） | **EdgeOne Makers Cloud Functions（Python 3.10 ASGI + Node 函数）** | `cloud-functions/api/[[default]].py` + 根目录 `requirements.txt`（已避开 Python 3.11+ 特性）；`edgeone.json` 采用当前官方 schema：`cloudFunctions.maxDuration = 120` + `cloudFunctions.regions.overseas = ["ap-singapore"]`（旧 `python.maxDuration`/`overseasRegions` 兼容但弃用；根级 `overseasRegions` 非法）；改完重新部署，用 `curl` + 真机 Safari 对照一条 >60s 请求判断 60s 断连来源 |
+| 数据库 | SQLite（`prototype-py/data/italk.db`） | **EdgeOne Makers PostgreSQL（`ap-singapore`，HTTPS Data API + RPC + RLS）** | 20 张表全量映射并全开 RLS（含 `analysis_logs` / `analysis_results`）；16 个原子操作已封装为 `plpgsql` `SECURITY DEFINER` 函数；`ITALK_DB_BACKEND=pg` 自动切换；待 SQL Editor 执行（含增量 005）与并发抢席实测 |
 | 邮件 | 本地 dev echo + SMTP | **Resend REST API（`mail.italk.junnianzheng.cc`）** | `POST https://api.resend.com/emails` + `User-Agent: iTALK/1.0`；生产强制关闭 `dev_echo`；免费额度 3,000 封/月、100 封/天 |
 | 音频切片 | 本地磁盘 `prototype-py/data/clips/` + `/api/clips/{file}` | **EdgeOne Blob（`@edgeone/pages-blob`）** | 写入经 `_internal/blob.js`（校验 `X-Internal-Blob-Secret`）；读取经 `api/clips/[filename].js`（`@edgeone/makers-pg` 鉴权后直出）；KV 不可用零影响 |
 | 管理员 | 本地 `ITALK_LOCAL_ADMIN_BOOTSTRAP=1` seed/迁移 `ADMIN_JZ` + `ADMIN_TOKEN` 二步 | **线上沿用 `ADMIN_JZ` 固定 Z + 强随机 `ADMIN_TOKEN`（`ITALK_ADMIN_JZ_BOOTSTRAP=1`）** | 生产继续强关 `ITALK_LOCAL_ADMIN_BOOTSTRAP`、测试模式、沙盒头与 dev OTP；仅在配置强随机 `ADMIN_TOKEN`（≥16 位非占位）且显式 `ITALK_ADMIN_JZ_BOOTSTRAP=1` 时生效 |
@@ -931,17 +967,22 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 | 回收/清理 | pending 24h 惰性清理；无过期会话/attempt/OTP/审计/过期登录守卫清理 | 云端定时任务 | 建议定时清理过期 `auth_sessions`、`practice_attempts`、`email_otps`、`rate_limits`、`login_guards`（过期锁下次检查时已删除）、`guest_trials`（保留期需产品确认）与审计留存 |
 | 审计查询 | 只写不读 | 管理台审计视图 / 导出 | 需权限与脱敏（IP 已是 HMAC） |
 | 手机号验证 | 未实现 | 预留升级 | 短信通道、手机号字段、验证码模板、与邮箱并存的找回/注册策略（见 7.8） |
-| 请求超时 | **已实现**后端整请求 100s 超时（`ITALK_ANALYSIS_TIMEOUT_S`，504 + 释放 claim/槽位）；前端未用 `AbortController` 主动中止 | 前端主动中止 + 超时提示；与 EdgeOne 120s 函数上限对齐 | 当前依赖后端 504 返回后前端重试；需关注模型请求取消后的连接清理与长尾占用 |
+| 请求超时 | **已实现**后端整请求 100s 超时（`ITALK_ANALYSIS_TIMEOUT_S`，504 + 释放 claim/槽位）；前端未用 `AbortController` 主动中止，但已加约 60s 断连后的结果轮询恢复（最长约 55s） | 与 EdgeOne 120s 函数上限对齐；按需补齐浏览器主动中止 | `edgeone.json` 当前 schema 为 `maxDuration=120` + `regions.overseas`，后端 100s 留 20s 余量；若 Safari/链路仍提前断连，`analysis_results` + `GET /api/analysis/result` 兜底；需关注模型请求取消后的连接清理与长尾占用 |
 | 游客完成埋点 | `guest/complete` 接口存在但前端未调用 | 前端在 `practice_done` 时上报完成 | `completed_at` 目前仅测试/手工调用写入；不影响“已用”判断 |
 
-**迁移前必须完成的验证**：PostgreSQL 上的并发抢席（唯一约束/锁）、attempt/槽/预算原子性、会话撤销一致性、限流窗口语义、邮件真实可达性、切片对象存储鉴权、`ITALK_ENV=production` 下后门关闭与 `ITALK_ALLOW_TEST_MODE=0`、真实域名 HTTPS Cookie 行为。
+**迁移前必须完成的验证**：PostgreSQL 上的并发抢席（唯一约束/锁）、attempt/槽/预算原子性、会话撤销一致性、限流窗口语义、邮件真实可达性、切片对象存储鉴权、`ITALK_ENV=production` 下后门关闭与 `ITALK_ALLOW_TEST_MODE=0`、真实域名 HTTPS Cookie 行为。**本轮新增上线项**：执行 `migrations/005_analysis_results.sql`；重新部署含当前 schema `edgeone.json` 的函数；用 `curl` 与手机 Safari 对照一条 >60s 的真实分析（`curl` 若 85s 返回 200 而 Safari 61s 断开，则确认是 WebKit 客户端超时；若两者都 60s 断，则查链路/网关）；在真实断网/杀客户端场景确认 `GET /api/analysis/result` 能取回 `done`、重试返回 `X-Analysis-Replay: 1`；核对 `/admin` 日志中 `SF失败(...)` 是否带 `tcp/tls/up/ttfb/rd` 分阶段耗时。
 
 ---
 
 ## 16. 验收标准与测试清单
 
 > 状态说明：`[x]` = 本轮已由自动化断言、隔离临时库接口冒烟或浏览器回归覆盖（条目中标注 `pytest` / `冒烟` / `浏览器`）；`[ ]` = 尚未验证或仅代码审阅，需后续补验。
-> **本轮验证证据（2026-12-27，UX v1.1）**：
+> **本轮验证证据（2026-12-27，约 60s 断连结果恢复 + 长音频 ASR 回退修复）**：
+> - **自动化**：`cd prototype-py && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q` → **`80 passed, 1 warning in 19.62s`**；无 skip/xfail。新增覆盖见 14.7 与 16.4（结果恢复端点/幂等重放/`ANALYSIS_RUNNING`/PG 往返/StepFun 长音频分流与总预算/分片总预算/MP3 格式/强制二分/`edgeone.json` 当前 schema/`_PhaseTimer.finalize_open`）。
+> - **线上观测**：用户截图日志 `practice/M09` 22:44（85.0s 成功；SF `ReadTimeout 38273ms` → OMNI `WriteTimeout 21312ms` → `retry:chunked_omni` `+19.2s`），以及 22:41/22:32 warmup 的 StepFun 正常记录（2.8s/3.2s）。后端 85s 落库证明函数未在 60s 被杀死；60s 断连更可能来自 WebKit/Safari 客户端超时或链路（待 `curl`/真机对照），并确认长音频重复整段上传叠加了等待。
+> - **未验/待上线**：真实浏览器断网恢复 UI、真实 504 UI、EdgeOne 重新部署后当前 schema 配置生效与 60s 断连来源对照、线上执行 `005_analysis_results.sql` 后 `GET /api/analysis/result` 往返；均在 16.4/16.6 与 CHANGELOG 标为待补，不计为通过。
+>
+> **历史验证证据（2026-12-27，UX v1.1）**：
 > - **自动化**：`pytest` **56 passed, 0 failed, 1 warning**；QA 实测 `65.65s`、本文件作者独立复跑 `62.24s`（区间 `62.24–65.65s`）；**无 skip / xfail**。拆分：`test_mvp_e2e.py` 16 项（14 非 live + 2 项真实 OMNI/TEXT live 闭环通过）；`test_user_system.py` 40 项（33 个测试函数，其中匿名路由参数化 8 例；相对上轮 30 项新增 10 项）。
 > - **接口冒烟（v1.1）**：隔离临时 SQLite 验证 ADMIN_JZ 二步、登录守卫、旧 ADMIN 迁移、管理员 OTP 禁用等（详见 16.7；非仓库自动化）。
 > - **浏览器回归（v1.1，前端最终实测；非仓库自动化）**：前端在隔离副本（`/tmp/italk-ui-test`，独立 DB + 真实 Chrome；静态文件与项目 `static` 逐文件一致；测试 token 非 `.env` 真值）完成 landing、登录自动验证/记住邮箱/两次真实 60 秒倒计时、ADMIN_JZ+ADMIN_TOKEN 二步、注册深链/找回、游客从 landing 进出、会话过期回 landing、test-mode 登录后可用等；截图 `shots/v2-*.png`（未入库）。详见 16.9；最终未验项见 16.6/16.9。证据同步在 [CHANGELOG.md](./CHANGELOG.md) `[0.2.1]` 的 `Verified`。
@@ -993,17 +1034,19 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 ### 16.4 模型保护与限流
 
 - [x] `practice/start` 返回 `attempt_id` 与过期时间；能量不足 `ENERGY_INSUFFICIENT` 且不产生 attempt/不扣能量；扣能量与建 attempt 同一事务。（pytest + 冒烟）
-- [x] attempt TTL、全局活跃上限（`ATTEMPT_BUSY` 且不扣能量）、warmup→practice 顺序（`WARMUP_REQUIRED`）、同 step 重复提交（`ATTEMPT_ALREADY_CLAIMED`）、失败释放后可重试、过期 `ATTEMPT_EXPIRED` 均有覆盖。（pytest）
+- [x] attempt TTL、全局活跃上限（`ATTEMPT_BUSY` 且不扣能量）、warmup→practice 顺序（`WARMUP_REQUIRED`）、同 step 完成后重放返回已存结果（`X-Analysis-Replay: 1`，不重复调用模型）、无结果且 claim 仍存在时 `ATTEMPT_ALREADY_CLAIMED`、失败释放后可重试、过期 `ATTEMPT_EXPIRED` 均有覆盖。（pytest）
 - [x] 并发槽默认 2：占满后等待至多 20s → `429 LLM_BUSY` + `Retry-After`；被拒时释放 attempt claim 且不消耗预算；槽位释放后同一 attempt 重试成功。（pytest；租约到期回收未单独断言）
 - [x] 日预算 60（Asia/Shanghai）耗尽 → `503 DAILY_BUDGET_EXHAUSTED`；`analyses_started/completed` 计数正确；沙盒同样计入。（pytest）
 - [x] 每用户日上限 → `429 USER_DAILY_LIMIT`，且该失败不消耗全局预算。（pytest）
 - [x] 失败（排队超时/分析异常）释放槽位与 attempt claim，不会永久占槽；已自增的用户日计数/预算不退还。（pytest）
 - [x] **100 秒整请求超时**：`tests/test_user_system.py::test_analysis_timeout_returns_504_and_releases_attempt_claim` 自动化覆盖（超时 504 无 `code`、claim/槽位释放、同 attempt 重试、计数与能量不退）；另冒烟将 `ITALK_ANALYSIS_TIMEOUT_S` 设 5s + stub 睡 6s，实测约 5.0s 返回 504、重试成功。（pytest + 冒烟）
+- [x] **约 60s 断连结果恢复**：`tests/test_user_system.py::test_analysis_result_recovery_endpoint_and_idempotent_retry` 覆盖 `GET /api/analysis/result`（done/running/failed/none、`Cache-Control: no-store`、owner 隔离、非法 kind）；`tests/test_edgeone_migration.py::test_pg_analysis_result_roundtrip_and_failed_guard` 覆盖 PG `analysis_results` 往返与 `done` 不被失败覆盖；超时用例额外断言 `failed/TIMEOUT_504` 与重试后 `done`。（pytest）
+- [x] **长音频 ASR 回退与诊断**：`test_stepfun_long_audio_skip_full_omni_and_short_audio_keeps_fallback` 验证 >34s 跳过整段 OMNI、短音频保留整段回退；`test_stepfun_total_timeout_caps_slow_attempt` 验证总预算取消；`test_omni_chunk_total_timeout_and_net_diagnostics` 验证分片总预算与 `net`；`test_mp3_omni_fallback_uses_mp3_format` 验证 MP3 `format/data URI`；`test_long_stepfun_failure_forces_chunked_retry_even_with_low_speech` 验证低有效语音强制重试与单 chunk 强制二分；`test_phase_timer_finalize_open_records_inflight_span` 验证失败诊断含未完成 span；`test_edgeone_json_uses_current_max_duration_and_regions_schema` 锁定当前部署 schema。（pytest）
 - [x] **本地测试台直注豁免**：测试台启用时前端带 `X-iTALK-Test-Bypass: 1`，仅在 `ITALK_ALLOW_TEST_MODE=1` 且非 production 时令 analyze 免 attempt（200）；关闭测试模式后同一请求仍 `409 ATTEMPT_REQUIRED`；不改变并发槽/日预算/用户日桶；pytest（`test_test_workbench_bypass_skips_attempt_only_when_test_mode_allowed`）+ lead 手工接口冒烟（on→200、off→409）；测试台「正式账号 production」目标与直达实战直注音频因此可用。（pytest + 手工冒烟）
 - [x] `weekly-report?refresh=true` 每用户 10 分钟 1 次；第二次 → `429 RATE_LIMITED` + `Retry-After`，非 refresh 不受影响。（冒烟，上轮；逻辑未变）
 - [x] 周报（懒生成与 refresh）的 LLM 调用**尚未**纳入并发槽/日预算——已知缺口，待补齐（不计为通过）。
 - [ ] “预算 `<=0` 立即止血”“`model_calls`/tokens 由 `ai_clients` 累计”“跨 Asia/Shanghai 自然日自动恢复”没有独立自动化断言（代码路径存在）。
-- [ ] **真实 504 UI** 未在浏览器实操（接口层与前端代码审阅已验）；`503 DAILY_BUDGET_EXHAUSTED`、网络错误分支的浏览器 UI 未单独验证。
+- [ ] **真实 504 UI、约 60s 断连后的轮询恢复 UI、`503 DAILY_BUDGET_EXHAUSTED` 与普通网络错误分支**未在本轮浏览器实操；接口层、前端代码审阅与 pytest 已覆盖（真实复验需部署后人为断网/真机 Safari 对照）。
 - [x] 上一轮 Playwright 隔离副本（旧 UI）：429 保留录音重试卡（warmup/practice 首次 analyze 注入 429 `Retry-After:1` → 重试卡/倒计时禁用→可点；重试 `attempt_id`、WAV SHA-256、warmup events/metrics 与首次一致；重试走真实后端成功；伪造 attempt → 409 `ATTEMPT_INVALID` 回首页清 attempt；`ATTEMPT_BUSY` 只 toast 不弹能量窗不扣能量）。（浏览器，上轮；未入库；**本轮最终清单未重跑该项，重试卡组件本轮未改**）
 
 ### 16.5 管理台与审计
@@ -1019,7 +1062,8 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 
 ### 16.6 自动化与浏览器回归
 
-- [x] **全量自动化（QA 最终 + 作者独立复跑）**：`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest tests -q` → **56 passed, 0 failed, 1 warning**；QA `65.65s`、作者复跑 `62.24s`（区间 `62.24–65.65s`）；**无 skip/xfail**；`test_mvp_e2e.py` 16 项（14 非 live + 2 live 通过）+ `test_user_system.py` 40 项（33 函数 + 匿名路由参数化 8 例；较上轮 +10）。
+- [x] **全量自动化（2026-12-27 断连恢复/ASR 修复）**：`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q` → **`80 passed, 1 warning in 19.62s`**；无 skip/xfail；新增 9 项回归见 14.7/16.4（`test_analysis_result_recovery_endpoint_and_idempotent_retry`、`test_stepfun_long_audio_skip_full_omni_and_short_audio_keeps_fallback`、`test_stepfun_total_timeout_caps_slow_attempt`、`test_omni_chunk_total_timeout_and_net_diagnostics`、`test_mp3_omni_fallback_uses_mp3_format`、`test_long_stepfun_failure_forces_chunked_retry_even_with_low_speech`、`test_edgeone_json_uses_current_max_duration_and_regions_schema`、`test_pg_analysis_result_roundtrip_and_failed_guard`、`test_phase_timer_finalize_open_records_inflight_span`）。
+- [x] **历史全量自动化（v1.1）**：`PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest tests -q` → **56 passed, 0 failed, 1 warning**；QA `65.65s`、作者复跑 `62.24s`（区间 `62.24–65.65s`）；**无 skip/xfail**；`test_mvp_e2e.py` 16 项（14 非 live + 2 live 通过）+ `test_user_system.py` 40 项（33 函数 + 匿名路由参数化 8 例；较上轮 +10）。
 - [x] 测试基线：`tests/conftest.py`（`ITALK_ENV=test`、`ITALK_ALLOW_TEST_MODE=1`、`ITALK_DEV_ECHO_OTP=1`、`ITALK_LOCAL_ADMIN_BOOTSTRAP=0`、`ADMIN_TOKEN=qa-admin-token`、`ITALK_ADMIN_TOKEN=""`、测试密钥、放大限额）与每测试独立 SQLite；`tests/qa_helpers.py` 含 ADMIN_JZ 两步登录辅助；不改生产代码。
 - [x] **上一轮浏览器证据（`[0.2.0]`，旧 UI）**：Headless Chrome 159（CDP）+ 前端 Playwright 隔离副本（未入库）的详细清单见 16.8；**不作为 v1.1 landing/登录自动验证/2 次 60 秒倒计时/ADMIN_TOKEN 二步的验收依据**，仅作未变更组件（手势盘、游客、管理台按钮、429 重试卡）的参考。
 - [x] **v1.1 浏览器回归（前端最终实测；非仓库自动化）**：隔离副本 `/tmp/italk-ui-test`（独立 DB + 真实 Chrome；静态文件与项目 `static` 逐文件一致；测试 token 非 `.env` 真值；测试服务已停）+ 截图 `shots/v2-*.png`（未入库）。已实测见 16.9：landing 三按钮、登录自动验证 + 本地校验 + 记住邮箱全部分支、`ADMIN_JZ` 错误手势 2 次真实 60 秒倒计时与解锁、管理员验证页（错 token 401/再错 429+倒计时/正确 token 进入/challenge 篡改 400/503 路由注入/返回登录清 challenge）、注册深链与关闭/满额提示、忘记手势重置、游客从 landing 启动与回落地/回放、会话过期回 landing、test-mode 登录后 `?test=1` 正常。**注意：本轮游客自动停止用时钟快进（真实 30s 沿用上轮）；管理员用邮箱登录、真实 `.env` ADMIN_TOKEN 值、真实 SMTP、0 控制台计数未在本轮最终清单中单列。**
@@ -1069,7 +1113,7 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 
 ## 17. 已知限制与后续升级
 
-1. **仅本地 SQLite 单机原型**：没有 PostgreSQL/EdgeOne 部署；`BEGIN IMMEDIATE` 依赖单进程串行写；迁移到 Serverless 多实例需要重做锁/原子性（第 15 节）。
+1. **本地 SQLite 默认、线上 PG 待复验**：本地默认 SQLite；`BEGIN IMMEDIATE` 依赖单进程串行写。EdgeOne PostgreSQL 迁移脚本与适配层已就绪，但 2026-12-27 本次修复后仍需重新部署、执行 `005_analysis_results.sql` 并复验（第 15 节）；多实例锁/原子性依赖 RPC 与租约。
 2. **管理员开通与登录**：生产管理员通过 `ITALK_ADMIN_EMAIL` 邮箱验证码开通的路径**尚未实现**；当前只有本地 `ITALK_LOCAL_ADMIN_BOOTSTRAP` 后门（生产可强制关闭）。本地 `ADMIN_JZ` 使用**公开的固定 Z 手势**，登录安全实际依赖 `ADMIN_TOKEN` 的强度与保管（本地 `.env` 的开发 token 不得用于生产）；`ADMIN_TOKEN` 丢失时只能改本机 `.env` 后重启；管理员禁止邮箱 OTP 重置手势；没有“创建管理员/邀请同事为管理员”的 UI。
 3. **周报 LLM 未纳入护栏**（待补齐）：`GET /api/weekly-report`（懒生成与 `refresh=true`）触发的模型调用不占 `llm_slots`、不计入 `llm_usage_daily` 预算；当前只对 refresh 做每用户 10 分钟节流。
 4. **无手机号验证**：仅邮箱 OTP；手机号与短信通道为预留升级（7.8）。
@@ -1079,7 +1123,7 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 8. **清理任务缺失**：`auth_sessions`（过期/撤销）、`email_otps`、`practice_attempts`、`rate_limits`、`login_guards`（过期锁在下次检查时删除，其余行保留）、`guest_trials`、`audit_events`、旧切片均无定期清理；本地原型数据量小可接受，线上需定时任务与保留策略。
 9. **登录/重置的枚举与验证码细节**：注册路径会明确返回 `EMAIL_TAKEN`（注册场景可接受）；重置路径对未知邮箱/禁用账号/管理员统一响应，但注册验证码请求对已注册邮箱返回 `EMAIL_TAKEN`；一次性邮箱黑名单有限；`googlemail.com` 与 `gmail.com` 不合并；未知标识的登录守卫键为 `ident:<HMAC(小写去空白 identifier)>`，不同大小写/`+tag` 变体在“未知标识”层面可能形成不同键（账号存在时按 `acct:<id>` 归一）。
 10. **手势与登录锁的安全边界**：4–9 点空间与弱图案限制下熵有限，普通用户仅靠 PBKDF2 200k + pepper + 2 次/60 秒登录锁；无 MFA/设备管理；重置验证码是最重要的找回通道，需保护好邮箱。**每账号仅 2 次失败即锁 60 秒**意味着知道账号标识的人可故意输错两次造成最长 60 秒的临时锁定（低阈值换低误伤/高安全性；锁定期不泄露“账号存在/手势对错”，用户可等 60 秒或用邮箱 OTP 重置解除；未知标识同样 2 次/60 秒）。管理员固定 Z 已公开，二步 `ADMIN_TOKEN` 是实际安全边界；`admin_challenge` 为无状态 HMAC（5 分钟 TTL），**未做一次性消费/重放记录**（有效期内重放仍需正确 token）。
-11. **超时/并发细节**：后端已用 `asyncio.wait_for` 实现 100 秒整请求超时（`ITALK_ANALYSIS_TIMEOUT_S`，超时 504 并释放 claim/槽位，504 无 `code`）；但前端未主动 `AbortController` 中止，只会在收到 504 后保留录音重试。`llm_slots` 租约 120 秒略长于 100 秒请求预算，极端情况下（事件循环阻塞/取消不及时）仍有租约被抢占的边界；上线前应结合 EdgeOne 函数超时做压测并核对长尾。
+11. **超时/并发/恢复边界**：后端已用 `asyncio.wait_for` 实现 100 秒整请求超时（`ITALK_ANALYSIS_TIMEOUT_S`，超时 504 并释放 claim/槽位，504 无 `code`）。前端未主动 `AbortController` 中止；正常 504 走重试卡，客户端/链路提前断连（如 iOS Safari/WebKit 约 60s 默认请求超时）时由 `recoverAnalyzedResult()` 轮询 `GET /api/analysis/result` 最长约 55 秒兜底。已知边界：① 恢复依赖 `analysis_results` 迁移与后端进程在断连后继续运行到完成（实测 EdgeOne 在函数预算内会继续执行；若函数被强制杀死则只能 `failed/STALE_RUNNING` 后重试）；② 若请求在写 `running` 前被切断（如排队等槽阶段），恢复会很快返回 `none` 并回到重试卡；③ 结果 JSON 保存/查询为 best-effort，失败只记 `analysis_result_store_failed` warning，不阻断主链路；④ `llm_slots` 租约 120 秒略长于 100 秒请求预算，极端情况下（事件循环阻塞/取消不及时）仍有租约被抢占的边界；⑤ 恢复轮询只在页面存活时有效，刷新/关闭页面后 `attempt_id` 丢失（如需跨刷新恢复需另存 `sessionStorage`，本轮未做）。上线前应结合 EdgeOne 函数上限做压测并核对长尾。
 12. **测试模式后门**：`ITALK_ALLOW_TEST_MODE=1` 时 `X-iTALK-User-Id: test-sandbox-user` 可免登录访问沙盒数据；本地 `.env` 默认开启仅用于开发，生产必须设 `ITALK_ENV=production` 与 `ITALK_ALLOW_TEST_MODE=0`（代码已强制 production 关闭）。
 13. **前端交互（另见 design.md）**：游客回放使用浏览器内存 Blob，离开页面即丢失；不提供下载；游客组合固定 `lang_pref="random"`（不读取任何账号的语言设置）。
 
@@ -1089,5 +1133,6 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 
 | 日期 | 版本 | 变更 |
 | :--- | :--- | :--- |
+| 2026-12-27 | `v1.1.1` | **约 60s 断连结果恢复 + 长音频 ASR 回退修复**：`edgeone.json` 改用当前官方 schema `cloudFunctions.maxDuration=120` + `cloudFunctions.regions.overseas=["ap-singapore"]`（原根级 `overseasRegions` 无效；`maxDuration` 原本合法；60s 更可能来自 iOS Safari/WebKit 客户端超时，待 curl/真机对照）；新增 `analysis_results` 表（`migrations/005_analysis_results.sql`，48h 清理）、`GET /api/analysis/result`、`done` 幂等重放（`X-Analysis-Replay`）与 `409 ANALYSIS_RUNNING`；前端断连后自动轮询取回评分；StepFun 单次总预算 30s、OMNI 分片总预算 30s、长音频（>34s）失败跳过整段 OMNI 直走停顿分片 OMNI 并加 `duration_hint_s` + 强制二分护栏；修复 MP3 整段 OMNI `format`；失败诊断补充 tcp/tls/up/ttfb/rd 分阶段耗时并放宽 `error_msg` 到 480；pytest `80 passed`（实际耗时见 CHANGELOG）。 |
 | 2026-12-27 | `v1.1` | **UX 迭代**：极简 landing（仅品牌 +「登录 / 注册 / 游客」）；登录页账号（邮箱/`ADMIN_JZ`）+ 手势画完即自动验证（无登录按钮）+ 记住邮箱；登录守卫 `login_guards` **2 次失败/60 秒 `LOGIN_LOCKED`**（取代旧 5 次/15 分钟与 `GESTURE_LOCKED`；未知标识同样锁定；手势与 token 共用守卫）；本地管理员 `ADMIN_JZ` 固定 Z 手势（旧 `ADMIN` 启动时就地迁移）+ **`ADMIN_TOKEN` 二步验证**（`POST /api/auth/admin/verify-token`、5 分钟 HMAC `admin_challenge`、`ADMIN_TOKEN`/`ITALK_ADMIN_TOKEN`）；管理员禁用邮箱 OTP 重置；删除 `POST /api/auth/admin/first-gesture` 与首次设置流程（`admin_setup_available` 恒 false）；新增 `login_guards` 表（用户系统共 12 表）与 `ADMIN_TOKEN` env；`scripts/local_admin.py` 增 `reset-guest`、`reset-gesture` 改为重写固定 Z；文案精简。同步更新 README、design（v3.6）、MVP、架构与 CHANGELOG `[0.2.1]`；自动化/浏览器最终验证结果见 CHANGELOG。 |
 | 2026-12-27 | `v1.0` | 首版：新增用户系统（账号/9 宫格手势/邮箱 OTP/会话/20 席邀请制/防抢注/游客/ADMIN 管理台/LLM attempt-并发槽-日预算-每用户上限/审计），配套本地 SQLite 表结构与 API；同步更新 README、AGENTS、design、MVP、技术架构与 CHANGELOG。EdgeOne/PostgreSQL/SES/COS 迁移与生产管理员路径标为待实施。 |

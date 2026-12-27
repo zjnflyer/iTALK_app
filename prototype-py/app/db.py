@@ -219,6 +219,21 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_analysis_logs_created
               ON analysis_logs(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS analysis_results (
+              attempt_id TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              user_id TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'running',
+              result_json TEXT,
+              error_code TEXT,
+              error_msg TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              PRIMARY KEY (attempt_id, kind)
+            );
+            CREATE INDEX IF NOT EXISTS idx_analysis_results_user_updated
+              ON analysis_results(user_id, updated_at DESC);
             """
         )
 
@@ -2427,7 +2442,7 @@ def record_analysis_log(entry: dict[str, Any]) -> None:
                     int(entry.get("db_ms") or 0),
                     int(entry.get("total_ms") or 0),
                     str(entry.get("error_code") or "")[:64] or None,
-                    str(entry.get("error_msg") or "")[:240] or None,
+                    str(entry.get("error_msg") or "")[:480] or None,
                     now_s,
                 ),
             )
@@ -2447,6 +2462,177 @@ def record_analysis_log(entry: dict[str, Any]) -> None:
             obs_log.log_event("analysis_log_write_failed", level="warning", error=str(exc)[:160])
         except Exception:
             pass
+
+
+def _result_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0).isoformat(timespec="seconds")
+
+
+def mark_analysis_result_running(attempt_id: str, kind: str, user_id: str) -> None:
+    """Upsert a fresh ``running`` marker so a disconnected client can recover later."""
+    if not attempt_id or not kind:
+        return
+    if is_pg_backend():
+        from . import pg_db
+
+        pg_db.mark_analysis_result_running(attempt_id, kind, user_id)
+        return
+    try:
+        init_db()
+        now_s = _result_now_iso()
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO analysis_results (
+                  attempt_id, kind, user_id, status, result_json,
+                  error_code, error_msg, created_at, updated_at
+                ) VALUES (?,?,?,'running',NULL,NULL,NULL,?,?)
+                ON CONFLICT(attempt_id, kind) DO UPDATE SET
+                  user_id = excluded.user_id,
+                  status = 'running',
+                  result_json = NULL,
+                  error_code = NULL,
+                  error_msg = NULL,
+                  updated_at = excluded.updated_at
+                WHERE analysis_results.status != 'done'
+                """,
+                (attempt_id, kind, user_id, now_s, now_s),
+            )
+            conn.commit()
+    except Exception as exc:
+        _log_result_write_failure("mark_running", exc)
+
+
+def save_analysis_result(
+    attempt_id: str, kind: str, user_id: str, result: dict[str, Any]
+) -> None:
+    """Persist the final response JSON keyed by attempt so retries/network drops can recover it."""
+    if not attempt_id or not kind:
+        return
+    if is_pg_backend():
+        from . import pg_db
+
+        pg_db.save_analysis_result(attempt_id, kind, user_id, result)
+        return
+    try:
+        payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        now_s = _result_now_iso()
+        init_db()
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO analysis_results (
+                  attempt_id, kind, user_id, status, result_json,
+                  error_code, error_msg, created_at, updated_at
+                ) VALUES (?,?,?,'done',?,NULL,NULL,?,?)
+                ON CONFLICT(attempt_id, kind) DO UPDATE SET
+                  user_id = excluded.user_id,
+                  status = 'done',
+                  result_json = excluded.result_json,
+                  error_code = NULL,
+                  error_msg = NULL,
+                  updated_at = excluded.updated_at
+                """,
+                (attempt_id, kind, user_id, payload, now_s, now_s),
+            )
+            # Recovery is only useful for minutes after a request; keep the table bounded.
+            cutoff = (
+                datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=48)
+            ).isoformat(timespec="seconds")
+            conn.execute(
+                "DELETE FROM analysis_results WHERE updated_at < ? AND NOT (attempt_id = ? AND kind = ?)",
+                (cutoff, attempt_id, kind),
+            )
+            conn.commit()
+    except Exception as exc:
+        _log_result_write_failure("save", exc)
+
+
+def mark_analysis_result_failed(
+    attempt_id: str, kind: str, user_id: str, error_code: str, error_msg: str
+) -> None:
+    """Mark a running analysis failed (never overwrite an already-saved result)."""
+    if not attempt_id or not kind:
+        return
+    if is_pg_backend():
+        from . import pg_db
+
+        pg_db.mark_analysis_result_failed(attempt_id, kind, user_id, error_code, error_msg)
+        return
+    try:
+        init_db()
+        with get_conn() as conn:
+            conn.execute(
+                """
+                UPDATE analysis_results
+                SET status = 'failed', error_code = ?, error_msg = ?, updated_at = ?
+                WHERE attempt_id = ? AND kind = ? AND user_id = ? AND status != 'done'
+                """,
+                (
+                    str(error_code or "")[:64] or None,
+                    str(error_msg or "")[:240] or None,
+                    _result_now_iso(),
+                    attempt_id,
+                    kind,
+                    user_id,
+                ),
+            )
+            conn.commit()
+    except Exception as exc:
+        _log_result_write_failure("mark_failed", exc)
+
+
+def get_analysis_result(attempt_id: str, kind: str, user_id: str) -> dict[str, Any] | None:
+    """Return ``{status, result, error_code, error_msg, updated_at}`` for an owned attempt."""
+    if not attempt_id or not kind or not user_id:
+        return None
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.get_analysis_result(attempt_id, kind, user_id)
+    try:
+        init_db()
+        with get_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT status, result_json, error_code, error_msg, updated_at
+                FROM analysis_results
+                WHERE attempt_id = ? AND kind = ? AND user_id = ?
+                """,
+                (attempt_id, kind, user_id),
+            ).fetchone()
+        if row is None:
+            return None
+        result = None
+        if row["result_json"]:
+            try:
+                result = json.loads(row["result_json"])
+            except (TypeError, ValueError):
+                result = None
+        return {
+            "status": str(row["status"] or "running"),
+            "result": result,
+            "error_code": row["error_code"],
+            "error_msg": row["error_msg"],
+            "updated_at": row["updated_at"],
+        }
+    except Exception as exc:
+        _log_result_write_failure("get", exc)
+        return None
+
+
+def _log_result_write_failure(stage: str, exc: Exception) -> None:
+    try:
+        from . import obs_log
+
+        obs_log.log_event(
+            "analysis_result_store_failed",
+            level="warning",
+            stage=stage,
+            error=str(exc)[:160],
+        )
+    except Exception:
+        pass
 
 
 _ASR_ENGINE_CACHE: dict[str, Any] = {"val": None, "ts": 0.0}

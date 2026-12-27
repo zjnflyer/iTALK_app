@@ -1396,14 +1396,16 @@ def test_attempt_guard_requires_attempt_and_claims_each_step_once(isolated_db, m
         assert s1["attempt_expires_at"]
         assert len(s1["shop_items"]) == 2
 
-        # First warmup succeeds; replaying the same step is rejected.
+        # First warmup succeeds; replaying the same step returns the stored result
+        # (idempotent recovery after a gateway/network drop) without re-running the model.
         w1 = post_warmup_analyze(client, attempt1)
         assert w1.status_code == 200, w1.text
         assert w1.json() == {"passed": True, "stub": True, "kind": "warmup"}
 
         replay = post_warmup_analyze(client, attempt1)
-        assert replay.status_code == 409
-        assert replay.json()["code"] == "ATTEMPT_ALREADY_CLAIMED"
+        assert replay.status_code == 200, replay.text
+        assert replay.headers.get("X-Analysis-Replay") == "1"
+        assert replay.json() == w1.json()
         assert [c[0] for c in calls] == ["warmup"]
 
         # Top energy back up only to start a second attempt for ordering checks.
@@ -1427,8 +1429,9 @@ def test_attempt_guard_requires_attempt_and_claims_each_step_once(isolated_db, m
         assert p2.json() == {"stub": True, "kind": "practice", "session_id": "stub-session"}
 
         p2_again = post_practice_analyze(client, attempt2)
-        assert p2_again.status_code == 409
-        assert p2_again.json()["code"] == "ATTEMPT_ALREADY_CLAIMED"
+        assert p2_again.status_code == 200, p2_again.text
+        assert p2_again.headers.get("X-Analysis-Replay") == "1"
+        assert p2_again.json() == p2.json()
         assert [c[0] for c in calls] == ["warmup", "warmup", "practice"]
 
         with db.get_conn() as conn:
@@ -1644,6 +1647,12 @@ def test_analysis_timeout_returns_504_and_releases_attempt_claim(isolated_db, mo
         usage = auth._usage_today()
         assert usage["analyses_started"] == 1
         assert usage["analyses_completed"] == 0
+        failed = client.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "warmup"}
+        )
+        assert failed.status_code == 200
+        assert failed.json()["status"] == "failed"
+        assert failed.json()["code"] == "TIMEOUT_504"
 
         # After the timeout budget is restored, the same attempt is retryable.
         monkeypatch.setattr(app_main, "_analysis_timeout_s", lambda: 5.0)
@@ -1658,6 +1667,128 @@ def test_analysis_timeout_returns_504_and_releases_attempt_claim(isolated_db, mo
         assert row["warmup_done_at"] is not None
         assert [c[0] for c in calls] == ["warmup", "warmup"]
         assert auth._usage_today()["analyses_completed"] == 1
+        recovered = client.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "warmup"}
+        )
+        assert recovered.json()["status"] == "done"
+        assert recovered.json()["result"] == {"passed": True, "stub": True, "kind": "warmup"}
+
+
+def test_analysis_result_recovery_endpoint_and_idempotent_retry(isolated_db, monkeypatch):
+    """A gateway drop can strand a finished result; recover it by attempt_id.
+
+    Also covers: running marker → 409 ANALYSIS_RUNNING, stale running rows,
+    owner isolation, invalid kind, and replay without a second model call.
+    """
+    calls = patch_analyzers(monkeypatch)
+
+    # Unauthenticated result lookup is rejected.
+    with TestClient(app) as anon:
+        unauth = anon.get(
+            "/api/analysis/result", params={"attempt_id": "whatever", "kind": "practice"}
+        )
+        assert unauth.status_code == 401
+
+    with TestClient(app) as client:
+        login_cookie(client)
+        assert client.get(
+            "/api/analysis/result", params={"attempt_id": "missing", "kind": "practice"}
+        ).json() == {"status": "none"}
+
+        start = client.post("/api/practice/start")
+        assert start.status_code == 200, start.text
+        attempt_id = start.json()["attempt_id"]
+
+        warmup = post_warmup_analyze(client, attempt_id)
+        assert warmup.status_code == 200, warmup.text
+        warmup_lookup = client.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "warmup"}
+        )
+        assert warmup_lookup.headers.get("cache-control") == "no-store"
+        assert warmup_lookup.json()["status"] == "done"
+        assert warmup_lookup.json()["result"] == warmup.json()
+
+        # A concurrently running practice analysis rejects duplicates with a
+        # recoverable code instead of consuming the attempt or rerunning the model.
+        db.mark_analysis_result_running(attempt_id, "practice", db.DEFAULT_USER_ID)
+        running = post_practice_analyze(client, attempt_id)
+        assert running.status_code == 409, running.text
+        assert running.json()["code"] == "ANALYSIS_RUNNING"
+        assert [c[0] for c in calls] == ["warmup"]
+        assert client.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "practice"}
+        ).json() == {"status": "running"}
+
+        # A killed serverless invocation cannot stay "running" forever; stale
+        # markers surface as failed and do not block a retry.
+        with db.get_conn() as conn:
+            conn.execute(
+                "UPDATE analysis_results SET updated_at = ? WHERE attempt_id = ? AND kind = 'practice'",
+                ("2020-01-01T00:00:00", attempt_id),
+            )
+            conn.commit()
+        stale = client.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "practice"}
+        )
+        assert stale.json()["status"] == "failed"
+        assert stale.json()["code"] == "STALE_RUNNING"
+
+        practice = post_practice_analyze(client, attempt_id)
+        assert practice.status_code == 200, practice.text
+        assert [c[0] for c in calls] == ["warmup", "practice"]
+        stored = client.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "practice"}
+        )
+        assert stored.json()["status"] == "done"
+        assert stored.json()["result"] == practice.json()
+
+        replay = post_practice_analyze(client, attempt_id)
+        assert replay.status_code == 200, replay.text
+        assert replay.headers.get("X-Analysis-Replay") == "1"
+        assert replay.json() == practice.json()
+        assert [c[0] for c in calls] == ["warmup", "practice"]  # no duplicate model run
+
+        bad_kind = client.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "other"}
+        )
+        assert bad_kind.status_code == 400
+        assert bad_kind.json()["code"] == "INVALID_ANALYSIS_KIND"
+
+    # Another account cannot read or replay someone else's stored result.
+    with TestClient(app) as other:
+        login_cookie(
+            other, "qa-result-other", email="qa-result-other@example.com", gesture=GESTURE_C
+        )
+        stolen_lookup = other.get(
+            "/api/analysis/result", params={"attempt_id": attempt_id, "kind": "practice"}
+        )
+        assert stolen_lookup.json() == {"status": "none"}
+        stolen_submit = post_practice_analyze(other, attempt_id)
+        assert stolen_submit.status_code == 409
+        assert stolen_submit.json()["code"] == "ATTEMPT_INVALID"
+    assert [c[0] for c in calls] == ["warmup", "practice"]
+
+    # Saves prune result rows older than 48h so the recovery table stays bounded.
+    with db.get_conn() as conn:
+        conn.execute(
+            "INSERT INTO analysis_results(attempt_id, kind, user_id, status, result_json, "
+            "created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+            (
+                "attempt-old-48h",
+                "practice",
+                db.DEFAULT_USER_ID,
+                "done",
+                '{"old":true}',
+                "2020-01-01T00:00:00",
+                "2020-01-01T00:00:00",
+            ),
+        )
+        conn.commit()
+    db.save_analysis_result("attempt-cleanup", "practice", db.DEFAULT_USER_ID, {"cleanup": True})
+    assert db.get_analysis_result("attempt-old-48h", "practice", db.DEFAULT_USER_ID) is None
+    assert db.get_analysis_result("attempt-cleanup", "practice", db.DEFAULT_USER_ID)["result"] == {
+        "cleanup": True
+    }
 
 
 def test_test_workbench_bypass_skips_attempt_only_when_test_mode_allowed(

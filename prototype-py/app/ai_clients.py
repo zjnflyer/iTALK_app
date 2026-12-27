@@ -92,6 +92,15 @@ class _PhaseTimer:
                 total += v
         return total
 
+    def finalize_open(self, *, at: float | None = None) -> None:
+        """Close in-flight spans on timeout/cancel so diagnostics show where it stalled."""
+        if not self._starts:
+            return
+        now = at if at is not None else time.perf_counter()
+        for key, t0 in list(self._starts.items()):
+            self.spans[key] = self.spans.get(key, 0) + int(round((now - t0) * 1000))
+        self._starts.clear()
+
     def summary(self, total_ms: int) -> dict[str, Any]:
         tcp_ms = self._pick("connect_tcp")
         tls_ms = self._pick("start_tls")
@@ -123,6 +132,40 @@ class _PhaseTimer:
         kbps = f"({s['upload_kbps']}KB/s)" if s["upload_kbps"] is not None else ""
         conn = "复用" if s["reused_conn"] else f"tcp{s['tcp_ms']}+tls{s['tls_ms']}"
         return f"{label} {kb:.0f}KB {conn} up{s['upload_ms']}ms{kbps} ttfb{s['ttfb_ms']}ms rd{s['read_ms']}ms"
+
+
+def _net_brief(net: dict[str, Any] | None) -> str:
+    """Compact phase breakdown for failed calls (no secrets, fixed-length)."""
+    if not net:
+        return "net —"
+    return (
+        f"tcp{int(net.get('tcp_ms') or 0)}+tls{int(net.get('tls_ms') or 0)} "
+        f"up{int(net.get('upload_ms') or 0)}ms "
+        f"ttfb{int(net.get('ttfb_ms') or 0)}ms rd{int(net.get('read_ms') or 0)}ms"
+    )
+
+
+def _positive_float_env(name: str, default: float) -> float:
+    try:
+        value = float(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _stepfun_total_timeout_s() -> float:
+    """Overall wall-clock cap for one StepFun attempt (connect+upload+inference)."""
+    return _positive_float_env("ITALK_STEPFUN_TOTAL_TIMEOUT_S", 30.0)
+
+
+def _omni_full_fallback_max_s() -> float:
+    """Above this duration, skip full-file OMNI fallback and let chunked retry handle it."""
+    return _positive_float_env("ITALK_OMNI_FULL_FALLBACK_MAX_S", 34.0)
+
+
+def _omni_chunk_total_timeout_s() -> float:
+    """Overall wall-clock cap for one OMNI chunk attempt (connect+upload+inference)."""
+    return _positive_float_env("ITALK_OMNI_CHUNK_TOTAL_TIMEOUT_S", 30.0)
 
 
 def _omni_vocal_diag_with_stepfun() -> bool:
@@ -329,20 +372,27 @@ async def transcribe_chunk_omni(
             "max_tokens": effective_max_tokens,
         }
     )
+    body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    timer = _PhaseTimer(upload_bytes=len(body_bytes))
     t0 = time.perf_counter()
     try:
-        resp = await _get_async_client().post(
-            f"{ms.omni.base_url.rstrip('/')}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {ms.omni.api_key}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-            timeout=40.0,
+        resp = await asyncio.wait_for(
+            _get_async_client().post(
+                f"{ms.omni.base_url.rstrip('/')}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {ms.omni.api_key}",
+                    "Content-Type": "application/json",
+                },
+                content=body_bytes,
+                timeout=httpx.Timeout(connect=8.0, write=15.0, read=20.0, pool=5.0),
+                extensions={"trace": timer.trace},
+            ),
+            timeout=_omni_chunk_total_timeout_s(),
         )
         resp.raise_for_status()
         res_json = resp.json()
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        net = timer.summary(elapsed_ms)
         choice = res_json["choices"][0]
         finish_reason = str(choice.get("finish_reason") or "")
         usage = res_json.get("usage") or {}
@@ -366,6 +416,7 @@ async def transcribe_chunk_omni(
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
             reasoning_tokens=r_tokens,
+            net=net,
         )
         return {
             "transcript": transcript,
@@ -374,9 +425,12 @@ async def transcribe_chunk_omni(
             "usage": usage,
             "reasoning_tokens": r_tokens,
             "latency_ms": elapsed_ms,
+            "net": net,
         }
     except Exception as exc:
+        timer.finalize_open()
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        net = timer.summary(elapsed_ms)
         obs_log.log_event(
             "llm_call_error",
             level="error",
@@ -387,6 +441,7 @@ async def transcribe_chunk_omni(
             elapsed_ms=elapsed_ms,
             error_type=type(exc).__name__,
             error=str(exc)[:200],
+            net=net,
         )
         return {
             "transcript": "",
@@ -396,6 +451,8 @@ async def transcribe_chunk_omni(
             "reasoning_tokens": 0,
             "latency_ms": elapsed_ms,
             "error": str(exc)[:200],
+            "error_type": type(exc).__name__,
+            "net": net,
         }
 
 
@@ -433,6 +490,7 @@ async def transcribe_and_listen(
     *,
     context_hint: str = "",
     need_vocal_diag: bool = True,
+    duration_hint_s: float | None = None,
 ) -> dict[str, Any]:
     """Dual-path ASR + Native Acoustic Listen Adapter.
 
@@ -466,6 +524,10 @@ async def transcribe_and_listen(
     # supports response_format="json"|"text" (NOT "verbose_json") and returns {"text": "..."}.
     diag_parts: list[str] = []
     am = _audio_meta(wav_path)
+    if duration_hint_s and duration_hint_s > 0:
+        # Use the same duration source as the evaluator's pause splitter so the
+        # long-audio fallback decision can never disagree with chunk count.
+        am = {**am, "duration_s": round(float(duration_hint_s), 1)}
     if selected_engine == "stepfun" and ms.asr.api_key:
         wav_bytes_len = wav_path.stat().st_size if wav_path.exists() else 0
         timer = _PhaseTimer(upload_bytes=wav_bytes_len)
@@ -475,13 +537,16 @@ async def transcribe_and_listen(
                 files = {"file": (am["filename"], f, am["mime"])}
                 data = {"model": ms.asr.model, "response_format": "json"}
                 headers = {"Authorization": f"Bearer {ms.asr.api_key}"}
-                resp = await _get_async_client().post(
-                    ms.asr.endpoint,
-                    headers=headers,
-                    data=data,
-                    files=files,
-                    timeout=httpx.Timeout(connect=8.0, write=20.0, read=25.0, pool=5.0),
-                    extensions={"trace": timer.trace},
+                resp = await asyncio.wait_for(
+                    _get_async_client().post(
+                        ms.asr.endpoint,
+                        headers=headers,
+                        data=data,
+                        files=files,
+                        timeout=httpx.Timeout(connect=8.0, write=20.0, read=25.0, pool=5.0),
+                        extensions={"trace": timer.trace},
+                    ),
+                    timeout=_stepfun_total_timeout_s(),
                 )
                 resp.raise_for_status()
                 payload = resp.json()
@@ -515,11 +580,28 @@ async def transcribe_and_listen(
                     net=net,
                 )
         except Exception as exc:
+            timer.finalize_open()
             elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
             net = timer.summary(elapsed_ms)
             asr_meta["stepfun_error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
             asr_meta["stepfun_net"] = net
-            diag_parts.append(f"SF失败({type(exc).__name__} {elapsed_ms}ms)→回退OMNI")
+            asr_meta["stepfun_failed"] = True
+            # Long practice audio: full-file OMNI base64 upload is the same large payload
+            # that just stalled. Let evaluator's pause-aligned chunked OMNI retry (Layer 3)
+            # recover with smaller, concurrent uploads instead of burning another 20s+.
+            skip_full_omni = bool(
+                need_vocal_diag
+                and ms.omni.api_key
+                and float(am.get("duration_s") or 0.0) > _omni_full_fallback_max_s()
+            )
+            asr_meta["skip_full_omni"] = skip_full_omni
+            # Keep the "fallback" marker so adaptive latency telemetry never
+            # attributes StepFun's timeout to the OMNI engine.
+            engine_used = "fallback"
+            target = "直接分片OMNI" if skip_full_omni else "回退OMNI"
+            diag_parts.append(
+                f"SF失败({type(exc).__name__} {elapsed_ms}ms; {_net_brief(net)})→{target}"
+            )
             obs_log.log_event(
                 "llm_call_error",
                 level="warning",
@@ -538,7 +620,11 @@ async def transcribe_and_listen(
     run_omni_vocal_diag = need_vocal_diag and (
         not asr_meta["used_dedicated_asr"] or _omni_vocal_diag_with_stepfun()
     )
-    if ms.omni.api_key and (not transcript or run_omni_vocal_diag):
+    if (
+        ms.omni.api_key
+        and (not transcript or run_omni_vocal_diag)
+        and not asr_meta.get("skip_full_omni")
+    ):
         audio_b64 = base64.b64encode(wav_path.read_bytes()).decode("ascii")
         data_uri = f"data:{am['mime']};base64,{audio_b64}"
         wav_dur_s = am["duration_s"]
@@ -595,7 +681,7 @@ async def transcribe_and_listen(
                     {
                         "role": "user",
                         "content": [
-                            {"type": "input_audio", "input_audio": {"data": data_uri, "format": "wav"}},
+                            {"type": "input_audio", "input_audio": {"data": data_uri, "format": am["format"]}},
                             {"type": "text", "text": prompt},
                         ],
                     }
@@ -657,13 +743,16 @@ async def transcribe_and_listen(
                 net=net,
             )
         except Exception as exc:
+            timer.finalize_open()
             elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
             net = timer.summary(elapsed_ms)
             if not transcript:
                 asr_meta["finish_reason"] = "error"
                 asr_meta["latency_ms"] = elapsed_ms
                 asr_meta["net"] = net
-            diag_parts.append(f"OMNI失败({type(exc).__name__} {elapsed_ms}ms)")
+            diag_parts.append(
+                f"OMNI失败({type(exc).__name__} {elapsed_ms}ms; {_net_brief(net)})"
+            )
             vocal_diag["omni_error"] = str(exc)[:200]
             obs_log.log_event(
                 "llm_call_error",
@@ -679,7 +768,7 @@ async def transcribe_and_listen(
             )
 
     if diag_parts:
-        asr_meta["diag_line"] = " | ".join(diag_parts)[:240]
+        asr_meta["diag_line"] = " | ".join(diag_parts)[:480]
 
     return {
         "engine": engine_used,

@@ -129,6 +129,21 @@ CREATE TABLE IF NOT EXISTS analysis_logs (
 CREATE INDEX IF NOT EXISTS idx_analysis_logs_created
   ON analysis_logs(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS analysis_results (
+  attempt_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'running',
+  result_json TEXT,
+  error_code TEXT,
+  error_msg TEXT,
+  created_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS'),
+  updated_at TEXT NOT NULL DEFAULT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS'),
+  PRIMARY KEY (attempt_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_analysis_results_user_updated
+  ON analysis_results(user_id, updated_at DESC);
+
 -- ------------------------------------------------------------
 -- User system & LLM guard tables (12)
 -- ------------------------------------------------------------
@@ -282,6 +297,7 @@ ALTER TABLE daily_combo_overrides ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_achievements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE analysis_timings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE analysis_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE analysis_results ENABLE ROW LEVEL SECURITY;
 ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE trial_seats ENABLE ROW LEVEL SECURITY;
 ALTER TABLE trial_config ENABLE ROW LEVEL SECURITY;

@@ -1286,6 +1286,7 @@ function clearRetryCountdown() {
 function isRetryableAnalyzeError(err) {
   if (!err) return false;
   if (!err.status) return true; // network failure
+  if (err.status === 409 && err.code === "ANALYSIS_RUNNING") return true;
   if (err.status === 429) return true;
   if (err.status === 502 || err.status === 504) return true;
   if (err.status === 503 && err.code !== "DAILY_BUDGET_EXHAUSTED") return true;
@@ -1316,6 +1317,7 @@ function retryCardHtml(kind, info) {
   const status = info && info.status ? Number(info.status) : 0;
   const isQueue = status === 429;
   const isTimeout = status === 504;
+  const isStillRunning = info && info.code === "ANALYSIS_RUNNING";
   const isNetworkDrop = !status || /failed to fetch|networkerror|load failed/i.test((info && info.message) || "");
   const waitedText = info && info.elapsedSec > 0 ? `（已等待约 ${info.elapsedSec} 秒）` : "";
 
@@ -1326,6 +1328,9 @@ function retryCardHtml(kind, info) {
   if (isTimeout) {
     title = `本次分析超时，你的${noun}已保留`;
     desc = `服务端处理超时${waitedText}，不会重复扣减能量。点击下方按钮可直接用同一份录音重试。`;
+  } else if (isStillRunning) {
+    title = `AI 仍在后台生成，你的${noun}已保留`;
+    desc = "本次分析尚未写回结果，请稍候再点击重试；后台完成后会直接显示评分，不会重复扣减能量。";
   } else if (isNetworkDrop) {
     title = `网络或网关连接中断，你的${noun}已保留`;
     desc = `等待服务端返回时连接意外断开${waitedText}，可能是网关等待超时或网络波动；可直接点击下方按钮重试。`;
@@ -1408,6 +1413,86 @@ function estimateWaitSeconds(taskType, audioSec) {
   const sec = Math.max(2, Number(audioSec) || (taskType === "warmup" ? 15 : 30));
   const raw = (cfg.base_s + cfg.per_audio_s * sec) * (cfg.scale_factor || 1.08);
   return Math.round(Math.max(cfg.min_s, Math.min(cfg.max_s, raw)));
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * A gateway/network drop can cut the HTTP response while the serverless function
+ * keeps evaluating. Poll the attempt-keyed result endpoint so the finished
+ * feedback is shown instead of being stranded.
+ */
+const ANALYSIS_RECOVERY_AUTH_EXPIRED = "__analysis_recovery_auth_expired__";
+
+async function recoverAnalyzedResult(kind) {
+  if (!state.attemptId) return null;
+  const deadline = Date.now() + 55000;
+  const isWarmup = kind === "warmup";
+  setAnalyzing(
+    true,
+    isWarmup ? "网络波动，正在取回热身评分…" : "网络波动，正在取回评分结果…",
+    [
+      "AI 已在后台继续生成，请勿关闭页面…",
+      "连接恢复后会自动取回本次结果…",
+      "取回后不会重复扣减能量…",
+    ],
+    Math.max(6, Math.min(55, Math.round((deadline - Date.now()) / 1000)))
+  );
+  let pollErrors = 0;
+  while (Date.now() < deadline) {
+    await sleepMs(1500);
+    if (!state.attemptId) return null;
+    try {
+      const res = await apiGet(
+        `/api/analysis/result?attempt_id=${encodeURIComponent(state.attemptId)}&kind=${kind}`
+      );
+      pollErrors = 0;
+      if (res && res.status === "done" && res.result) return res.result;
+      if (res && (res.status === "failed" || res.status === "none")) return null;
+    } catch (e) {
+      if (e.status === 401 || e.isAuthExpired) return ANALYSIS_RECOVERY_AUTH_EXPIRED;
+      pollErrors += 1;
+      if (pollErrors >= 3) return null;
+    }
+  }
+  return null;
+}
+
+function finishWarmupAnalysis(res, estSec) {
+  state.warmupPendingSubmit = null;
+  state.practicePendingSubmit = null;
+  hideToast();
+  state.warmupResult = res;
+  if (state.bootstrap) {
+    if (res.profile) state.bootstrap.profile = res.profile;
+    if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
+    if (res.achievements) state.bootstrap.achievements = res.achievements;
+  }
+  setAnalyzing(false);
+  emitAppEvent("warmup:analyzed", { result: res, estimatedSec: estSec });
+  renderWarmup();
+  showWarmupRewardModal(res);
+}
+
+function finishPracticeAnalysis(res, estSec) {
+  state.practicePendingSubmit = null;
+  state.warmupPendingSubmit = null;
+  hideToast();
+  state.feedbackData = res;
+  state.lastPracticeAmethystReward = res.amethyst_reward || null;
+  state.selectedGood = "";
+  state.selectedFocus = "";
+  state.reflectionSaved = false;
+  if (state.bootstrap) {
+    if (res.profile) state.bootstrap.profile = res.profile;
+    if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
+    if (res.achievements) state.bootstrap.achievements = res.achievements;
+  }
+  setAnalyzing(false);
+  emitAppEvent("practice:analyzed", { result: res, estimatedSec: estSec });
+  openFlowView("feedback");
 }
 
 function setAnalyzing(show, title = "", steps = [], estimatedSec = 10) {
@@ -2655,25 +2740,32 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
     if (acousticsJson) fd.append("acoustics_json", acousticsJson);
     if (state.attemptId) fd.append("attempt_id", state.attemptId);
     const res = await apiPostForm("/api/warmup/analyze", fd);
-    state.warmupPendingSubmit = null;
-    state.practicePendingSubmit = null;
-    hideToast();
-    state.warmupResult = res;
-    if (state.bootstrap) {
-      if (res.profile) state.bootstrap.profile = res.profile;
-      if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
-      if (res.achievements) state.bootstrap.achievements = res.achievements;
+    finishWarmupAnalysis(res, estSec);
+  } catch (e) {
+    if (e.status === 401 || e.isAuthExpired) {
+      setAnalyzing(false);
+      return;
+    }
+    const elapsedMs = Date.now() - submitStartedAt;
+    const isBackendTimeout = e.status === 504 && /本次分析超时/.test(e.message || "");
+    const shouldRecover =
+      isRetryableAnalyzeError(e) &&
+      state.attemptId &&
+      e.status !== 429 &&
+      !isBackendTimeout &&
+      (elapsedMs >= 25000 || e.code === "ANALYSIS_RUNNING");
+    if (shouldRecover) {
+      const recovered = await recoverAnalyzedResult("warmup");
+      if (recovered === ANALYSIS_RECOVERY_AUTH_EXPIRED) return;
+      if (recovered) {
+        finishWarmupAnalysis(recovered, estSec);
+        return;
+      }
     }
     setAnalyzing(false);
-    emitAppEvent("warmup:analyzed", { result: res, estimatedSec: estSec });
-    renderWarmup();
-    showWarmupRewardModal(res);
-  } catch (e) {
-    setAnalyzing(false);
-    if (e.status === 401 || e.isAuthExpired) return;
     if (isRetryableAnalyzeError(e)) {
       // 429 / 504 / network drop: keep the recorded WAV alive in memory and reuse the same attempt.
-      const next = makePendingSubmit(blobOrFile, filename, audioSec, e, Date.now() - submitStartedAt);
+      const next = makePendingSubmit(blobOrFile, filename, audioSec, e, elapsedMs);
       next.events = events;
       next.acousticsJson = acousticsJson;
       state.warmupPendingSubmit = next;
@@ -3012,28 +3104,32 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
     }
 
     const res = await apiPostForm("/api/practice/analyze", fd);
-    state.practicePendingSubmit = null;
-    state.warmupPendingSubmit = null;
-    hideToast();
-    state.feedbackData = res;
-    state.lastPracticeAmethystReward = res.amethyst_reward || null;
-    state.selectedGood = "";
-    state.selectedFocus = "";
-    state.reflectionSaved = false;
-    if (state.bootstrap) {
-      if (res.profile) state.bootstrap.profile = res.profile;
-      if (res.latency_model) state.bootstrap.latency_model = res.latency_model;
-      if (res.achievements) state.bootstrap.achievements = res.achievements;
+    finishPracticeAnalysis(res, estSec);
+  } catch (e) {
+    if (e.status === 401 || e.isAuthExpired) {
+      setAnalyzing(false);
+      return;
+    }
+    const elapsedMs = Date.now() - submitStartedAt;
+    const isBackendTimeout = e.status === 504 && /本次分析超时/.test(e.message || "");
+    const shouldRecover =
+      isRetryableAnalyzeError(e) &&
+      state.attemptId &&
+      e.status !== 429 &&
+      !isBackendTimeout &&
+      (elapsedMs >= 25000 || e.code === "ANALYSIS_RUNNING");
+    if (shouldRecover) {
+      const recovered = await recoverAnalyzedResult("practice");
+      if (recovered === ANALYSIS_RECOVERY_AUTH_EXPIRED) return;
+      if (recovered) {
+        finishPracticeAnalysis(recovered, estSec);
+        return;
+      }
     }
     setAnalyzing(false);
-    emitAppEvent("practice:analyzed", { result: res, estimatedSec: estSec });
-    openFlowView("feedback");
-  } catch (e) {
-    setAnalyzing(false);
-    if (e.status === 401 || e.isAuthExpired) return;
     if (isRetryableAnalyzeError(e)) {
       // 429 / 504 / network drop: keep the recorded WAV and retry with the same attempt_id.
-      const next = makePendingSubmit(blobOrFile, filename, audioSec, e, Date.now() - submitStartedAt);
+      const next = makePendingSubmit(blobOrFile, filename, audioSec, e, elapsedMs);
       next.events = events;
       next.acousticsJson = acousticsJson;
       next.warmupType = warmupType;

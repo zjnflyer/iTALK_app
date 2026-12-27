@@ -854,10 +854,11 @@
         const stLabel = st === "ok" ? "成功" : st === "timeout" ? "超时" : "异常";
         const retryTag = l.asr_retried ? ` · 重试(${esc(l.asr_retry_mode || "yes")})` : "";
         const engineTag = l.asr_engine ? `<div class="muted-cell"><code>${esc(l.asr_engine)}</code></div>` : "";
+        const fullMsg = String(l.error_msg || "");
         const detailLine = l.error_code
-          ? `<div class="muted-cell">${esc(l.error_code)}${l.error_msg ? `: ${esc(String(l.error_msg).slice(0, 120))}` : ""}</div>`
+          ? `<div class="muted-cell" title="${esc(fullMsg)}">${esc(l.error_code)}${fullMsg ? `: ${esc(fullMsg.slice(0, 240))}` : ""}</div>`
           : l.error_msg
-            ? `<div class="muted-cell">${esc(String(l.error_msg).slice(0, 160))}</div>`
+            ? `<div class="muted-cell" title="${esc(fullMsg)}">${esc(fullMsg.slice(0, 240))}</div>`
             : "";
         return `
           <tr>

@@ -5,9 +5,11 @@ Serves every ``/api/*`` route via the existing FastAPI application in
 takes precedence for authenticated Blob audio clip delivery.
 
 EdgeOne's static framework detector expects an explicit ``FastAPI()`` instance
-assigned to ``app`` directly in this module, so we declare ``app = FastAPI(...)``
-here and mount the real iTALK ASGI app beneath a path normalizer that handles
-both stripped (``/health``) and unstripped (``/api/health``) routing modes.
+assigned to ``app`` directly in this module. Additionally, EdgeOne's ASGI
+gateway may invoke the function with ``root_path="/api"`` while keeping
+``path="/api/..."`` (or stripping ``/api``). ``_ApiPrefixNormalizer`` runs as
+outer middleware to always normalize ``path`` to ``/api/...`` and clear
+``root_path`` before routing hits ``_italk_app``.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from app.main import app as _italk_app  # noqa: E402
 
 
 class _ApiPrefixNormalizer:
-    """Ensure inner FastAPI app always sees ``/api/...`` paths."""
+    """Normalize ASGI path to ``/api/...`` and unconditionally clear ``root_path``."""
 
     def __init__(self, inner_app: Any) -> None:
         self._inner = inner_app
@@ -45,13 +47,15 @@ class _ApiPrefixNormalizer:
             path = str(scope.get("path") or "/")
             if not path.startswith("/"):
                 path = "/" + path
+            while path.startswith("/api/api/"):
+                path = path[4:]
             if not (path == "/api" or path.startswith("/api/")):
-                new_path = "/api" if path == "/" else f"/api{path}"
-                scope = dict(scope)
-                scope["path"] = new_path
-                if "raw_path" in scope:
-                    scope["raw_path"] = new_path.encode("latin-1", errors="ignore")
-                scope["root_path"] = ""
+                path = "/api" if path == "/" else f"/api{path}"
+            scope = dict(scope)
+            scope["path"] = path
+            scope["root_path"] = ""
+            if "raw_path" in scope:
+                scope["raw_path"] = path.encode("latin-1", errors="ignore")
         await self._inner(scope, receive, send)
 
 
@@ -68,4 +72,5 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
-app.mount("/", _ApiPrefixNormalizer(_italk_app))
+app.add_middleware(_ApiPrefixNormalizer)
+app.mount("/", _italk_app)

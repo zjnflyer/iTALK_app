@@ -344,3 +344,40 @@ def test_edgeone_python_entry_normalizes_stripped_and_unstripped_api_paths(isola
         assert client.get("/health").status_code == 200
         assert client.post("/api/admin/diagnostics", headers={"X-Admin-Token": "entry-diag-token-12345678"}).status_code == 200
         assert client.post("/admin/diagnostics", headers={"X-Admin-Token": "entry-diag-token-12345678"}).status_code == 200
+
+    # Verify all raw ASGI (path, root_path) combinations including EdgeOne's
+    # path="/api/..." + root_path="/api" case.
+    import asyncio
+
+    async def _raw_call(path: str, root_path: str) -> int:
+        sent: list[dict[str, Any]] = []
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "https",
+            "path": path,
+            "raw_path": path.encode("latin-1"),
+            "root_path": root_path,
+            "query_string": b"",
+            "headers": [],
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            sent.append(msg)
+
+        await mod.app(scope, receive, send)
+        return next(m["status"] for m in sent if m["type"] == "http.response.start")
+
+    for p, rp in (
+        ("/api/health", ""),
+        ("/health", ""),
+        ("/api/health", "/api"),
+        ("/health", "/api"),
+        ("/api/api/health", "/api"),
+    ):
+        assert asyncio.run(_raw_call(p, rp)) == 200, (p, rp)

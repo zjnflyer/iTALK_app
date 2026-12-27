@@ -3,12 +3,7 @@
   "outputDirectory": "./dist",
   "overseasRegions": ["ap-singapore"],
   "cloudFunctions": {
-    "python": {
-      "maxDuration": 120
-    },
-    "nodejs": {
-      "maxDuration": 30
-    }
+    "maxDuration": 120
   },
   "rewrites": [
     {

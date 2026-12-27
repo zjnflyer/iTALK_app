@@ -64,7 +64,9 @@ export async function onRequest(context) {
   }
 
   if (method === "GET") {
-    const data = await store.get(key, { type: "arrayBuffer" });
+    // Clips are written immediately before they are read back; bypass the CDN
+    // read cache (default "eventual") so the new object is visible at once.
+    const data = await store.get(key, { type: "arrayBuffer", consistency: "strong" });
     if (!data) {
       return new Response("Not Found", { status: 404 });
     }

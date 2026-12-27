@@ -6,6 +6,23 @@
 
 ## [Unreleased]
 
+### Fixed（线上内嵌播放器 0:00 / 0:00 无法播放切片音频 · 2026-12-27）
+- **现象**：线上最近一次测试（practice/M09，19.2s）评分成功、高光/优化切片时间点正常（`00:00–00:13 13.7s`、`00:44–00:53 9.9s`），但反馈页两个 `<audio preload="metadata">` 播放器均停在 `0:00 / 0:00`，无法播放；后端日志显示切片已保存（切片阶段 1.6s）。
+- **根因（已用真实 SDK 复现）**：EdgeOne Node 切片直出路由 `cloud-functions/api/clips/[filename].js` 的归属校验调用 `db.from("practice_sessions")...or(...)`，但 `@edgeone/makers-pg@0.0.2` 的 Query 只实现 `eq/neq/gt/gte/lt/lte/like/ilike/is/in/order/limit/range/single/maybeSingle`，**没有 `.or()`**；请求在会话/账号校验通过后抛出 `TypeError: db.from(...).select(...).eq(...).or is not a function` → EdgeOne 函数异常（500）→ 浏览器音频 GET 失败 → 无元数据/时长 → 播放器停在 `0:00 / 0:00`。切片文件本身有效（真实 `lamejs` 16kHz/32kbps MP3 经纯 Python 帧切片得到 13.7s / 4.0s 文件，`ffprobe` 与 `ffmpeg -f null -` 解码零错误）。
+- **同时修复两处“修好归属后仍可能播不了”的隐患**：
+  1. `@edgeone/pages-blob` 的 `get()` 默认 `consistency:"eventual"`（走 CDN 读缓存），刚写入的切片可能读不到；Node 直出与 `_internal/blob.js` 桥接读取统一改为 `{ type: "arrayBuffer", consistency: "strong" }`（绕过读缓存，读后写立即可见）。
+  2. 路由原先声明 `Accept-Ranges: bytes` 却忽略 `Range`、总是返回 200 全量；iOS Safari/WebKit 媒体元素依赖 `206 Partial Content`。Node 直出、Python Blob 回退与本地 `FileResponse` 统一支持单段 Range（`bytes=a-b` / `bytes=a-` / `bytes=-n` → `206` + `Content-Range`；越界 → `416` + `bytes */total`；非法/多段 → 忽略并返回 `200` 全量）；Node 路由新增 `onRequestHead` 供媒体探针使用。
+- **改动**：
+  - `cloud-functions/api/clips/[filename].js`：归属校验改为并行两次受支持的 `.in("highlight_clip_url"/"improve_clip_url", urls)` + `.limit(1).maybeSingle()`；不再调用 `.or()`；DB/Blob 异常分别返回 `503 CLIP_LOOKUP_FAILED` / `CLIP_STORAGE_UNAVAILABLE` 并记录服务端日志；`Content-Type` 保持 `audio/mpeg`/`audio/wav`。
+  - `cloud-functions/_internal/blob.js`、`prototype-py/app/main.py`（新增 `_clip_bytes_response()`，`get_clip` 接入）、`prototype-py/app/storage.py`：强一致读取与 Range 206/416 对齐；本地 `FileResponse` 补 `Cache-Control: private, no-store`。
+  - `package.json`：EdgeOne 依赖由 `latest` 固定为已验证版本 `@edgeone/makers-pg@0.0.2`、`@edgeone/pages-blob@0.0.21`（防止未来 SDK 方法集漂移），新增 `npm run test:clip`。
+  - 新增 `scripts/test_clip_handler.mjs`（零 npm 依赖的自包含 Node 契约测试：严格复刻 makers-pg 0.0.2 方法集且调用 `.or()` 必抛 TypeError、PostgREST 子集 mock 精确判定 `user_id + in.(...)` 归属、断言 pages-blob 的 `consistency:"strong"`）与 `prototype-py/tests/test_edgeone_migration.py` 第 10 节 4 项回归（本地 MP3/WAV Range、Python Blob 回退 Range、Node handler 源码约束/依赖 pin、契约脚本运行）。
+- **Verified**：
+  - `node scripts/test_clip_handler.mjs`：**17 passed, 0 failed**（归属与 `/clips/` 旧前缀、206/416/200 全矩阵、无 Cookie 401、非本人 404、非法文件名、缺 blob、孤儿 blob、HEAD、`consistency:"strong"`）。对旧版 handler 快照（含 `.or()`）为 2 passed / 15 failed（`TypeError: ...or is not a function`）；变异测试（去掉 `user_id` 过滤 / 只查 highlight 列 / 去掉 strong）均触发对应断言失败。
+  - `cd prototype-py && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q`：**`84 passed, 1 warning in 22.33s`**（无 skip/xfail；含新增 4 项与 Node 契约脚本运行）。`npm run build` 重建 `dist/` 与 `cloud-functions/api/_italk_bundle_data.py`（19 个 Python 文件）。
+  - Headless Chrome `159.0.8154.113` + 本地镜像服务（`/tmp/browser_verify`，非仓库自动化）：真实 `slice_hi.mp3`（13.716s，54864B）在 Range 语义下（Chrome 自动发 `Range: bytes=0-` → `206 bytes 0-54863/54864`）`audio.error=null`、`duration=13.716s`、`readyState=4`，`play()` 后 `currentTime 0→2.2307s`，seek 6s 后继续播放到 `7.9432s`；WAV 切片（10.048s）同样通过；HTTP 矩阵 280/280、当前路由纯响应逻辑提取对照 13/13 通过。对照 full 模式（Range 被忽略、返回 200 全量）桌面 Chrome 仍可播（因此 Chrome 不能代表 Safari 的 206 要求）。
+  - **未覆盖/待上线**：Safari/WebKit 未实测（`safaridriver` 未启用，未做桌面自动化）；真实 EdgeOne 部署、登录态、PG 归属与 Blob 强一致读取需**重新部署后**复验。部署后请在真实反馈页确认两个切片可播放，并用 iPhone Safari 复验一次。
+
 ### Fixed（约 60s 客户端/链路断连丢失评分结果 + 长音频 ASR 回退超时叠加 · 2026-12-27）
 - **问题 1：约 61s 触发「网络或网关连接中断」，后端 85s 完成却无法在 App 显示结果**
   - **根因（已更正）**：后端在 85s 成功落库，说明 EdgeOne 函数并未在 60s 被杀死；原 `edgeone.json` 的 `cloudFunctions.maxDuration: 120` 本来就是当前官方 schema 的合法写法（默认 30s、范围 10–120s）。60s 断连更可能来自**客户端/链路空闲超时**（iOS Safari / WebKit 在未显式设置超时时的 fetch/URLSession 默认请求超时约 60s），或中间网络设备；尚需用 `curl` 与真机 Safari 对照确认。`edgeone.json` 唯一无效字段是**根级** `overseasRegions`（当前 schema 应为 `cloudFunctions.regions.overseas`；根级字段会被忽略，而默认海外地域本来就是 `ap-singapore`）。此前把 60s 归因于 `maxDuration` 层级错误是不准确的，已撤回。无论 60s 来自 WebKit 还是链路，结果丢失的真正原因是：前端在 `Failed to fetch` 后只保留重试卡，而服务端的 successful response 没有可按 `attempt_id` 取回的副本。

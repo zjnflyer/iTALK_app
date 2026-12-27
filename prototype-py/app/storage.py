@@ -91,7 +91,7 @@ def save_clip(filename: str, audio_bytes: bytes) -> str:
 
 
 def read_clip_bytes(filename: str) -> bytes | None:
-    """Read raw WAV bytes from local disk or Blob bridge (fallback path)."""
+    """Read raw WAV/MP3 clip bytes from local disk or Blob bridge (fallback path)."""
     key = _safe_key(filename)
     if not is_blob_storage():
         clip_path = db.CLIPS_DIR / key

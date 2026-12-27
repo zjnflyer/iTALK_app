@@ -448,8 +448,67 @@ async def health():
     return {"status": "ok"}
 
 
+def _clip_bytes_response(request: Request, data: bytes, media_type: str) -> Response:
+    """Serve a clip with single byte-range support (Safari/WebKit media needs 206)."""
+    total = len(data)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "same-origin",
+        "X-Frame-Options": "DENY",
+    }
+    range_header = (request.headers.get("range") or "").strip()
+    if total > 0 and range_header.lower().startswith("bytes=") and "," not in range_header:
+        start_s, _, end_s = range_header[6:].strip().partition("-")
+        try:
+            if start_s == "":
+                suffix = int(end_s)
+                if suffix <= 0:
+                    raise IndexError
+                start = max(0, total - suffix)
+                end = total - 1
+            else:
+                start = int(start_s)
+                end = total - 1 if end_s == "" else min(int(end_s), total - 1)
+                if start < 0:
+                    raise ValueError
+                if start >= total:
+                    raise IndexError
+                if end < start:
+                    raise ValueError
+        except IndexError:
+            return Response(
+                status_code=416,
+                headers={**headers, "Content-Range": f"bytes */{total}"},
+            )
+        except ValueError:
+            pass
+        else:
+            chunk = data[start : end + 1]
+            return Response(
+                content=chunk,
+                status_code=206,
+                media_type=media_type,
+                headers={
+                    **headers,
+                    "Content-Range": f"bytes {start}-{end}/{total}",
+                    "Content-Length": str(len(chunk)),
+                },
+            )
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={**headers, "Content-Length": str(total)},
+    )
+
+
 @app.get("/api/clips/{filename}")
-async def get_clip(filename: str, user_id: str = Depends(_require_active_user_id)):
+async def get_clip(
+    request: Request,
+    filename: str,
+    user_id: str = Depends(_require_active_user_id),
+):
     """Authenticated clip delivery. Only the owner of a practice session may fetch it."""
     safe_name = Path(filename).name
     if safe_name != filename or not filename:
@@ -468,15 +527,15 @@ async def get_clip(filename: str, user_id: str = Depends(_require_active_user_id
         data = storage.read_clip_bytes(safe_name)
         if data is None:
             raise HTTPException(status_code=404, detail="未找到音频切片。")
-        return Response(
-            content=data,
-            media_type=media_type,
-            headers={"Cache-Control": "private, no-store"},
-        )
+        return _clip_bytes_response(request, data, media_type)
     clip_path = db.CLIPS_DIR / safe_name
     if not clip_path.exists():
         raise HTTPException(status_code=404, detail="未找到音频切片。")
-    return FileResponse(clip_path, media_type=media_type)
+    return FileResponse(
+        clip_path,
+        media_type=media_type,
+        headers={"Cache-Control": "private, no-store"},
+    )
 
 
 @app.get("/api/bootstrap")

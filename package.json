@@ -3,10 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node scripts/build_edgeone.mjs"
+    "build": "node scripts/build_edgeone.mjs",
+    "test:clip": "node scripts/test_clip_handler.mjs"
   },
   "dependencies": {
-    "@edgeone/makers-pg": "latest",
-    "@edgeone/pages-blob": "latest"
+    "@edgeone/makers-pg": "0.0.2",
+    "@edgeone/pages-blob": "0.0.21"
   }
 }

@@ -1000,3 +1000,174 @@ def test_mp3_frame_parser_and_slicer(tmp_path):
     assert am["format"] == "mp3"
     assert am["mime"] == "audio/mpeg"
     assert am["duration_s"] == 3.6
+
+
+# =========================================================================
+# 10. /api/clips delivery: byte-range 206 for <audio> + EdgeOne Node route
+# =========================================================================
+
+
+def _save_clip_session(user_id: str, clip_url: str, *, improve_url: str | None = None) -> None:
+    db.save_practice_session(
+        practice_type="M09",
+        prompt_payload={"title": "clip delivery test"},
+        transcript_segments=[{"id": 1, "start_ms": 0, "end_ms": 3000, "text": "测试切片"}],
+        acoustic_summary={"duration_s": 3.0},
+        ai_feedback={
+            "scores": {"fluency": 82, "structure": 84, "presence": 86, "vocal_energy": 80},
+            "pre_apology_alert": {"triggered": False},
+        },
+        highlight_clip_url=clip_url,
+        improve_clip_url=improve_url,
+        user_id=user_id,
+    )
+
+
+def test_clip_delivery_range_mp3_and_wav_local(isolated_db):
+    """Local FileResponse path must honour Range for MP3 and WAV clips."""
+    from pathlib import Path
+
+    from tests.qa_helpers import login_cookie
+
+    user_id = "qa-clip-range"
+    mp3_name = "hi_range_test.mp3"
+    wav_name = "imp_range_test.wav"
+    mp3_bytes = bytes([0xFF, 0xF3, 0x48, 0xC4]) + bytes(range(256)) * 4
+    wav_bytes = b"RIFF" + b"\x00" * 1020
+    (Path(db.CLIPS_DIR) / mp3_name).write_bytes(mp3_bytes)
+    (Path(db.CLIPS_DIR) / wav_name).write_bytes(wav_bytes)
+    _save_clip_session(
+        user_id,
+        f"/api/clips/{mp3_name}",
+        improve_url=f"/api/clips/{wav_name}",
+    )
+
+    with TestClient(app) as client:
+        login_cookie(client, user_id, email=f"{user_id}@example.com")
+
+        full = client.get(f"/api/clips/{mp3_name}")
+        assert full.status_code == 200, full.text
+        assert full.headers["content-type"].startswith("audio/mpeg")
+        assert full.headers.get("accept-ranges") == "bytes"
+        assert full.content == mp3_bytes
+
+        first = client.get(f"/api/clips/{mp3_name}", headers={"Range": "bytes=0-1"})
+        assert first.status_code == 206, first.text
+        assert first.headers["content-range"] == f"bytes 0-1/{len(mp3_bytes)}"
+        assert first.headers["content-type"].startswith("audio/mpeg")
+        assert first.content == mp3_bytes[:2]
+
+        tail = client.get(f"/api/clips/{mp3_name}", headers={"Range": "bytes=-100"})
+        assert tail.status_code == 206, tail.text
+        assert tail.headers["content-range"] == f"bytes {len(mp3_bytes) - 100}-{len(mp3_bytes) - 1}/{len(mp3_bytes)}"
+        assert tail.content == mp3_bytes[-100:]
+
+        open_ended = client.get(f"/api/clips/{mp3_name}", headers={"Range": "bytes=100-"})
+        assert open_ended.status_code == 206, open_ended.text
+        assert open_ended.content == mp3_bytes[100:]
+
+        unsatisfiable = client.get(
+            f"/api/clips/{mp3_name}", headers={"Range": f"bytes={len(mp3_bytes)}-"}
+        )
+        assert unsatisfiable.status_code == 416
+        assert unsatisfiable.headers["content-range"] == f"bytes */{len(mp3_bytes)}"
+
+        wav_part = client.get(f"/api/clips/{wav_name}", headers={"Range": "bytes=0-3"})
+        assert wav_part.status_code == 206, wav_part.text
+        assert wav_part.headers["content-type"].startswith("audio/wav")
+        assert wav_part.content == wav_bytes[:4]
+
+
+def test_clip_delivery_range_blob_fallback(isolated_db, monkeypatch):
+    """Python Blob fallback path (used if the Node clip function is bypassed)."""
+    from tests.qa_helpers import login_cookie
+
+    user_id = "qa-clip-blob"
+    clip_name = "hi_blob_test.mp3"
+    payload = bytes(range(256)) * 3 + b"tail"
+    _save_clip_session(user_id, f"/api/clips/{clip_name}")
+
+    monkeypatch.setattr(storage, "is_blob_storage", lambda: True)
+    monkeypatch.setattr(
+        storage,
+        "read_clip_bytes",
+        lambda name: payload if name == clip_name else None,
+    )
+
+    with TestClient(app) as client:
+        login_cookie(client, user_id, email=f"{user_id}@example.com")
+
+        full = client.get(f"/api/clips/{clip_name}")
+        assert full.status_code == 200, full.text
+        assert full.headers["content-type"].startswith("audio/mpeg")
+        assert full.headers["accept-ranges"] == "bytes"
+        assert full.content == payload
+
+        part = client.get(f"/api/clips/{clip_name}", headers={"Range": "bytes=10-19"})
+        assert part.status_code == 206, part.text
+        assert part.headers["content-range"] == f"bytes 10-19/{len(payload)}"
+        assert part.content == payload[10:20]
+
+        suffix = client.get(f"/api/clips/{clip_name}", headers={"Range": "bytes=-16"})
+        assert suffix.status_code == 206, suffix.text
+        assert suffix.content == payload[-16:]
+
+        unsatisfiable = client.get(f"/api/clips/{clip_name}", headers={"Range": "bytes=9999-"})
+        assert unsatisfiable.status_code == 416
+        assert unsatisfiable.headers["content-range"] == f"bytes */{len(payload)}"
+
+        # Malformed / multi-range requests fall back to a full 200 response.
+        malformed = client.get(f"/api/clips/{clip_name}", headers={"Range": "bytes=abc"})
+        assert malformed.status_code == 200
+        assert malformed.content == payload
+        multi = client.get(f"/api/clips/{clip_name}", headers={"Range": "bytes=0-1,4-5"})
+        assert multi.status_code == 200
+        assert multi.content == payload
+
+
+def test_edgeone_clip_handler_avoids_unsupported_pg_or_and_supports_range():
+    """Guard the exact root cause: @edgeone/makers-pg has no .or() builder."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    handler = (
+        root / "cloud-functions" / "api" / "clips" / "[filename].js"
+    ).read_text(encoding="utf-8")
+    code_only = re.sub(r"/\*.*?\*/", "", handler, flags=re.S)
+    code_only = re.sub(r"^\s*//.*$", "", code_only, flags=re.M)
+    assert ".or(" not in code_only
+    assert '.in(column, urls)' in handler
+    assert 'consistency: "strong"' in handler
+    assert "Content-Range" in handler and "status: 206" in handler and "status: 416" in handler
+    assert "highlight_clip_url" in handler and "improve_clip_url" in handler
+
+    bridge = (root / "cloud-functions" / "_internal" / "blob.js").read_text(encoding="utf-8")
+    assert 'consistency: "strong"' in bridge
+
+    pkg = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    assert pkg["dependencies"]["@edgeone/makers-pg"] == "0.0.2"
+    assert pkg["dependencies"]["@edgeone/pages-blob"] == "0.0.21"
+    assert pkg["scripts"]["test:clip"] == "node scripts/test_clip_handler.mjs"
+
+
+def test_edgeone_clip_handler_contract_harness():
+    """Run scripts/test_clip_handler.mjs (zero-dependency Node contract test)."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    script = root / "scripts" / "test_clip_handler.mjs"
+    assert script.is_file(), "scripts/test_clip_handler.mjs is missing"
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required to run the EdgeOne clip handler contract harness")
+    proc = subprocess.run(
+        [node, str(script)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

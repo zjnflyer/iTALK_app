@@ -1,6 +1,6 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-27` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、双语题库、28项成就树与原创徽章、道具经济体系；v1 用户系统（20席邀请制/手势/游客/attempt-并发槽-日预算-100s 超时）已落地本地 SQLite 原型；UX 迭代 v1.1：极简 landing、手势即验、2 次/60 秒登录锁（LOGIN_LOCKED）、ADMIN_JZ 固定 Z 手势 + ADMIN_TOKEN 二步验证`  
+> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-27` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、双语题库、28项成就树与原创徽章、道具经济体系；v1 用户系统（20席邀请制/手势/游客/attempt-并发槽-日预算-100s 超时）已落地本地 SQLite 原型；UX 迭代 v1.1：极简 landing、手势即验、2 次/60 秒登录锁（LOGIN_LOCKED）、ADMIN_JZ 固定 Z 手势 + ADMIN_TOKEN 二步验证；2026-12-27 修复线上音频切片播放（`/api/clips` Node 路由改用 `.in()` 双查询、Blob 强一致读取、单段 Range 206/416）`  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [用户系统设计（SSOT）](./iTALK_User_System_Design.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [成就树系统](./iTALK_Achievement_System_Design.md) | [评分与等级系统](./iTALK_Scoring_XP_Level_Design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
 > **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 
@@ -102,7 +102,7 @@ iTALK_app/
 │   │   └── static/               # 移动端 Web 界面（app.js + auth.js/auth.css + admin.html/admin.js/admin.css + test-mode.*）
 │   ├── scripts/
 │   │   └── local_admin.py        # 本地 ADMIN_JZ 辅助（status / seed / reset-gesture 重写固定 Z / reset-guest）
-│   ├── tests/                    # 自动化测试（test_mvp_e2e.py + test_user_system.py + test_edgeone_migration.py + conftest/qa_helpers；2026-12-27 修复后共 80 项）
+│   ├── tests/                    # 自动化测试（test_mvp_e2e.py + test_user_system.py + test_edgeone_migration.py + conftest/qa_helpers；2026-12-27 修复后共 84 项；另有 scripts/test_clip_handler.mjs 零依赖 Node 契约测试）
 │   └── data/                     # 运行时 SQLite 数据库与自适应 .wav 音频切片（已忽略不提交）
 ├── apps/                         # [阶段二预留] Next.js PWA / Expo RN
 ├── migrations/                   # [阶段二] EdgeOne Makers PostgreSQL 迁移脚本（001_init_pg.sql + 002_rpc_functions.sql + 003/004/005 增量）
@@ -189,7 +189,7 @@ sequenceDiagram
 | **请求超时与结果恢复（2026-12-27）** | 实测后端 85s 完成并落库，但前端约 61s 已 `Failed to fetch`；函数执行未在 60s 被杀死，原 `maxDuration=120` 本就合法；60s 更可能来自 iOS Safari/WebKit 默认请求超时或链路（待 curl/真机对照确认） | ① 按当前 schema 整理 `edgeone.json`（`maxDuration:120` + `regions.overseas`），消除根级无效字段；**不把 60s 归因于 maxDuration 配置**；② 后端保留 100s `asyncio.wait_for` → 504 并释放 claim/槽位；③ 结果按 `(attempt_id, kind)` 写入 `analysis_results`，新增 `GET /api/analysis/result` 供断连后自动轮询取回；④ 同一 attempt 的重复 analyze 请求在已完成时幂等返回已存结果（`X-Analysis-Replay: 1`），在运行中返回 `409 ANALYSIS_RUNNING`，不再丢失已完成评分 |
 | **Edge Functions** | JS 运行时；代码包 `≤ 5MB`；CPU `≤ 200ms` | 可用于轻量鉴权、限流与同项目 Blob 预签名上传/读取桥接 |
 | **自定义域名与地域** | 免费自动 SSL（浏览器麦克风强依赖 HTTPS）；全球可用区（不含中国大陆，无 ICP 备案） | 绑定子域名 `italk.junnianzheng.cc`；PostgreSQL 与海外函数区域统一选 `ap-singapore` |
-| **PostgreSQL & Blob** | PostgreSQL 无 `postgres://` 直连串，仅提供 PostgREST 兼容 HTTPS Data API（免费版 100 MB）；Blob 仅提供 Node SDK `@edgeone/pages-blob`（单对象 ≤ 25 MB、总量 1 GB） | 新增 `pg_client.py` / `pg_db.py` / `pg_auth.py` / `pg_llm_guard.py` 与 `migrations/001_init_pg.sql` + `002_rpc_functions.sql`（20 表全开 RLS，含 `analysis_logs` / `analysis_results`，+ 16 个原子 RPC）；增量迁移 `003_analysis_logs.sql`、`004_asr_engine_setting.sql`、`005_analysis_results.sql`；新增 `storage.py` + `cloud-functions/_internal/blob.js`（写入桥接）+ `cloud-functions/api/clips/[filename].js`（鉴权直出）；KV 不可用零影响 |
+| **PostgreSQL & Blob** | PostgreSQL 无 `postgres://` 直连串，仅提供 PostgREST 兼容 HTTPS Data API（免费版 100 MB）；Blob 仅提供 Node SDK `@edgeone/pages-blob`（单对象 ≤ 25 MB、总量 1 GB） | 新增 `pg_client.py` / `pg_db.py` / `pg_auth.py` / `pg_llm_guard.py` 与 `migrations/001_init_pg.sql` + `002_rpc_functions.sql`（20 表全开 RLS，含 `analysis_logs` / `analysis_results`，+ 16 个原子 RPC）；增量迁移 `003_analysis_logs.sql`、`004_asr_engine_setting.sql`、`005_analysis_results.sql`；新增 `storage.py` + `cloud-functions/_internal/blob.js`（写入桥接）+ `cloud-functions/api/clips/[filename].js`（鉴权直出）；KV 不可用零影响。**2026-12-27 播放器修复**：`@edgeone/makers-pg@0.0.2` 的 Query 没有 `.or()`，原归属校验调用致函数异常、播放器停在 `0:00/0:00`；Node 路由改用两次受支持的 `.in("highlight_clip_url"/"improve_clip_url", urls)` 并行查询；Blob 读取（Node 直出与桥接）统一 `consistency:"strong"` 绕过 CDN 读缓存；Node/Python Blob 回退/本地 FileResponse 均支持单段 Range（206/416）；`package.json` 固定 `@edgeone/makers-pg@0.0.2` / `@edgeone/pages-blob@0.0.21` 并新增 `npm run test:clip` |
 | **用户系统迁移（代码就绪）** | 全量 12 张用户/配额表（含 `login_guards`）+ `POST /api/admin/diagnostics` 探针 | `ITALK_DB_BACKEND=pg` 自动走 PostgREST HTTPS Data API + `plpgsql` 原子 RPC（`FOR UPDATE SKIP LOCKED` 抢席/抢槽、固定窗口频控、2 次/60 秒登录锁、OTP 原子计数防回滚）；本地未配置时仍默认 SQLite |
 | **邮件与生产管理员（代码就绪）** | `mailer.py` 接入 **Resend REST API**（`POST https://api.resend.com/emails`，强制带 `User-Agent`）；生产沿用 `ADMIN_JZ` 固定 Z + `ADMIN_TOKEN` 二步 | 邮件优先级：`dev_echo`（非生产）→ Resend（`RESEND_API_KEY` + `ITALK_MAIL_FROM`）→ SMTP 兜底；发信域推荐 `mail.italk.junnianzheng.cc`。`ITALK_ENV=production` 继续强关 `ITALK_LOCAL_ADMIN_BOOTSTRAP` / `/test` / `dev_code`，需显式 `ITALK_ADMIN_JZ_BOOTSTRAP=1` + 强随机 `ADMIN_TOKEN`（≥16 位非占位）方启用 `ADMIN_JZ` |
 
@@ -465,7 +465,7 @@ System Prompt 硬性约束：**绝不做“背稿打分”，奖励结构清晰�
 
 | 阶段 | 核心交付物 | 关键验证指标 |
 | :--- | :--- | :--- |
-| **阶段一（当前）：本地全功能原型** | ① 基于实测模型更新技术架构；② Figma 移动端 UI 设计 + `design.md`；③ `prototype-py/` 全功能后端（DSP + `qwen3.8-omni-flash` + `deepseek-v4.1-flash` + SQLite）+ 移动端 Web 界面完整闭环；④ **用户系统 v1**（20 席邀请制、9 宫格手势、游客试玩、ADMIN 管理台、attempt/并发槽/日预算/100s 超时、`/api/clips` 鉴权）；⑤ **UX 迭代 v1.1**（极简 landing、手势即验 + 记住邮箱、2 次/60 秒 `LOGIN_LOCKED`、ADMIN_JZ 固定 Z + ADMIN_TOKEN 二步）；⑥ **2026-12-27 断连结果恢复 + 长音频 ASR 回退修复** | 真实音频闭环端到端跑通；填充词检测、预先道歉红牌、静音谷底 2 段切片可播放、微自省与周报落库；**本轮（2026-12-27）：`pytest` 80 passed, 1 warning in 19.62s（无 skip/xfail；新增结果恢复/幂等重放/PG 往返/StepFun 长音频分流与总预算/分片总预算/MP3 格式/强制二分/失败 net 诊断/edgeone.json 当前 schema）**；历史 UX v1.1 为 56 passed（QA 65.65s / 独立复跑 62.24s）及 Chrome 隔离副本浏览器实测（未入库、非仓库自动化）；本轮真实浏览器断网恢复/504 UI 与 EdgeOne 线上复验待补；本地 `/admin` 与游客流程可用 |
+| **阶段一（当前）：本地全功能原型** | ① 基于实测模型更新技术架构；② Figma 移动端 UI 设计 + `design.md`；③ `prototype-py/` 全功能后端（DSP + `qwen3.8-omni-flash` + `deepseek-v4.1-flash` + SQLite）+ 移动端 Web 界面完整闭环；④ **用户系统 v1**（20 席邀请制、9 宫格手势、游客试玩、ADMIN 管理台、attempt/并发槽/日预算/100s 超时、`/api/clips` 鉴权）；⑤ **UX 迭代 v1.1**（极简 landing、手势即验 + 记住邮箱、2 次/60 秒 `LOGIN_LOCKED`、ADMIN_JZ 固定 Z + ADMIN_TOKEN 二步）；⑥ **2026-12-27 断连结果恢复 + 长音频 ASR 回退修复**；⑦ **2026-12-27 线上切片播放器修复（Node 路由 `.or()` → `.in()`、Blob 强一致、Range 206/416）** | 真实音频闭环端到端跑通；填充词检测、预先道歉红牌、静音谷底 2 段切片可播放、微自省与周报落库；**本轮（2026-12-27）：`pytest` 84 passed, 1 warning in 22.33s（无 skip/xfail；新增切片播放修复 4 项 + Node 契约脚本，另含结果恢复/幂等重放/PG 往返/StepFun 长音频分流与总预算/分片总预算/MP3 格式/强制二分/失败 net 诊断/edgeone.json 当前 schema）**；`scripts/test_clip_handler.mjs` 17 项通过；Headless Chrome 159 验证真实 MP3 切片 13.716s 可播放/seek（Range 206/200 双模式）；历史 UX v1.1 为 56 passed（QA 65.65s / 独立复跑 62.24s）及 Chrome 隔离副本浏览器实测（未入库、非仓库自动化）；本轮真实浏览器断网恢复/504 UI、Safari/WebKit 与 EdgeOne 线上复验待补；本地 `/admin` 与游客流程可用 |
 | **阶段二：EdgeOne Makers + PostgreSQL + SES + COS/Blob 上线（待实施）** | 填入 `ASR_API_KEY` 启用 StepFun 专用 ASR；迁移前端至 EdgeOne Pages PWA；用户系统 12 表（含 `login_guards`）迁移 PostgreSQL（Beta）、验证码接 SES、切片接 COS/Blob、实现 `ITALK_ADMIN_EMAIL` 生产管理员开通、周报 LLM 纳入并发槽/预算 | iOS Safari / Android Chrome / 微信浏览器全兼容；端到端响应 `< 6s`；并发抢席/槽/预算在 PG 下压测通过；生产关闭测试后门与本地 ADMIN_JZ（`ADMIN_TOKEN` 换生产长随机值） |
 | **阶段三：20 席种子用户灰度验证** | 通过公开邀请码邀请 20 名种子用户连续打卡 7 天（`/admin` 审批与停用回收） | 验证第 7 日留存率、切片回听完成率与开口自信度变化；观察模型预算/并发是否需调参 |
 
@@ -521,8 +521,9 @@ POST /api/warmup/analyze | /api/practice/analyze（multipart 带 attempt_id）
 
 ### 9.4 `/api/clips` 鉴权
 
-- 旧 `app.mount("/clips", StaticFiles(...))` 已移除；新路由 `GET /api/clips/{filename}` 依赖 `_require_active_user_id`。
-- 先校验 `filename` 不含路径（`Path(filename).name == filename`），再查 `practice_sessions` 是否存在 `user_id = 当前账号` 且 `highlight_clip_url`/`improve_clip_url` 等于 `/api/clips/<file>` 或旧 `/clips/<file>`；否则统一 404（不泄露存在性）。文件缺失 404。
+- 旧 `app.mount("/clips", StaticFiles(...))` 已移除；新路由 `GET /api/clips/{filename}` 依赖 `_require_active_user_id`；线上优先命中 EdgeOne Node 路由 `cloud-functions/api/clips/[filename].js`（语义与 FastAPI 回退一致）。
+- 先校验 `filename` 不含路径（`Path(filename).name == filename`），再查 `practice_sessions` 是否存在 `user_id = 当前账号` 且 `highlight_clip_url`/`improve_clip_url` 等于 `/api/clips/<file>` 或旧 `/clips/<file>`；否则统一 404（不泄露存在性）。文件缺失 404。**Node 路由受 `@edgeone/makers-pg@0.0.2` 支持范围约束：归属校验只能用两次 `.in()` 并行查询（`highlight_clip_url` / `improve_clip_url`），禁止 `.or()`（2026-12-27 修复 0:00/0:00 播放失败的根因）；DB/Blob 异常分别返回 `503 CLIP_LOOKUP_FAILED` / `CLIP_STORAGE_UNAVAILABLE`。**
+- 音频按扩展名返回 `audio/mpeg`（MP3）/`audio/wav`（WAV）；支持单段 `Range`（`bytes=a-b` / `bytes=a-` / `bytes=-n` → `206` + `Content-Range`；越界 → `416` + `bytes */total`；非法/多段 → 忽略并返回 `200` 全量），Node 路由另提供 `onRequestHead`；响应带 `Accept-Ranges: bytes`、`Cache-Control: private, no-store`。EdgeOne Blob 读取统一 `consistency:"strong"`（绕过 CDN 读缓存，刚切完的切片立即可播）；Python Blob 回退同样支持 Range 且经 `_internal/blob.js` 强一致读取。
 - 新评估结果与测试演示切片统一返回 `/api/clips/<file>`；浏览器 `<audio>` 同源自动带 Cookie。测试沙盒通过沙盒头取自己的切片。旧前端缓存的 `/clips/...` URL 失效（本地可重跑生成）。
 
 ### 9.5 新增环境变量（摘要）
@@ -565,7 +566,7 @@ POST /api/warmup/analyze | /api/practice/analyze（multipart 带 attempt_id）
 
 | 能力 | 状态 |
 | :--- | :--- |
-| 账号/手势/OTP/会话/20 席/游客/ADMIN 管理台/attempt/并发槽/预算/100s 超时/`/api/clips` 鉴权/审计落库/固定窗口频控 + 约 60s 断连结果恢复/长音频 ASR 回退 | **本地 SQLite 原型已实现**（2026-12-27 修复后 `pytest` 80 passed, 1 warning in 19.62s、无 skip/xfail；新增 `analysis_results` 恢复端点/幂等重放/ASR 分流与总预算/分片总预算/MP3 格式/强制二分回归；历史 56 passed 与浏览器证据见 [CHANGELOG.md](./CHANGELOG.md) 与 SSOT 第 16 节） |
+| 账号/手势/OTP/会话/20 席/游客/ADMIN 管理台/attempt/并发槽/预算/100s 超时/`/api/clips` 鉴权/审计落库/固定窗口频控 + 约 60s 断连结果恢复/长音频 ASR 回退 + 切片播放器修复（Node 路由/Blob 强一致/Range） | **本地 SQLite 原型已实现**（2026-12-27 修复后 `pytest` 84 passed, 1 warning in 22.33s、无 skip/xfail；新增切片 Range/强一致/Node handler 契约 4 项 + `analysis_results` 恢复端点/幂等重放/ASR 分流与总预算/分片总预算/MP3 格式/强制二分回归；历史 56 passed 与浏览器证据见 [CHANGELOG.md](./CHANGELOG.md) 与 SSOT 第 16 节） |
 | **UX 迭代 v1.1**：极简 landing、登录手势即验 + 记住邮箱、`login_guards` 2 次/60 秒 `LOGIN_LOCKED`、`ADMIN_JZ` 固定 Z + `ADMIN_TOKEN` 二步、旧首次设置流程删除 | **本地 SQLite 原型已实现**（`pytest` 56 passed：QA 65.65s / 独立复跑 62.24s；后端/接口层另有隔离库冒烟；**前端最终浏览器实测已完成**——真实 Chrome + 隔离副本/独立 DB，含两次真实 60 秒锁定与解锁、ADMIN_TOKEN 二步、landing/记住邮箱/游客/会话过期等；未入库；未验项见 CHANGELOG `[0.2.1]` Verified 与 SSOT 第 16 节） |
 | EdgeOne Makers Cloud Functions（Python 3.10）+ PostgreSQL（Beta）+ SES + COS/Blob | **代码与 SQL 迁移就绪；2026-12-27 线上观测修复（edgeone.json Python 120s 嵌套、无 005 迁移则恢复降级）待重新部署/执行 005 后复验，不计为仓库自动化已验证** |
 | `ITALK_ADMIN_EMAIL` 生产管理员邮箱验证码开通 | **待实施**（当前只有本地 ADMIN_JZ + `ADMIN_TOKEN` 后门；production 已强制关闭） |

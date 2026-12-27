@@ -1098,6 +1098,12 @@ async def admin_analysis_logs(
     return {"logs": db.list_analysis_logs(limit=limit)}
 
 
+@app.post("/api/admin/network-probe")
+async def admin_network_probe(_admin: dict[str, Any] = Depends(_require_admin)):
+    """Measure live TCP/TLS/upload/TTFB latency from this server to upstream AI endpoints."""
+    return await ai_clients.probe_asr_network()
+
+
 @app.post("/api/admin/invite/rotate")
 async def admin_invite_rotate(
     body: AdminInviteRequest | None = None,

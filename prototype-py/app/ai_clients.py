@@ -64,6 +64,67 @@ def _apply_thinking_policy(body: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+class _PhaseTimer:
+    """Capture curl -w style TCP/TLS/upload/TTFB/read timings via httpcore trace hooks."""
+
+    def __init__(self, upload_bytes: int = 0) -> None:
+        self.upload_bytes = max(0, int(upload_bytes))
+        self._starts: dict[str, float] = {}
+        self.spans: dict[str, int] = {}
+
+    async def trace(self, event_name: str, info: dict[str, Any]) -> None:
+        del info
+        now = time.perf_counter()
+        if event_name.endswith(".started"):
+            key = event_name[:-8]
+            self._starts[key] = now
+        elif event_name.endswith(".complete"):
+            key = event_name[:-9]
+            t0 = self._starts.pop(key, None)
+            if t0 is not None:
+                ms = int(round((now - t0) * 1000))
+                self.spans[key] = self.spans.get(key, 0) + ms
+
+    def _pick(self, *suffixes: str) -> int:
+        total = 0
+        for k, v in self.spans.items():
+            if any(k.endswith(s) for s in suffixes):
+                total += v
+        return total
+
+    def summary(self, total_ms: int) -> dict[str, Any]:
+        tcp_ms = self._pick("connect_tcp")
+        tls_ms = self._pick("start_tls")
+        upload_ms = self._pick("send_request_body")
+        ttfb_ms = self._pick("receive_response_headers")
+        read_ms = self._pick("receive_response_body")
+        upload_kb = round(self.upload_bytes / 1024.0, 1)
+        upload_kbps = (
+            round(upload_kb / max(upload_ms / 1000.0, 0.001), 1)
+            if self.upload_bytes > 0 and upload_ms > 0
+            else None
+        )
+        return {
+            "upload_bytes": self.upload_bytes,
+            "upload_kb": upload_kb,
+            "tcp_ms": tcp_ms,
+            "tls_ms": tls_ms,
+            "upload_ms": upload_ms,
+            "upload_kbps": upload_kbps,
+            "ttfb_ms": ttfb_ms,
+            "read_ms": read_ms,
+            "reused_conn": (tcp_ms == 0 and tls_ms == 0),
+            "total_ms": total_ms,
+        }
+
+    def format_compact(self, label: str, total_ms: int) -> str:
+        s = self.summary(total_ms)
+        kb = s["upload_kb"]
+        kbps = f"({s['upload_kbps']}KB/s)" if s["upload_kbps"] is not None else ""
+        conn = "复用" if s["reused_conn"] else f"tcp{s['tcp_ms']}+tls{s['tls_ms']}"
+        return f"{label} {kb:.0f}KB {conn} up{s['upload_ms']}ms{kbps} ttfb{s['ttfb_ms']}ms rd{s['read_ms']}ms"
+
+
 def _omni_vocal_diag_with_stepfun() -> bool:
     """When StepFun ASR is active, skip slow OMNI audio upload unless explicitly enabled."""
     return os.getenv("ITALK_OMNI_VOCAL_DIAG", "0").strip().lower() in (
@@ -386,7 +447,10 @@ async def transcribe_and_listen(
     # Path A: Dedicated StepFun ASR when selected AND ASR_API_KEY is configured
     # Official StepAudio 2.5 ASR sync endpoint: POST /v1/audio/transcriptions
     # supports response_format="json"|"text" (NOT "verbose_json") and returns {"text": "..."}.
+    diag_parts: list[str] = []
     if selected_engine == "stepfun" and ms.asr.api_key:
+        wav_bytes_len = wav_path.stat().st_size if wav_path.exists() else 0
+        timer = _PhaseTimer(upload_bytes=wav_bytes_len)
         t0 = time.perf_counter()
         try:
             with wav_path.open("rb") as f:
@@ -394,11 +458,17 @@ async def transcribe_and_listen(
                 data = {"model": ms.asr.model, "response_format": "json"}
                 headers = {"Authorization": f"Bearer {ms.asr.api_key}"}
                 resp = await _get_async_client().post(
-                    ms.asr.endpoint, headers=headers, data=data, files=files, timeout=35.0
+                    ms.asr.endpoint,
+                    headers=headers,
+                    data=data,
+                    files=files,
+                    timeout=httpx.Timeout(connect=8.0, write=20.0, read=25.0, pool=5.0),
+                    extensions={"trace": timer.trace},
                 )
                 resp.raise_for_status()
                 payload = resp.json()
                 elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+                net = timer.summary(elapsed_ms)
                 transcript = (payload.get("text") or "").strip()
                 for seg in payload.get("segments") or []:
                     raw_segments.append(
@@ -412,6 +482,8 @@ async def transcribe_and_listen(
                 asr_meta["used_dedicated_asr"] = True
                 asr_meta["finish_reason"] = "stop"
                 asr_meta["latency_ms"] = elapsed_ms
+                asr_meta["net"] = net
+                diag_parts.append(timer.format_compact("SF", elapsed_ms))
                 if raw_segments:
                     timestamp_source = "asr"
                 _record_usage_safe(ms.asr.model, {"prompt_tokens": 0, "completion_tokens": 0})
@@ -422,9 +494,14 @@ async def transcribe_and_listen(
                     elapsed_ms=elapsed_ms,
                     chars=len(transcript),
                     segments=len(raw_segments),
+                    net=net,
                 )
         except Exception as exc:
             elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+            net = timer.summary(elapsed_ms)
+            asr_meta["stepfun_error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            asr_meta["stepfun_net"] = net
+            diag_parts.append(f"SF失败({type(exc).__name__} {elapsed_ms}ms)→回退OMNI")
             obs_log.log_event(
                 "llm_call_error",
                 level="warning",
@@ -433,6 +510,7 @@ async def transcribe_and_listen(
                 elapsed_ms=elapsed_ms,
                 error_type=type(exc).__name__,
                 error=str(exc)[:200],
+                net=net,
             )
             vocal_diag["asr_warning"] = f"StepFun ASR fallback triggered: {exc}"
 
@@ -507,6 +585,8 @@ async def transcribe_and_listen(
                 "max_tokens": max_toks,
             }
         )
+        body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        timer = _PhaseTimer(upload_bytes=len(body_bytes))
         t0 = time.perf_counter()
         try:
             resp = await _get_async_client().post(
@@ -515,12 +595,14 @@ async def transcribe_and_listen(
                     "Authorization": f"Bearer {ms.omni.api_key}",
                     "Content-Type": "application/json",
                 },
-                json=body,
-                timeout=45.0,
+                content=body_bytes,
+                timeout=httpx.Timeout(connect=8.0, write=20.0, read=30.0, pool=5.0),
+                extensions={"trace": timer.trace},
             )
             resp.raise_for_status()
             res_json = resp.json()
             elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+            net = timer.summary(elapsed_ms)
             choice = res_json["choices"][0]
             finish_reason = str(choice.get("finish_reason") or "")
             usage = res_json.get("usage") or {}
@@ -532,6 +614,8 @@ async def transcribe_and_listen(
                 asr_meta["usage"] = usage
                 asr_meta["reasoning_tokens"] = r_tokens
                 asr_meta["latency_ms"] = elapsed_ms
+                asr_meta["net"] = net
+            diag_parts.append(timer.format_compact("OMNI", elapsed_ms))
             parsed = _extract_json_object(content)
             if not transcript:
                 transcript = (parsed.get("transcript") or "").strip()
@@ -552,12 +636,16 @@ async def transcribe_and_listen(
                 prompt_tokens=usage.get("prompt_tokens"),
                 completion_tokens=usage.get("completion_tokens"),
                 reasoning_tokens=r_tokens,
+                net=net,
             )
         except Exception as exc:
             elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+            net = timer.summary(elapsed_ms)
             if not transcript:
                 asr_meta["finish_reason"] = "error"
                 asr_meta["latency_ms"] = elapsed_ms
+                asr_meta["net"] = net
+            diag_parts.append(f"OMNI失败({type(exc).__name__} {elapsed_ms}ms)")
             vocal_diag["omni_error"] = str(exc)[:200]
             obs_log.log_event(
                 "llm_call_error",
@@ -569,7 +657,11 @@ async def transcribe_and_listen(
                 thinking_off=thinking_off,
                 error_type=type(exc).__name__,
                 error=str(exc)[:200],
+                net=net,
             )
+
+    if diag_parts:
+        asr_meta["diag_line"] = " | ".join(diag_parts)[:240]
 
     return {
         "engine": engine_used,
@@ -664,3 +756,134 @@ async def chat_text_json(
             error=str(exc)[:200],
         )
         raise
+
+
+async def probe_asr_network() -> dict[str, Any]:
+    """Run a 5s/160KB synthetic upload probe from inside the server to pinpoint cross-border latency."""
+    import io
+
+    # Build a 5s 16kHz 16-bit mono silent WAV in memory (~160KB)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(b"\x00\x00" * (16000 * 5))
+    wav_bytes = buf.getvalue()
+    results: list[dict[str, Any]] = []
+
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(connect=8.0, write=25.0, read=25.0, pool=5.0),
+        limits=httpx.Limits(max_connections=4, max_keepalive_connections=0),
+    ) as client:
+        # 1. StepFun audio upload (160KB multipart WAV; 400 "no speech found" = upload+TTFB ok, zero billing!)
+        if ms.asr.api_key:
+            timer = _PhaseTimer(upload_bytes=len(wav_bytes))
+            t0 = time.perf_counter()
+            entry: dict[str, Any] = {"target": "stepfun_160kb", "endpoint": ms.asr.endpoint}
+            try:
+                resp = await client.post(
+                    ms.asr.endpoint,
+                    headers={"Authorization": f"Bearer {ms.asr.api_key}"},
+                    data={"model": ms.asr.model, "response_format": "json"},
+                    files={"file": ("probe.wav", wav_bytes, "audio/wav")},
+                    extensions={"trace": timer.trace},
+                )
+                elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+                entry.update(timer.summary(elapsed_ms))
+                entry["http_status"] = resp.status_code
+                entry["ok"] = resp.status_code in (200, 400)
+                if resp.status_code not in (200, 400):
+                    entry["error"] = resp.text[:120]
+            except Exception as exc:
+                elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+                entry.update(timer.summary(elapsed_ms))
+                entry["ok"] = False
+                entry["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            results.append(entry)
+
+        # 2. OMNI audio upload (160KB WAV -> ~213KB base64 JSON)
+        if ms.omni.api_key:
+            data_uri = "data:audio/wav;base64," + base64.b64encode(wav_bytes).decode("ascii")
+            body = _apply_thinking_policy(
+                {
+                    "model": ms.omni.model,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "input_audio", "input_audio": {"data": data_uri, "format": "wav"}},
+                                {"type": "text", "text": '只输出JSON: {"transcript":""}'},
+                            ],
+                        }
+                    ],
+                    "max_tokens": 100,
+                }
+            )
+            body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            timer = _PhaseTimer(upload_bytes=len(body_bytes))
+            t0 = time.perf_counter()
+            url = f"{ms.omni.base_url.rstrip('/')}/chat/completions"
+            entry = {"target": "omni_213kb_b64", "endpoint": url}
+            try:
+                resp = await client.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {ms.omni.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    content=body_bytes,
+                    extensions={"trace": timer.trace},
+                )
+                elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+                entry.update(timer.summary(elapsed_ms))
+                entry["http_status"] = resp.status_code
+                entry["ok"] = resp.status_code == 200
+                if resp.status_code != 200:
+                    entry["error"] = resp.text[:120]
+            except Exception as exc:
+                elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+                entry.update(timer.summary(elapsed_ms))
+                entry["ok"] = False
+                entry["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            results.append(entry)
+
+        # 3. TEXT tiny JSON ping (~200B)
+        if ms.text.api_key:
+            body = _apply_thinking_policy(
+                {
+                    "model": ms.text.model,
+                    "messages": [{"role": "user", "content": '只返回 JSON: {"ok":true}'}],
+                    "response_format": {"type": "json_object"},
+                    "max_tokens": 30,
+                }
+            )
+            body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+            timer = _PhaseTimer(upload_bytes=len(body_bytes))
+            t0 = time.perf_counter()
+            url = f"{ms.text.base_url.rstrip('/')}/chat/completions"
+            entry = {"target": "text_ping", "endpoint": url}
+            try:
+                resp = await client.post(
+                    url,
+                    headers={
+                        "Authorization": f"Bearer {ms.text.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    content=body_bytes,
+                    extensions={"trace": timer.trace},
+                )
+                elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+                entry.update(timer.summary(elapsed_ms))
+                entry["http_status"] = resp.status_code
+                entry["ok"] = resp.status_code == 200
+                if resp.status_code != 200:
+                    entry["error"] = resp.text[:120]
+            except Exception as exc:
+                elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+                entry.update(timer.summary(elapsed_ms))
+                entry["ok"] = False
+                entry["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
+            results.append(entry)
+
+    return {"ok": True, "probes": results}

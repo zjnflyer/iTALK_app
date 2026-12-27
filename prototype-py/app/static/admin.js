@@ -14,6 +14,8 @@
     session: null,
     overview: null,
     logs: [],
+    probeResults: null,
+    probing: false,
     inviteReveal: null, // { code, expiresAt } — in-memory only
     view: "loading", // loading | admin | denied | error
     denied: null,
@@ -791,6 +793,50 @@
             ? `<p class="admin-note">请在服务端环境变量添加 <code>ASR_API_KEY</code>（可选 <code>ASR_BASE_URL</code> / <code>ASR_MODEL</code>）并重新部署，随后即可打开此开关切换至 <code>${esc(stepModel)}</code>。</p>`
             : `<p class="admin-note">启用 <code>${esc(stepModel)}</code> 时默认跳过慢速 OMNI 二次听觉上传，评分仅依赖 StepFun 转写 + 本地 DSP + TEXT 模型（如需叠加 OMNI 听觉诊断可设环境变量 <code>ITALK_OMNI_VOCAL_DIAG=1</code>）。</p>`
         }
+        <div class="trial-control-row" style="margin-top:12px;">
+          <div>
+            <strong>境外服务器 → 上游模型网络测速</strong>
+            <div class="muted-cell">从当前服务端发出 160KB 静音 WAV，拆解 TCP / TLS / 上传速率 / TTFB</div>
+          </div>
+          <button type="button" class="btn is-ghost" data-admin-action="network-probe" ${state.probing ? "disabled" : ""}>
+            ${icon("refresh", 15)} ${state.probing ? "测速中…" : "运行测速探针"}
+          </button>
+        </div>
+        ${
+          Array.isArray(state.probeResults) && state.probeResults.length
+            ? `<div class="table-wrap" style="margin-top:12px;">
+                <table class="admin-table">
+                  <thead>
+                    <tr>
+                      <th>目标</th>
+                      <th>状态</th>
+                      <th>大小</th>
+                      <th>TCP/TLS</th>
+                      <th>上传 (KB/s)</th>
+                      <th>TTFB</th>
+                      <th>总耗时</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${state.probeResults
+                      .map(
+                        (p) => `
+                      <tr>
+                        <td><code>${esc(p.target)}</code></td>
+                        <td><span class="badge ${p.ok ? "is-active" : "is-disabled"}">${p.http_status ? `HTTP ${esc(p.http_status)}` : "失败"}</span>${p.error ? `<div class="muted-cell">${esc(String(p.error).slice(0, 72))}</div>` : ""}</td>
+                        <td class="tabular">${esc(p.upload_kb)}KB</td>
+                        <td class="muted-cell tabular">${esc(p.tcp_ms)}/${esc(p.tls_ms)}ms</td>
+                        <td class="tabular">${esc(p.upload_ms)}ms${p.upload_kbps != null ? `<div class="muted-cell">${esc(p.upload_kbps)} KB/s</div>` : ""}</td>
+                        <td class="tabular">${esc(p.ttfb_ms)}ms</td>
+                        <td class="tabular"><strong>${esc(p.total_ms)}ms</strong></td>
+                      </tr>`
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>`
+            : ""
+        }
       </section>`;
   }
 
@@ -807,12 +853,17 @@
         const badgeCls = st === "ok" ? "is-active" : st === "timeout" ? "is-pending" : "is-disabled";
         const stLabel = st === "ok" ? "成功" : st === "timeout" ? "超时" : "异常";
         const retryTag = l.asr_retried ? ` · 重试(${esc(l.asr_retry_mode || "yes")})` : "";
-        const errHint = l.error_code ? `<div class="muted-cell">${esc(l.error_code)}${l.error_msg ? `: ${esc(String(l.error_msg).slice(0, 80))}` : ""}</div>` : "";
+        const engineTag = l.asr_engine ? `<div class="muted-cell"><code>${esc(l.asr_engine)}</code></div>` : "";
+        const detailLine = l.error_code
+          ? `<div class="muted-cell">${esc(l.error_code)}${l.error_msg ? `: ${esc(String(l.error_msg).slice(0, 120))}` : ""}</div>`
+          : l.error_msg
+            ? `<div class="muted-cell">${esc(String(l.error_msg).slice(0, 160))}</div>`
+            : "";
         return `
           <tr>
             <td class="muted-cell">${esc(fmtDateTime(l.created_at) || "—")}<div><code>${esc(l.trace_id || "—")}</code></div></td>
-            <td><strong>${esc(l.task_type || "—")}</strong> / ${esc(l.mode_code || "—")}<div class="muted-cell">${esc(l.audio_duration_s || 0)}s${retryTag}</div></td>
-            <td><span class="badge ${badgeCls}">${stLabel}</span>${errHint}</td>
+            <td><strong>${esc(l.task_type || "—")}</strong> / ${esc(l.mode_code || "—")}<div class="muted-cell">${esc(l.audio_duration_s || 0)}s${retryTag}</div>${engineTag}</td>
+            <td><span class="badge ${badgeCls}">${stLabel}</span>${detailLine}</td>
             <td class="tabular">${fmtMs(l.total_ms)}</td>
             <td class="muted-cell tabular">DSP ${fmtMs(l.dsp_ms)} · ASR ${fmtMs(l.asr_ms)}${l.asr_retry_ms > 0 ? `(+${fmtMs(l.asr_retry_ms)})` : ""} · TEXT ${fmtMs(l.text_ms)} · 切片 ${fmtMs(l.clip_ms)} · DB ${fmtMs(l.db_ms)}</td>
             <td class="muted-cell tabular">ASR ${Number(l.asr_reasoning_tokens) || 0} / TEXT ${Number(l.text_reasoning_tokens) || 0}</td>
@@ -1124,6 +1175,28 @@
     });
   }
 
+  async function runNetworkProbe() {
+    if (state.probing) return;
+    state.probing = true;
+    hideError();
+    renderAdmin();
+    try {
+      const res = await apiFetch("/api/admin/network-probe", { method: "POST" });
+      state.probeResults = Array.isArray(res.probes) ? res.probes : [];
+      showFlash("测速完成，请查看各端点 TCP/TLS、上传速率与 TTFB。");
+    } catch (err) {
+      const denied = deniedForError(err);
+      if (denied) {
+        renderDenied(denied);
+        return;
+      }
+      showError(`测速失败：${errMsg(err)}`);
+    } finally {
+      state.probing = false;
+      renderAdmin();
+    }
+  }
+
   async function toggleAsrEngine(nextEngine) {
     const asr = (state.overview && state.overview.asr) || {};
     const target = nextEngine === "stepfun" ? "stepfun" : "omni";
@@ -1279,6 +1352,10 @@
       }
       if (action === "toggle-asr") {
         toggleAsrEngine(trigger.dataset.asrNext);
+        return;
+      }
+      if (action === "network-probe") {
+        runNetworkProbe();
         return;
       }
       if (action === "copy-invite") {

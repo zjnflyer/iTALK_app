@@ -440,8 +440,10 @@ def test_admin_asr_switch_and_stepfun_json_format(isolated_db, monkeypatch, tmp_
     seen: list[tuple[str, str]] = []
 
     class _FakeAsyncClient:
-        async def post(self, url, headers=None, data=None, files=None, json=None, timeout=None):
-            del headers, files, json, timeout
+        async def post(
+            self, url, headers=None, data=None, files=None, json=None, content=None, timeout=None, extensions=None
+        ):
+            del headers, files, json, content, timeout, extensions
             req = httpx.Request("POST", url)
             if "/audio/transcriptions" in url:
                 seen.append(("stepfun", str((data or {}).get("response_format"))))

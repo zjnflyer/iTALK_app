@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+### Added（细粒度 HTTP 分阶段耗时 `httpcore` trace + `/admin` 境外网络测速探针）
+- **ASR 分阶段网络分解（[ai_clients.py](prototype-py/app/ai_clients.py)、[evaluator.py](prototype-py/app/evaluator.py)、[admin.js](prototype-py/app/static/admin.js)）**：
+  - 使用 `httpcore` 内置 `extensions={"trace": ...}`（零新增依赖）采集每次 StepFun / OMNI 调用的 `tcp_ms`、`tls_ms`、`upload_ms`、`upload_kbps`、`ttfb_ms`、`read_ms` 与复用状态，并显式设置分阶段 `httpx.Timeout`（避免单次请求挂起超过 `90s`）。
+  - `/admin` 日志表补全显示 `asr_engine` 与分阶段耗时详情（`error_msg`），可一眼区分“StepFun 直通”与“StepFun 超时后回退 OMNI”。
+- **新增 `/admin`「运行测速探针」按钮与 `POST /api/admin/network-probe`（[main.py](prototype-py/app/main.py)、[ai_clients.py](prototype-py/app/ai_clients.py)、[admin.js](prototype-py/app/static/admin.js)）**：
+  - 从当前服务端直发 160KB 静音 WAV 至 StepFun（零计费 `400 no speech found`）、213KB base64 WAV 至 OMNI 及轻量 JSON ping 至 TEXT，同屏对比 TCP/TLS、上传速率（KB/s）、TTFB 与总耗时。
+  - 本地基准实测：`stepfun_160kb` 上传 **`28ms (5582 KB/s)`** / 总耗时 **`318ms`**；`omni_213kb_b64` 上传 `121ms (1725 KB/s)` / 总耗时 `1604ms`。
+  - 同期核实：`api.stepfun.ai` 与当前 `api.stepfun.com` 密钥不互通（返回 `401 invalid_api_key`）。
+
 ### Added（后台 ASR 模型切换开关 + StepFun `stepaudio-2.5-asr` 对接校准）
 - **新增 `/admin`「ASR 语音转写引擎」切换开关（[db.py](prototype-py/app/db.py)、[auth.py](prototype-py/app/auth.py)、[pg_auth.py](prototype-py/app/pg_auth.py)、[main.py](prototype-py/app/main.py)、[admin.js](prototype-py/app/static/admin.js)、[migrations/001_init_pg.sql](./migrations/001_init_pg.sql)、[migrations/004_asr_engine_setting.sql](./migrations/004_asr_engine_setting.sql)）**：
   - 在 `trial_config` 新增 `asr_engine` 列（SQLite 自动幂等迁移；EdgeOne PG 提供 1 行增量 SQL `004_asr_engine_setting.sql`，未执行迁移前自动回退环境默认策略）。

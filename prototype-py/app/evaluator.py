@@ -614,6 +614,7 @@ async def evaluate_warmup(
                 "asr_ms": asr_ms,
                 "db_ms": db_ms,
                 "total_ms": elapsed_ms,
+                "error_msg": meta.get("diag_line"),
             }
         )
         obs_log.log_event(
@@ -1275,6 +1276,7 @@ async def evaluate_practice(
             "clip_ms": clip_ms,
             "db_ms": db_ms,
             "total_ms": elapsed_ms,
+            "error_msg": asr_meta.get("diag_line"),
         }
     )
     obs_log.log_event(

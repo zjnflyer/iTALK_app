@@ -529,6 +529,13 @@ POST /api/warmup/analyze | /api/practice/analyze（multipart 带 attempt_id）
 | `ITALK_REVIEW_ON_SHARED_IP` | 1 | 同 IP 24h 第 2 个注册是否进 `pending_review` |
 | `ITALK_GUEST_MAX_PER_IP_DAY` | 5 | 每 IP 每日游客启动上限 |
 | `ITALK_LLM_CONCURRENCY` / `ITALK_LLM_WAIT_MAX_S` / `ITALK_LLM_SLOT_TTL_S` | 2 / 20 / 120 | 并发槽数 / 最长排队秒数 / 槽租约秒数 |
+| `ITALK_LLM_THINKING_OFF` | `1` | 默认向 OMNI/TEXT 传递 `thinking: {"type": "disabled"}`（实测提速 47%~54% 且 `reasoning_tokens=0`，中英填充词零丢失）；设 `0` 可一键回滚 |
+
+### 9.6 结构化日志与分阶段耗时（`obs_log.py` + `analysis_logs`）
+
+- 每次 `/api/warmup/analyze`、`/api/practice/analyze` 分配 `trace_id`（通过 `X-Trace-Id` 响应头返回），stdout 输出单行 JSON（含 `stage`、`elapsed_ms`、`reasoning_tokens`、`finish_reason`、`error_type`；严禁记录密钥、原音或完整逐字稿）。
+- 分阶段耗时（`dsp_ms` / `asr_ms` / `asr_retry_ms` / `text_ms` / `clip_ms` / `db_ms` / `total_ms`）与超时/异常写入 `analysis_logs`（SQLite 自动保留最新 200 条；EdgeOne PG 增量迁移见 `migrations/003_analysis_logs.sql`，已启用 RLS），管理员可通过 `GET /api/admin/logs` 及 `/admin` 查看。
+- `ai_clients`（按事件循环 `WeakKeyDictionary`）、`pg_client` 与 `storage` 均已启用 `httpx` 长连接池复用；`need_vocal_diag=False` 热身请求仅执行轻量纯逐字转写（`omni_warmup_asr`）。
 | `ITALK_ANALYSIS_TIMEOUT_S` | 100（最小 5） | analyze 整请求超时（`asyncio.wait_for`；504 并释放 claim/槽位） |
 | `ITALK_DAILY_ANALYSIS_BUDGET` / `ITALK_USER_DAILY_ANALYSES` | 60 / 8 | 全局每日分析预算 / 每用户每日分析上限（Asia/Shanghai） |
 | `ITALK_MAX_ACTIVE_ATTEMPTS` / `ITALK_ATTEMPT_TTL_S` | 8 / 900 | 全局未过期 attempt 上限 / attempt 有效期（秒） |

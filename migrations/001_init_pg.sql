@@ -100,6 +100,35 @@ CREATE TABLE IF NOT EXISTS analysis_timings (
 CREATE INDEX IF NOT EXISTS idx_analysis_timings_lookup
   ON analysis_timings(task_type, asr_engine, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS analysis_logs (
+  id TEXT PRIMARY KEY,
+  trace_id TEXT NOT NULL,
+  task_type TEXT NOT NULL,
+  mode_code TEXT,
+  user_id TEXT,
+  attempt_id TEXT,
+  status TEXT NOT NULL,
+  audio_duration_s DOUBLE PRECISION DEFAULT 0,
+  asr_engine TEXT,
+  asr_retried INTEGER DEFAULT 0,
+  asr_retry_mode TEXT,
+  asr_finish_reason TEXT,
+  asr_reasoning_tokens INTEGER DEFAULT 0,
+  text_reasoning_tokens INTEGER DEFAULT 0,
+  dsp_ms INTEGER DEFAULT 0,
+  asr_ms INTEGER DEFAULT 0,
+  asr_retry_ms INTEGER DEFAULT 0,
+  text_ms INTEGER DEFAULT 0,
+  clip_ms INTEGER DEFAULT 0,
+  db_ms INTEGER DEFAULT 0,
+  total_ms INTEGER DEFAULT 0,
+  error_code TEXT,
+  error_msg TEXT,
+  created_at TEXT DEFAULT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS')
+);
+CREATE INDEX IF NOT EXISTS idx_analysis_logs_created
+  ON analysis_logs(created_at DESC);
+
 -- ------------------------------------------------------------
 -- User system & LLM guard tables (12)
 -- ------------------------------------------------------------
@@ -251,6 +280,7 @@ ALTER TABLE weekly_reports ENABLE ROW LEVEL SECURITY;
 ALTER TABLE daily_combo_overrides ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_achievements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE analysis_timings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE analysis_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE trial_seats ENABLE ROW LEVEL SECURITY;
 ALTER TABLE trial_config ENABLE ROW LEVEL SECURITY;

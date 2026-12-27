@@ -685,6 +685,7 @@ create table audit_events (
 | 方法与路径 | 请求 | 响应要点 |
 | :--- | :--- | :--- |
 | `GET /api/admin/overview` | — | `{trial, accounts:[...], seats:[...20], pending_count, usage_today, invite_expires_at}`；`accounts` 不含手势哈希/salt；`usage_today` 为当日 `llm_usage_daily`（无记录时各计数为 0） |
+| `GET /api/admin/logs` | `?limit=40` | `{logs:[...]}`；返回 `analysis_logs` 中最近评分请求的分阶段耗时、`reasoning_tokens`、`asr_retried` 与错误码（不含密钥、原音与完整逐字稿） |
 | `POST /api/admin/invite/rotate` | 可选 `{expires_in_days}` | `{ok, invite_code, expires_at, trial}`；`invite_code` **仅此一次明文返回** |
 | `POST /api/admin/settings` | `{signup_open?, invite_expires_in_days?}` | `{ok, trial}`；`invite_expires_in_days <= 0` 清除过期 |
 | `POST /api/admin/accounts/{account_id}/approve` | — | `{ok, account, trial}`；`NOT_PENDING / ACCOUNT_NOT_FOUND` |
@@ -803,6 +804,7 @@ create table audit_events (
 | `ITALK_LLM_CONCURRENCY` | `2`（最小 1） | 全局 LLM 并发槽数量；`init_db` 预置并随调用补齐 `llm_slots` 行 |
 | `ITALK_LLM_WAIT_MAX_S` | `20`（秒，浮点） | 无空闲槽时最长排队等待；超时 `429 LLM_BUSY` + `Retry-After: 10` |
 | `ITALK_LLM_SLOT_TTL_S` | `120`（最小 5） | 槽位租约 TTL；进程异常退出后槽位到期自动可抢占（`.env.example` 已列） |
+| `ITALK_LLM_THINKING_OFF` | `1` | 默认向 OMNI/TEXT 传递 `thinking: {"type": "disabled"}` 以关闭推理链、降低端到端延时；设 `0` 可回滚（`.env.example` 已列） |
 | `ITALK_ANALYSIS_TIMEOUT_S` | `100`（最小 5） | 两个 analyze 入口的整请求超时预算（`asyncio.wait_for`）；超时 504 并释放 claim/槽位（`.env.example` 已列） |
 | `ITALK_DAILY_ANALYSIS_BUDGET` | `60` | 全局每日分析次数预算（Asia/Shanghai）；`<= 0` 等价于紧急停机，所有分析返回 503 |
 | `ITALK_USER_DAILY_ANALYSES` | `8` | 每账号每日分析许可上限（Asia/Shanghai） |

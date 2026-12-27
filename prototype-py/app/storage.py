@@ -18,6 +18,17 @@ import httpx
 from . import db
 
 BLOB_BRIDGE_SECRET_HEADER = "X-Internal-Blob-Secret"
+_BLOB_CLIENT: httpx.Client | None = None
+
+
+def _get_blob_client() -> httpx.Client:
+    global _BLOB_CLIENT
+    if _BLOB_CLIENT is None or _BLOB_CLIENT.is_closed:
+        _BLOB_CLIENT = httpx.Client(
+            timeout=15.0,
+            limits=httpx.Limits(max_keepalive_connections=6, max_connections=12),
+        )
+    return _BLOB_CLIENT
 
 
 def is_blob_storage() -> bool:
@@ -60,16 +71,16 @@ def save_clip(filename: str, wav_bytes: bytes) -> str:
     secret = _bridge_secret()
     if not base or not secret:
         raise RuntimeError("Blob storage bridge is not configured (ITALK_PUBLIC_ORIGIN / ITALK_BLOB_BRIDGE_SECRET)")
-    with httpx.Client(timeout=15.0) as client:
-        resp = client.put(
-            f"{base}/_internal/blob",
-            params={"key": key},
-            content=wav_bytes,
-            headers={
-                BLOB_BRIDGE_SECRET_HEADER: secret,
-                "Content-Type": "audio/wav",
-            },
-        )
+    resp = _get_blob_client().put(
+        f"{base}/_internal/blob",
+        params={"key": key},
+        content=wav_bytes,
+        headers={
+            BLOB_BRIDGE_SECRET_HEADER: secret,
+            "Content-Type": "audio/wav",
+        },
+        timeout=15.0,
+    )
     if resp.status_code >= 400:
         raise RuntimeError(f"Blob bridge PUT failed (HTTP {resp.status_code}): {resp.text[:160]}")
     return f"/api/clips/{key}"
@@ -88,12 +99,12 @@ def read_clip_bytes(filename: str) -> bytes | None:
     secret = _bridge_secret()
     if not base or not secret:
         return None
-    with httpx.Client(timeout=15.0) as client:
-        resp = client.get(
-            f"{base}/_internal/blob",
-            params={"key": key},
-            headers={BLOB_BRIDGE_SECRET_HEADER: secret},
-        )
+    resp = _get_blob_client().get(
+        f"{base}/_internal/blob",
+        params={"key": key},
+        headers={BLOB_BRIDGE_SECRET_HEADER: secret},
+        timeout=15.0,
+    )
     if resp.status_code == 404:
         return None
     if resp.status_code >= 400:
@@ -121,11 +132,11 @@ def delete_clip(filename: str) -> None:
     if not base or not secret:
         return
     try:
-        with httpx.Client(timeout=10.0) as client:
-            client.delete(
-                f"{base}/_internal/blob",
-                params={"key": key},
-                headers={BLOB_BRIDGE_SECRET_HEADER: secret},
-            )
+        _get_blob_client().delete(
+            f"{base}/_internal/blob",
+            params={"key": key},
+            headers={BLOB_BRIDGE_SECRET_HEADER: secret},
+            timeout=10.0,
+        )
     except Exception:
         pass

@@ -31,6 +31,7 @@ from . import (
     evaluator,
     llm_guard,
     mailer,
+    obs_log,
     pg_client,
     storage,
     test_support,
@@ -661,6 +662,7 @@ def _parse_json_form(raw: str | None, default: Any) -> Any:
 @app.post("/api/warmup/analyze")
 async def analyze_warmup(
     request: Request,
+    response: Response,
     audio: UploadFile = File(...),
     warmup_type: str = Form("M01"),
     payload_json: str = Form("{}"),
@@ -673,6 +675,10 @@ async def analyze_warmup(
     enforce_attempt = not (
         llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
     )
+    trace_id = obs_log.new_trace_id()
+    response.headers["X-Trace-Id"] = trace_id
+    t0 = time.perf_counter()
+    tok = obs_log.set_trace_id(trace_id)
 
     async def _run_warmup() -> dict[str, Any]:
         async with llm_guard.analysis_guard(
@@ -686,20 +692,77 @@ async def analyze_warmup(
                     payload=payload,
                     events=events,
                     user_id=user_id,
+                    attempt_id=attempt_id,
                 )
 
     try:
         return await asyncio.wait_for(_run_warmup(), timeout=_analysis_timeout_s())
     except asyncio.TimeoutError:
+        total_ms = int(round((time.perf_counter() - t0) * 1000))
+        obs_log.log_event(
+            "analysis_timeout",
+            level="error",
+            task_type="warmup",
+            mode_code=warmup_type.upper(),
+            user_id=obs_log.short_user_id(user_id),
+            attempt_id=attempt_id,
+            total_ms=total_ms,
+        )
+        db.record_analysis_log(
+            {
+                "trace_id": trace_id,
+                "task_type": "warmup",
+                "mode_code": warmup_type.upper(),
+                "user_id": obs_log.short_user_id(user_id),
+                "attempt_id": attempt_id,
+                "status": "timeout",
+                "total_ms": total_ms,
+                "error_code": "TIMEOUT_504",
+                "error_msg": f"Exceeded {_analysis_timeout_s()}s",
+            }
+        )
         raise HTTPException(
             status_code=504,
             detail="本次分析超时了，请稍后重试；本次分析凭证已释放，不会重复扣减能量。",
+            headers={"X-Trace-Id": trace_id},
         ) from None
+    except Exception as exc:
+        if isinstance(exc, (ApiError, HTTPException)):
+            raise
+        total_ms = int(round((time.perf_counter() - t0) * 1000))
+        obs_log.log_event(
+            "analysis_error",
+            level="error",
+            task_type="warmup",
+            mode_code=warmup_type.upper(),
+            user_id=obs_log.short_user_id(user_id),
+            attempt_id=attempt_id,
+            total_ms=total_ms,
+            error_type=type(exc).__name__,
+            error=str(exc)[:200],
+        )
+        db.record_analysis_log(
+            {
+                "trace_id": trace_id,
+                "task_type": "warmup",
+                "mode_code": warmup_type.upper(),
+                "user_id": obs_log.short_user_id(user_id),
+                "attempt_id": attempt_id,
+                "status": "error",
+                "total_ms": total_ms,
+                "error_code": type(exc).__name__,
+                "error_msg": str(exc)[:240],
+            }
+        )
+        raise
+    finally:
+        obs_log.reset_trace_id(tok)
 
 
 @app.post("/api/practice/analyze")
 async def analyze_practice(
     request: Request,
+    response: Response,
     audio: UploadFile = File(...),
     practice_type: str = Form("M07"),
     payload_json: str = Form("{}"),
@@ -716,6 +779,10 @@ async def analyze_practice(
     enforce_attempt = not (
         llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
     )
+    trace_id = obs_log.new_trace_id()
+    response.headers["X-Trace-Id"] = trace_id
+    t0 = time.perf_counter()
+    tok = obs_log.set_trace_id(trace_id)
 
     async def _run_practice() -> dict[str, Any]:
         async with llm_guard.analysis_guard(
@@ -731,15 +798,71 @@ async def analyze_practice(
                     warmup_type=warmup_type.upper() if warmup_type else None,
                     warmup_metrics=warmup_metrics,
                     user_id=user_id,
+                    attempt_id=attempt_id,
                 )
 
     try:
         return await asyncio.wait_for(_run_practice(), timeout=_analysis_timeout_s())
     except asyncio.TimeoutError:
+        total_ms = int(round((time.perf_counter() - t0) * 1000))
+        obs_log.log_event(
+            "analysis_timeout",
+            level="error",
+            task_type="practice",
+            mode_code=practice_type.upper(),
+            user_id=obs_log.short_user_id(user_id),
+            attempt_id=attempt_id,
+            total_ms=total_ms,
+        )
+        db.record_analysis_log(
+            {
+                "trace_id": trace_id,
+                "task_type": "practice",
+                "mode_code": practice_type.upper(),
+                "user_id": obs_log.short_user_id(user_id),
+                "attempt_id": attempt_id,
+                "status": "timeout",
+                "total_ms": total_ms,
+                "error_code": "TIMEOUT_504",
+                "error_msg": f"Exceeded {_analysis_timeout_s()}s",
+            }
+        )
         raise HTTPException(
             status_code=504,
             detail="本次分析超时了，请稍后重试；本次分析凭证已释放，不会重复扣减能量。",
+            headers={"X-Trace-Id": trace_id},
         ) from None
+    except Exception as exc:
+        if isinstance(exc, (ApiError, HTTPException)):
+            raise
+        total_ms = int(round((time.perf_counter() - t0) * 1000))
+        obs_log.log_event(
+            "analysis_error",
+            level="error",
+            task_type="practice",
+            mode_code=practice_type.upper(),
+            user_id=obs_log.short_user_id(user_id),
+            attempt_id=attempt_id,
+            total_ms=total_ms,
+            error_type=type(exc).__name__,
+            error=str(exc)[:200],
+        )
+        db.record_analysis_log(
+            {
+                "trace_id": trace_id,
+                "task_type": "practice",
+                "mode_code": practice_type.upper(),
+                "user_id": obs_log.short_user_id(user_id),
+                "attempt_id": attempt_id,
+                "status": "error",
+                "total_ms": total_ms,
+                "error_code": type(exc).__name__,
+                "error_msg": str(exc)[:240],
+            }
+        )
+        raise
+    finally:
+        obs_log.reset_trace_id(tok)
 
 
 @app.post("/api/sessions/{session_id}/reflect")
@@ -965,6 +1088,13 @@ async def test_profile_tune(
 @app.get("/api/admin/overview")
 async def admin_overview(_admin: dict[str, Any] = Depends(_require_admin)):
     return auth.admin_overview()
+
+
+@app.get("/api/admin/logs")
+async def admin_analysis_logs(
+    limit: int = 40, _admin: dict[str, Any] = Depends(_require_admin)
+):
+    return {"logs": db.list_analysis_logs(limit=limit)}
 
 
 @app.post("/api/admin/invite/rotate")

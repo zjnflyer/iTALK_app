@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import ai_clients, audio_dsp, db, storage
+from . import ai_clients, audio_dsp, db, obs_log, storage
 
 # Filler word dictionary (Chinese + English spoken fillers)
 FILLER_PATTERNS: list[tuple[str, str]] = [
@@ -568,18 +568,24 @@ async def evaluate_warmup(
     payload: dict[str, Any],
     events: dict[str, Any],
     user_id: str = db.DEFAULT_USER_ID,
+    attempt_id: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
+    t_dsp = time.perf_counter()
     acoustics = audio_dsp.analyze_acoustics(wav_path)
+    dsp_ms = int(round((time.perf_counter() - t_dsp) * 1000))
+    asr_ms = 0
     duration_s = round(acoustics["duration_ms"] / 1000.0, 1)
     effective_s = round(acoustics["effective_speech_ms"] / 1000.0, 1)
 
     def _finalize_warmup(
         res_dict: dict[str, Any],
         *,
+        asr_meta: dict[str, Any] | None = None,
         newly_unlocked_achievements: list[dict[str, Any]] | None = None,
         all_achievements: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        t_db = time.perf_counter()
         elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
         engine = res_dict.get("asr_engine") or ""
         db.record_analysis_timing(
@@ -589,8 +595,44 @@ async def evaluate_warmup(
             total_ms=elapsed_ms,
         )
         xp_award = db.award_warmup_xp(warmup_type, res_dict["score"], user_id=user_id)
+        db_ms = int(round((time.perf_counter() - t_db) * 1000))
+        meta = asr_meta or {}
+        trace_id = obs_log.get_trace_id()
+        db.record_analysis_log(
+            {
+                "trace_id": trace_id,
+                "task_type": "warmup",
+                "mode_code": warmup_type,
+                "user_id": obs_log.short_user_id(user_id),
+                "attempt_id": attempt_id,
+                "status": "ok",
+                "audio_duration_s": duration_s,
+                "asr_engine": engine,
+                "asr_finish_reason": meta.get("finish_reason"),
+                "asr_reasoning_tokens": int(meta.get("reasoning_tokens") or 0),
+                "dsp_ms": dsp_ms,
+                "asr_ms": asr_ms,
+                "db_ms": db_ms,
+                "total_ms": elapsed_ms,
+            }
+        )
+        obs_log.log_event(
+            "analysis_done",
+            task_type="warmup",
+            mode_code=warmup_type,
+            user_id=obs_log.short_user_id(user_id),
+            attempt_id=attempt_id,
+            audio_s=duration_s,
+            dsp_ms=dsp_ms,
+            asr_ms=asr_ms,
+            db_ms=db_ms,
+            total_ms=elapsed_ms,
+            asr_engine=engine,
+            asr_r_tok=int(meta.get("reasoning_tokens") or 0),
+        )
         out = {
             **res_dict,
+            "trace_id": trace_id,
             "elapsed_ms": elapsed_ms,
             "acoustics": {
                 "duration_ms": acoustics["duration_ms"],
@@ -622,11 +664,13 @@ async def evaluate_warmup(
         sentence_count = len(payload.get("sentences") or []) or 4
 
         # Quick verbatim check if OMNI available to confirm 0 filler words
+        t_asr = time.perf_counter()
         asr_res = await ai_clients.transcribe_and_listen(
             wav_path,
             context_hint="M24 落地收尾朗读：检测句尾停顿与零填充词",
             need_vocal_diag=False,
         )
+        asr_ms = int(round((time.perf_counter() - t_asr) * 1000))
         fillers = detect_fillers(asr_res["transcript"])
         filler_cnt = fillers["filler_words_count"]
         pause_ok = len(long_pauses) >= max(1, min(sentence_count - 1, 2))
@@ -650,14 +694,16 @@ async def evaluate_warmup(
                 "pause_count": len(long_pauses),
                 "filler_count": filler_cnt,
             },
-        })
+        }, asr_meta=asr_res.get("asr_meta"))
 
     # M01 & M02 use ASR transcript + acoustic metrics
+    t_asr = time.perf_counter()
     asr_res = await ai_clients.transcribe_and_listen(
         wav_path,
         context_hint=f"{warmup_type} 30秒破冰热身",
         need_vocal_diag=False,
     )
+    asr_ms = int(round((time.perf_counter() - t_asr) * 1000))
     transcript = asr_res["transcript"]
 
     if warmup_type == "M01":
@@ -708,7 +754,7 @@ async def evaluate_warmup(
                 "avg_latency_ms": avg_latency_ms,
                 "forbidden_hits": forbidden_hits,
             },
-        })
+        }, asr_meta=asr_res.get("asr_meta"))
 
     # M02 Tongue Twister Focus (bilingual: Chinese characters + English words)
     target_tokens = _tokenize_for_twister(payload.get("text") or "")
@@ -761,6 +807,7 @@ async def evaluate_warmup(
                 "estimated_reps": reps,
             },
         },
+        asr_meta=asr_res.get("asr_meta"),
         newly_unlocked_achievements=newly_unlocked_twister,
         all_achievements=all_ach_after_twister,
     )
@@ -827,20 +874,26 @@ async def evaluate_practice(
     warmup_type: str | None = None,
     warmup_metrics: dict[str, Any] | None = None,
     user_id: str = db.DEFAULT_USER_ID,
+    attempt_id: str | None = None,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     # 1. Local Acoustic DSP Ground Truth
+    t_dsp = time.perf_counter()
     acoustics = audio_dsp.analyze_acoustics(wav_path)
+    dsp_ms = int(round((time.perf_counter() - t_dsp) * 1000))
     duration_ms = acoustics["duration_ms"]
     effective_ms = acoustics["effective_speech_ms"]
 
     # 2. ASRAdapter (StepFun or qwen3.8-omni-flash audio direct + native vocal diag)
     context_hint = f"{practice_type} {payload.get('name', '')}: {payload.get('title', '')}"
+    t_asr = time.perf_counter()
     asr_res = await ai_clients.transcribe_and_listen(
         wav_path,
         context_hint=context_hint,
         need_vocal_diag=True,
     )
+    asr_ms = int(round((time.perf_counter() - t_asr) * 1000))
+    asr_retry_ms = 0
     transcript = asr_res["transcript"]
     vocal_diag = asr_res.get("vocal_diag") or {}
     asr_meta: dict[str, Any] = dict(asr_res.get("asr_meta") or {})
@@ -860,6 +913,7 @@ async def evaluate_practice(
 
     # Layer 3: Pause-aligned concurrent chunked retry when initial transcript is truncated or abnormally sparse
     if quality["needs_retry"] and not asr_meta.get("used_dedicated_asr"):
+        t_retry = time.perf_counter()
         asr_meta["retried"] = True
         with tempfile.TemporaryDirectory(prefix="italk_asr_retry_") as retry_td:
             chunks = audio_dsp.split_wav_on_pauses(
@@ -919,6 +973,7 @@ async def evaluate_practice(
                 )
             else:
                 asr_meta["retry_accepted"] = False
+        asr_retry_ms = int(round((time.perf_counter() - t_retry) * 1000))
 
     asr_quality_warning = bool(quality["needs_retry"])
     asr_quality_reasons = list(quality["reasons"])
@@ -1008,12 +1063,17 @@ async def evaluate_practice(
 
     ai_feedback: dict[str, Any]
     text_engine = "deepseek-v4.1-flash"
+    text_reasoning_tokens = 0
+    t_text = time.perf_counter()
+    obs_log.pop_last_model_meta()
     try:
         ai_feedback = await ai_clients.chat_text_json(
             system_prompt=PRACTICE_SYSTEM_PROMPT,
             user_payload=user_payload,
             max_tokens=2200,
         )
+        t_meta = obs_log.pop_last_model_meta()
+        text_reasoning_tokens = int(t_meta.get("reasoning_tokens") or 0)
     except Exception as exc:
         text_engine = f"rule-fallback ({str(exc)[:80]})"
         ai_feedback = _fallback_feedback(
@@ -1024,6 +1084,7 @@ async def evaluate_practice(
             fillers=fillers,
             payload=payload,
         )
+    text_ms = int(round((time.perf_counter() - t_text) * 1000))
 
     # Normalize & guard AI feedback fields
     ai_feedback["summary_title"] = _normalize_summary_title(
@@ -1126,6 +1187,7 @@ async def evaluate_practice(
         next_start_ms=imp_next_start,
     )
 
+    t_clip = time.perf_counter()
     clip_uid = uuid.uuid4().hex[:10]
     hi_filename = f"hi_{clip_uid}.wav"
     imp_filename = f"imp_{clip_uid}.wav"
@@ -1136,14 +1198,17 @@ async def evaluate_practice(
         tmp_hi = tmp_dir / hi_filename
         audio_dsp.slice_audio_clip(wav_path, hi_s, hi_e, tmp_hi)
         hi_url = storage.save_clip(hi_filename, tmp_hi.read_bytes())
-    except Exception:
+    except Exception as exc:
+        obs_log.log_event("clip_save_failed", level="warning", role="highlight", error=str(exc)[:180])
         hi_url = None
     try:
         tmp_imp = tmp_dir / imp_filename
         audio_dsp.slice_audio_clip(wav_path, imp_s, imp_e, tmp_imp)
         imp_url = storage.save_clip(imp_filename, tmp_imp.read_bytes())
-    except Exception:
+    except Exception as exc:
+        obs_log.log_event("clip_save_failed", level="warning", role="improve", error=str(exc)[:180])
         imp_url = None
+    clip_ms = int(round((time.perf_counter() - t_clip) * 1000))
 
     hi_obj["sentence_ids"] = hi_ids
     hi_obj["start_ms"] = hi_s
@@ -1160,6 +1225,7 @@ async def evaluate_practice(
     imp_obj["clip_url"] = imp_url
 
     # 6. Persist session & update Streak + 3D Ability XP (raw 90s upload will be deleted by caller!)
+    t_db = time.perf_counter()
     saved = db.save_practice_session(
         practice_type=practice_type,
         prompt_payload=payload,
@@ -1180,9 +1246,56 @@ async def evaluate_practice(
         audio_duration_s=acoustic_summary["duration_s"],
         total_ms=elapsed_ms,
     )
+    db_ms = int(round((time.perf_counter() - t_db) * 1000))
+    trace_id = obs_log.get_trace_id()
+    db.record_analysis_log(
+        {
+            "trace_id": trace_id,
+            "task_type": "practice",
+            "mode_code": practice_type,
+            "user_id": obs_log.short_user_id(user_id),
+            "attempt_id": attempt_id,
+            "status": "ok",
+            "audio_duration_s": acoustic_summary["duration_s"],
+            "asr_engine": asr_res["engine"],
+            "asr_retried": bool(asr_meta.get("retried")),
+            "asr_retry_mode": asr_meta.get("retry_mode"),
+            "asr_finish_reason": asr_meta.get("finish_reason"),
+            "asr_reasoning_tokens": int(asr_meta.get("reasoning_tokens") or 0),
+            "text_reasoning_tokens": text_reasoning_tokens,
+            "dsp_ms": dsp_ms,
+            "asr_ms": asr_ms,
+            "asr_retry_ms": asr_retry_ms,
+            "text_ms": text_ms,
+            "clip_ms": clip_ms,
+            "db_ms": db_ms,
+            "total_ms": elapsed_ms,
+        }
+    )
+    obs_log.log_event(
+        "analysis_done",
+        task_type="practice",
+        mode_code=practice_type,
+        user_id=obs_log.short_user_id(user_id),
+        attempt_id=attempt_id,
+        audio_s=acoustic_summary["duration_s"],
+        dsp_ms=dsp_ms,
+        asr_ms=asr_ms,
+        asr_retry_ms=asr_retry_ms,
+        text_ms=text_ms,
+        clip_ms=clip_ms,
+        db_ms=db_ms,
+        total_ms=elapsed_ms,
+        asr_retried=bool(asr_meta.get("retried")),
+        asr_retry_mode=asr_meta.get("retry_mode"),
+        asr_r_tok=int(asr_meta.get("reasoning_tokens") or 0),
+        text_r_tok=text_reasoning_tokens,
+        asr_engine=asr_res["engine"],
+    )
 
     return {
         "session_id": saved["session_id"],
+        "trace_id": trace_id,
         "practice_type": practice_type,
         "transcript": transcript,
         "sentences": sentences,

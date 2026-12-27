@@ -1016,13 +1016,17 @@ function isRetryableAnalyzeError(err) {
   return false;
 }
 
-function makePendingSubmit(blobOrFile, filename, audioSec, err) {
+function makePendingSubmit(blobOrFile, filename, audioSec, err, elapsedMs = 0) {
   const sec = Number(err && err.retryAfter);
   const waitMs = Number.isFinite(sec) && sec > 0 ? Math.min(sec, 300) * 1000 : 0;
+  const status = err && err.status ? Number(err.status) : 0;
+  const elapsedSec = elapsedMs > 0 ? Math.round(elapsedMs / 1000) : 0;
   return {
     blob: blobOrFile,
     filename,
     audioSec,
+    status,
+    elapsedSec,
     message: err && err.message ? err.message : "",
     code: err && err.code ? err.code : null,
     retryAfter: Number.isFinite(sec) ? sec : 0,
@@ -1032,11 +1036,30 @@ function makePendingSubmit(blobOrFile, filename, audioSec, err) {
 
 function retryCardHtml(kind, info) {
   const isWarmup = kind === "warmup";
-  const title = isWarmup ? "当前排队较多，你的热身录音已保留" : "当前排队较多，你的实战录音已保留";
-  const desc = isWarmup
+  const noun = isWarmup ? "热身录音" : "实战录音";
+  const status = info && info.status ? Number(info.status) : 0;
+  const isQueue = status === 429;
+  const isTimeout = status === 504;
+  const isNetworkDrop = !status || /failed to fetch|networkerror|load failed/i.test((info && info.message) || "");
+  const waitedText = info && info.elapsedSec > 0 ? `（已等待约 ${info.elapsedSec} 秒）` : "";
+
+  let title = `当前排队较多，你的${noun}已保留`;
+  let desc = isWarmup
     ? "不用重新录音：点击下方按钮，会用同一份录音和本次练习凭证重试提交。"
     : "本次 90 秒实战录音已保留；重试成功后仍会正常生成 AI 反馈与切片。";
-  const detail = info && info.message ? `服务端提示：${escapeHtml(info.message)}` : "";
+  if (isTimeout) {
+    title = `本次分析超时，你的${noun}已保留`;
+    desc = `服务端处理超时${waitedText}，不会重复扣减能量。点击下方按钮可直接用同一份录音重试。`;
+  } else if (isNetworkDrop) {
+    title = `网络或网关连接中断，你的${noun}已保留`;
+    desc = `等待服务端返回时连接意外断开${waitedText}，可能是网关等待超时或网络波动；可直接点击下方按钮重试。`;
+  } else if (!isQueue) {
+    title = `服务暂时波动，你的${noun}已保留`;
+    desc = `本次提交未能完成${waitedText}，点击下方按钮即可用同一份录音重试。`;
+  }
+
+  const label = isNetworkDrop ? "异常信息" : "服务端提示";
+  const detail = info && info.message ? `${label}：${escapeHtml(info.message)}` : "";
   return `
     <section class="surface-card retry-card" role="status" aria-live="polite" aria-label="提交重试">
       <div class="retry-card-head">${icon("alertTriangle", 17)} ${title}</div>
@@ -2340,6 +2363,7 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
     ["聆听你的声音节奏…", "生成热身评分与经验…"],
     estSec
   );
+  const submitStartedAt = Date.now();
   try {
     const fd = new FormData();
     fd.append("audio", blobOrFile, filename);
@@ -2365,12 +2389,18 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
     setAnalyzing(false);
     if (e.status === 401 || e.isAuthExpired) return;
     if (isRetryableAnalyzeError(e)) {
-      // 429 / network hiccup: keep the recorded WAV alive in memory and reuse the same attempt.
-      const next = makePendingSubmit(blobOrFile, filename, audioSec, e);
+      // 429 / 504 / network drop: keep the recorded WAV alive in memory and reuse the same attempt.
+      const next = makePendingSubmit(blobOrFile, filename, audioSec, e, Date.now() - submitStartedAt);
       next.events = events;
       state.warmupPendingSubmit = next;
       renderWarmup();
-      showToast("当前排队较多，已保留录音，点击重试", 3600);
+      const toastMsg =
+        e.status === 429
+          ? "当前排队较多，已保留录音，点击重试"
+          : e.status === 504
+            ? "分析超时，已保留录音，点击重试"
+            : "连接中断，已保留录音，点击重试";
+      showToast(toastMsg, 3600);
       return;
     }
     if (e.status === 409) {
@@ -2678,6 +2708,7 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
     ],
     estSec
   );
+  const submitStartedAt = Date.now();
   try {
     const fd = new FormData();
     fd.append("audio", blobOrFile, filename);
@@ -2711,14 +2742,20 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
     setAnalyzing(false);
     if (e.status === 401 || e.isAuthExpired) return;
     if (isRetryableAnalyzeError(e)) {
-      // 429 / network hiccup: keep the recorded WAV and retry with the same attempt_id.
-      const next = makePendingSubmit(blobOrFile, filename, audioSec, e);
+      // 429 / 504 / network drop: keep the recorded WAV and retry with the same attempt_id.
+      const next = makePendingSubmit(blobOrFile, filename, audioSec, e, Date.now() - submitStartedAt);
       next.events = events;
       next.warmupType = warmupType;
       next.warmupMetricsJson = warmupMetricsJson;
       state.practicePendingSubmit = next;
       renderPractice();
-      showToast("当前排队较多，已保留录音，点击重试", 3600);
+      const toastMsg =
+        e.status === 429
+          ? "当前排队较多，已保留录音，点击重试"
+          : e.status === 504
+            ? "分析超时，已保留录音，点击重试"
+            : "连接中断，已保留录音，点击重试";
+      showToast(toastMsg, 3600);
       return;
     }
     if (e.status === 409) {

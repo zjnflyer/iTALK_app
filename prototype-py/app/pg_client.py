@@ -12,6 +12,19 @@ from typing import Any
 
 import httpx
 
+_SYNC_CLIENT: httpx.Client | None = None
+
+
+def _get_client() -> httpx.Client:
+    """Reuse a keep-alive HTTP/TLS pool across sequential PostgREST calls."""
+    global _SYNC_CLIENT
+    if _SYNC_CLIENT is None or _SYNC_CLIENT.is_closed:
+        _SYNC_CLIENT = httpx.Client(
+            timeout=15.0,
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
+    return _SYNC_CLIENT
+
 
 class PgApiError(RuntimeError):
     """Raised when the EdgeOne PostgreSQL Data API returns a non-2xx response."""
@@ -83,14 +96,14 @@ def _request(
     timeout: float = 15.0,
 ) -> Any:
     url = _endpoint(path)
-    with httpx.Client(timeout=timeout) as client:
-        resp = client.request(
-            method,
-            url,
-            params=params,
-            json=json_body,
-            headers=_headers(extra_headers),
-        )
+    resp = _get_client().request(
+        method,
+        url,
+        params=params,
+        json=json_body,
+        headers=_headers(extra_headers),
+        timeout=timeout,
+    )
     if resp.status_code >= 400:
         raise PgApiError(resp.status_code, resp.text)
     if not resp.content:
@@ -126,12 +139,12 @@ def count(
     q = dict(params) if isinstance(params, dict) else {}
     q.setdefault("select", "*")
     q.setdefault("limit", "1")
-    with httpx.Client(timeout=15.0) as client:
-        resp = client.get(
-            url,
-            params=q,
-            headers=_headers({"Prefer": "count=exact", "Range-Unit": "items"}),
-        )
+    resp = _get_client().get(
+        url,
+        params=q,
+        headers=_headers({"Prefer": "count=exact", "Range-Unit": "items"}),
+        timeout=15.0,
+    )
     if resp.status_code >= 400:
         raise PgApiError(resp.status_code, resp.text)
     cr = resp.headers.get("content-range", "")

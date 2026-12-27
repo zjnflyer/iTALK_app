@@ -924,8 +924,83 @@ def record_llm_usage(engine: str | None = None, usage: dict[str, Any] | None = N
                 "p_completion_tokens": int(usage.get("completion_tokens") or 0),
             },
         )
-    except Exception:
+    except Exception as exc:
+        try:
+            from . import obs_log
+
+            obs_log.log_event("llm_usage_record_failed", level="warning", error=str(exc)[:160])
+        except Exception:
+            pass
         return
+
+
+def record_analysis_log(entry: dict[str, Any]) -> None:
+    try:
+        now_s = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0).isoformat(timespec="seconds")
+        pg_client.insert(
+            "analysis_logs",
+            {
+                "id": str(uuid.uuid4()),
+                "trace_id": str(entry.get("trace_id") or "")[:32],
+                "task_type": str(entry.get("task_type") or "")[:24],
+                "mode_code": str(entry.get("mode_code") or "")[:16] or None,
+                "user_id": str(entry.get("user_id") or "")[:64] or None,
+                "attempt_id": str(entry.get("attempt_id") or "")[:64] or None,
+                "status": str(entry.get("status") or "ok")[:16],
+                "audio_duration_s": round(float(entry.get("audio_duration_s") or 0.0), 2),
+                "asr_engine": str(entry.get("asr_engine") or "")[:80] or None,
+                "asr_retried": 1 if entry.get("asr_retried") else 0,
+                "asr_retry_mode": str(entry.get("asr_retry_mode") or "")[:32] or None,
+                "asr_finish_reason": str(entry.get("asr_finish_reason") or "")[:32] or None,
+                "asr_reasoning_tokens": int(entry.get("asr_reasoning_tokens") or 0),
+                "text_reasoning_tokens": int(entry.get("text_reasoning_tokens") or 0),
+                "dsp_ms": int(entry.get("dsp_ms") or 0),
+                "asr_ms": int(entry.get("asr_ms") or 0),
+                "asr_retry_ms": int(entry.get("asr_retry_ms") or 0),
+                "text_ms": int(entry.get("text_ms") or 0),
+                "clip_ms": int(entry.get("clip_ms") or 0),
+                "db_ms": int(entry.get("db_ms") or 0),
+                "total_ms": int(entry.get("total_ms") or 0),
+                "error_code": str(entry.get("error_code") or "")[:64] or None,
+                "error_msg": str(entry.get("error_msg") or "")[:240] or None,
+                "created_at": now_s,
+            },
+        )
+    except Exception as exc:
+        try:
+            from . import obs_log
+
+            obs_log.log_event("analysis_log_write_failed", level="warning", error=str(exc)[:160])
+        except Exception:
+            pass
+
+
+def list_analysis_logs(limit: int = 40) -> list[dict[str, Any]]:
+    clamped = max(1, min(100, int(limit or 40)))
+    try:
+        rows = pg_client.select(
+            "analysis_logs",
+            {
+                "select": (
+                    "trace_id,task_type,mode_code,user_id,attempt_id,status,"
+                    "audio_duration_s,asr_engine,asr_retried,asr_retry_mode,"
+                    "asr_finish_reason,asr_reasoning_tokens,text_reasoning_tokens,"
+                    "dsp_ms,asr_ms,asr_retry_ms,text_ms,clip_ms,db_ms,total_ms,"
+                    "error_code,error_msg,created_at"
+                ),
+                "order": "created_at.desc",
+                "limit": str(clamped),
+            },
+        ) or []
+        return rows if isinstance(rows, list) else []
+    except Exception as exc:
+        try:
+            from . import obs_log
+
+            obs_log.log_event("analysis_log_list_failed", level="warning", error=str(exc)[:160])
+        except Exception:
+            pass
+        return []
 
 
 def user_owns_clip(user_id: str, safe_name: str) -> bool:

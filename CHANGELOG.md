@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+### Changed（评分低延时优化、Thinking 关闭实测与结构化观测日志）
+- **实测并默认关闭 OMNI / TEXT 思考链（[ai_clients.py](prototype-py/app/ai_clients.py)、[.env.example](./.env.example)）**：
+  - 探针实测 `openclaw.sany.com.cn`：传 `"thinking": {"type": "disabled"}` 后，`deepseek-v4.1-flash`（TEXT）耗时从 `1480ms` 降至 `682ms`（`reasoning_tokens: 165 → 0`，提速约 **54%**）；`qwen3.8-omni-flash`（OMNI）中文 13.2s 绕口令从 `4352ms` 降至 `2323ms`（`reasoning_tokens: 86 → 0`，提速约 **47%**），英文 10.2s 从 `2952ms` 降至 `1512ms`（`reasoning_tokens: 76 → 0`，提速约 **49%**），中英文逐字与填充词（`嗯/那个/然后/um/uh/like/basically`）100% 保留。
+  - 新增 `ITALK_LLM_THINKING_OFF` 环境变量开关（默认 `1`，可设 `0` 一键回滚），并收紧单步上游超时（StepFun `35s`、OMNI `45s`、分片 `40s`、TEXT `30s`）。
+- **修复热身阶段冗余 `vocal_diag` 提示词 Bug（[ai_clients.py](prototype-py/app/ai_clients.py)）**：
+  - `need_vocal_diag=False` 时改走轻量纯逐字转写分支（`stage=omni_warmup_asr`，`max_tokens=1500`），不再要求 OMNI 输出 `segments` 与听觉点评。
+- **HTTP/TLS 连接池复用（[ai_clients.py](prototype-py/app/ai_clients.py)、[pg_client.py](prototype-py/app/pg_client.py)、[storage.py](prototype-py/app/storage.py)）**：
+  - `ai_clients` 按事件循环缓存 `httpx.AsyncClient`（`WeakKeyDictionary`）；`pg_client` 与 `storage` 复用模块级 `httpx.Client` 长连接池，避免单次 90s 评估 15~20 次串行 TLS 握手。
+- **轻量结构化日志 + `analysis_logs` 落库 + `/admin` 可观测卡片（[obs_log.py](prototype-py/app/obs_log.py)、[db.py](prototype-py/app/db.py)、[pg_db.py](prototype-py/app/pg_db.py)、[evaluator.py](prototype-py/app/evaluator.py)、[main.py](prototype-py/app/main.py)、[admin.js](prototype-py/app/static/admin.js)、[migrations/001_init_pg.sql](./migrations/001_init_pg.sql)、[migrations/003_analysis_logs.sql](./migrations/003_analysis_logs.sql)）**：
+  - 每次 `/api/warmup/analyze` 与 `/api/practice/analyze` 生成 `trace_id`（响应头 `X-Trace-Id`），stdout 输出单行 JSON 日志（不含密钥、原音或完整逐字稿），并在 `analysis_logs` 记录 `dsp_ms` / `asr_ms` / `asr_retry_ms` / `text_ms` / `clip_ms` / `db_ms` / `total_ms`、`asr_retried`、`reasoning_tokens`、`status`、`error_code`。
+  - 新增 `GET /api/admin/logs`（管理员鉴权）与 `/admin`「近期评分耗时与异常日志」表格；同时修正 `ai_clients` / `db.record_llm_usage` 静默吞异常问题。
+- **修正前端重试卡片误报（[app.js](prototype-py/app/static/app.js)）**：
+  - 区分 `429`（「当前排队较多」）、`504`（「本次分析超时」）与 `!status` / `Failed to fetch`（「网络或网关连接中断」），并显示已等待秒数。
+- **Verified**：
+  - 探针实测（`qwen3.8-omni-flash` + `deepseek-v4.1-flash`）与优化后 `omni_warmup_asr` 冒烟（13.2s 中文绕口令 **`2346ms`、`reasoning_tokens=0`**，填充词零丢失）。
+  - `cd prototype-py && uv run pytest -q`：**`69 passed, 1 warning in 31.04s`**（较此前 `58.60s` 全量提速约 **47%**）。
+  - `node --check` 通过（`app.js`、`admin.js`）；`npm run build` 已同步重建 `dist/` 与 `cloud-functions/api/_italk_bundle_data.py`（19 个 Python 文件）。
+  - **待线上执行**：EdgeOne PostgreSQL SQL Editor 执行增量迁移 `migrations/003_analysis_logs.sql`，并重新部署以启用 `GET /api/admin/logs` 与思考关闭优化。
+
 ### Added（Stage 2 · EdgeOne Makers 部署迁移代码与 SQL 就绪）
 - **PostgreSQL HTTPS Data API + 16 个原子 RPC + 全表 RLS（[migrations/001_init_pg.sql](./migrations/001_init_pg.sql)、[migrations/002_rpc_functions.sql](./migrations/002_rpc_functions.sql)、[pg_client.py](prototype-py/app/pg_client.py)、[pg_db.py](prototype-py/app/pg_db.py)、[pg_auth.py](prototype-py/app/pg_auth.py)、[pg_llm_guard.py](prototype-py/app/pg_llm_guard.py)）**：
   - 完整 1:1 映射 18 张表（6 张业务表 + 12 张用户/配额表）与部分唯一索引 `idx_accounts_device_active`，全表启用 RLS 并拒绝 `anon`/`authenticated` 匿名读写，仅服务端 `ITALK_PG_SECRET_KEY`（`service_role`）可访问。

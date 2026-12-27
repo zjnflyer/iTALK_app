@@ -190,6 +190,35 @@ def init_db() -> None:
               total_ms INT NOT NULL,
               created_at TEXT DEFAULT CURRENT_TIMESTAMP
             );
+
+            CREATE TABLE IF NOT EXISTS analysis_logs (
+              id TEXT PRIMARY KEY,
+              trace_id TEXT NOT NULL,
+              task_type TEXT NOT NULL,
+              mode_code TEXT,
+              user_id TEXT,
+              attempt_id TEXT,
+              status TEXT NOT NULL,
+              audio_duration_s REAL DEFAULT 0,
+              asr_engine TEXT,
+              asr_retried INTEGER DEFAULT 0,
+              asr_retry_mode TEXT,
+              asr_finish_reason TEXT,
+              asr_reasoning_tokens INTEGER DEFAULT 0,
+              text_reasoning_tokens INTEGER DEFAULT 0,
+              dsp_ms INTEGER DEFAULT 0,
+              asr_ms INTEGER DEFAULT 0,
+              asr_retry_ms INTEGER DEFAULT 0,
+              text_ms INTEGER DEFAULT 0,
+              clip_ms INTEGER DEFAULT 0,
+              db_ms INTEGER DEFAULT 0,
+              total_ms INTEGER DEFAULT 0,
+              error_code TEXT,
+              error_msg TEXT,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_analysis_logs_created
+              ON analysis_logs(created_at DESC);
             """
         )
 
@@ -2337,8 +2366,105 @@ def record_llm_usage(engine: str | None = None, usage: dict[str, Any] | None = N
                 ),
             )
             conn.commit()
-    except Exception:
+    except Exception as exc:
+        try:
+            from . import obs_log
+
+            obs_log.log_event("llm_usage_record_failed", level="warning", error=str(exc)[:160])
+        except Exception:
+            pass
         return
+
+
+def record_analysis_log(entry: dict[str, Any]) -> None:
+    """Persist a compact, secret-free stage-timing/error record (best effort)."""
+    if is_pg_backend():
+        from . import pg_db
+
+        pg_db.record_analysis_log(entry)
+        return
+    try:
+        init_db()
+        now_s = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0).isoformat(timespec="seconds")
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO analysis_logs (
+                  id, trace_id, task_type, mode_code, user_id, attempt_id, status,
+                  audio_duration_s, asr_engine, asr_retried, asr_retry_mode,
+                  asr_finish_reason, asr_reasoning_tokens, text_reasoning_tokens,
+                  dsp_ms, asr_ms, asr_retry_ms, text_ms, clip_ms, db_ms, total_ms,
+                  error_code, error_msg, created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    str(entry.get("trace_id") or "")[:32],
+                    str(entry.get("task_type") or "")[:24],
+                    str(entry.get("mode_code") or "")[:16] or None,
+                    str(entry.get("user_id") or "")[:64] or None,
+                    str(entry.get("attempt_id") or "")[:64] or None,
+                    str(entry.get("status") or "ok")[:16],
+                    round(float(entry.get("audio_duration_s") or 0.0), 2),
+                    str(entry.get("asr_engine") or "")[:80] or None,
+                    1 if entry.get("asr_retried") else 0,
+                    str(entry.get("asr_retry_mode") or "")[:32] or None,
+                    str(entry.get("asr_finish_reason") or "")[:32] or None,
+                    int(entry.get("asr_reasoning_tokens") or 0),
+                    int(entry.get("text_reasoning_tokens") or 0),
+                    int(entry.get("dsp_ms") or 0),
+                    int(entry.get("asr_ms") or 0),
+                    int(entry.get("asr_retry_ms") or 0),
+                    int(entry.get("text_ms") or 0),
+                    int(entry.get("clip_ms") or 0),
+                    int(entry.get("db_ms") or 0),
+                    int(entry.get("total_ms") or 0),
+                    str(entry.get("error_code") or "")[:64] or None,
+                    str(entry.get("error_msg") or "")[:240] or None,
+                    now_s,
+                ),
+            )
+            conn.execute(
+                """
+                DELETE FROM analysis_logs
+                WHERE id NOT IN (
+                  SELECT id FROM analysis_logs ORDER BY created_at DESC, rowid DESC LIMIT 200
+                )
+                """
+            )
+            conn.commit()
+    except Exception as exc:
+        try:
+            from . import obs_log
+
+            obs_log.log_event("analysis_log_write_failed", level="warning", error=str(exc)[:160])
+        except Exception:
+            pass
+
+
+def list_analysis_logs(limit: int = 40) -> list[dict[str, Any]]:
+    """Return newest analysis stage-timing/error logs for /admin."""
+    clamped = max(1, min(100, int(limit or 40)))
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.list_analysis_logs(limit=clamped)
+    init_db()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT trace_id, task_type, mode_code, user_id, attempt_id, status,
+                   audio_duration_s, asr_engine, asr_retried, asr_retry_mode,
+                   asr_finish_reason, asr_reasoning_tokens, text_reasoning_tokens,
+                   dsp_ms, asr_ms, asr_retry_ms, text_ms, clip_ms, db_ms, total_ms,
+                   error_code, error_msg, created_at
+            FROM analysis_logs
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT ?
+            """,
+            (clamped,),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def user_owns_clip(user_id: str, safe_name: str) -> bool:

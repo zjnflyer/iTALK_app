@@ -13,6 +13,7 @@
   const state = {
     session: null,
     overview: null,
+    logs: [],
     inviteReveal: null, // { code, expiresAt } — in-memory only
     view: "loading", // loading | admin | denied | error
     denied: null,
@@ -738,6 +739,58 @@
       </section>`;
   }
 
+  function logsCardHtml(logs) {
+    const items = Array.isArray(logs) ? logs : [];
+    const fmtMs = (v) => {
+      const n = Number(v) || 0;
+      if (n <= 0) return "—";
+      return n >= 1000 ? `${(n / 1000).toFixed(1)}s` : `${n}ms`;
+    };
+    const rows = items
+      .map((l) => {
+        const st = String(l.status || "ok");
+        const badgeCls = st === "ok" ? "is-active" : st === "timeout" ? "is-pending" : "is-disabled";
+        const stLabel = st === "ok" ? "成功" : st === "timeout" ? "超时" : "异常";
+        const retryTag = l.asr_retried ? ` · 重试(${esc(l.asr_retry_mode || "yes")})` : "";
+        const errHint = l.error_code ? `<div class="muted-cell">${esc(l.error_code)}${l.error_msg ? `: ${esc(String(l.error_msg).slice(0, 80))}` : ""}</div>` : "";
+        return `
+          <tr>
+            <td class="muted-cell">${esc(fmtDateTime(l.created_at) || "—")}<div><code>${esc(l.trace_id || "—")}</code></div></td>
+            <td><strong>${esc(l.task_type || "—")}</strong> / ${esc(l.mode_code || "—")}<div class="muted-cell">${esc(l.audio_duration_s || 0)}s${retryTag}</div></td>
+            <td><span class="badge ${badgeCls}">${stLabel}</span>${errHint}</td>
+            <td class="tabular">${fmtMs(l.total_ms)}</td>
+            <td class="muted-cell tabular">DSP ${fmtMs(l.dsp_ms)} · ASR ${fmtMs(l.asr_ms)}${l.asr_retry_ms > 0 ? `(+${fmtMs(l.asr_retry_ms)})` : ""} · TEXT ${fmtMs(l.text_ms)} · 切片 ${fmtMs(l.clip_ms)} · DB ${fmtMs(l.db_ms)}</td>
+            <td class="muted-cell tabular">ASR ${Number(l.asr_reasoning_tokens) || 0} / TEXT ${Number(l.text_reasoning_tokens) || 0}</td>
+          </tr>`;
+      })
+      .join("");
+    return `
+      <section class="admin-card" aria-labelledby="card-logs-title">
+        <div class="admin-card-head">
+          <div>
+            <h2 class="admin-card-title" id="card-logs-title">近期评分耗时与异常日志</h2>
+            <p class="admin-card-sub">最近 ${items.length} 条记录 · 不含密钥、原音或完整逐字稿</p>
+          </div>
+          <span class="badge is-muted">可观测</span>
+        </div>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>时间 / Trace</th>
+                <th>任务</th>
+                <th>状态</th>
+                <th>总耗时</th>
+                <th>分阶段耗时</th>
+                <th>思考 Tokens</th>
+              </tr>
+            </thead>
+            <tbody>${rows || `<tr><td colspan="6"><div class="admin-empty">${icon("chart", 20)}<span>暂无评分日志。</span></div></td></tr>`}</tbody>
+          </table>
+        </div>
+      </section>`;
+  }
+
   function renderAdmin() {
     const overview = state.overview || {};
     const accounts = Array.isArray(overview.accounts) ? overview.accounts : [];
@@ -778,6 +831,8 @@
       </div>
 
       ${accountsCardHtml(overview, accounts, selfId)}
+
+      ${logsCardHtml(state.logs)}
 
       <p class="admin-footer">即席 iTALK 管理台 · 仅管理员可访问 · 邀请码明文不落盘、不回显 · 敏感操作请谨慎确认</p>`;
 
@@ -849,6 +904,12 @@
       return;
     }
     state.overview = overview;
+    try {
+      const logRes = await apiFetch("/api/admin/logs?limit=30");
+      state.logs = Array.isArray(logRes.logs) ? logRes.logs : [];
+    } catch {
+      state.logs = [];
+    }
     state.lastLoadedAt = new Date();
     state.busy = false;
     renderAdmin();
@@ -860,8 +921,12 @@
     hideError();
     setRefreshBusy(true);
     try {
-      const overview = await apiFetch("/api/admin/overview");
+      const [overview, logRes] = await Promise.all([
+        apiFetch("/api/admin/overview"),
+        apiFetch("/api/admin/logs?limit=30").catch(() => ({ logs: [] })),
+      ]);
       state.overview = overview;
+      state.logs = Array.isArray(logRes.logs) ? logRes.logs : [];
       state.lastLoadedAt = new Date();
       state.busy = false;
       renderAdmin();

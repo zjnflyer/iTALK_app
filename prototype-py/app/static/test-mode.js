@@ -227,6 +227,7 @@
   async function enableTestMode({ updateUrl = true } = {}) {
     if (tm.enabled) return;
     tm.enabled = true;
+    window.__iTALK_TEST_MODE_ACTIVE__ = true;
     tm.collapsed = false;
     tm.themeChoice = detectThemeChoice();
     try {
@@ -261,6 +262,7 @@
   async function disableTestMode() {
     if (!tm.enabled) return;
     tm.enabled = false;
+    window.__iTALK_TEST_MODE_ACTIVE__ = false;
     tm.collapsed = false;
     window.__iTALK_USER_ID__ = null;
     document.body.classList.remove("is-test-mode");

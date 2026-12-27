@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import date
@@ -11,13 +13,13 @@ from typing import Any
 
 from urllib.parse import urlencode
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai_clients, audio_dsp, curriculum, db, evaluator, test_support
+from . import ai_clients, audio_dsp, auth, curriculum, db, evaluator, llm_guard, test_support
+from .errors import ApiError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -25,24 +27,54 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init_db()
+    auth.ensure_local_admin()
     yield
 
 
 app = FastAPI(
     title="即席 iTALK · Stage-1 Prototype API",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+@app.exception_handler(ApiError)
+async def _api_error_handler(_request: Request, exc: ApiError) -> JSONResponse:
+    headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "code": exc.code},
+        headers=headers,
+    )
+
+
+@app.middleware("http")
+async def _csrf_origin_guard(request: Request, call_next):
+    """Reject cross-site state-changing requests (SameSite=Lax is the first line)."""
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+        origin = (request.headers.get("origin") or "").strip()
+        if origin:
+            allowed = {request.headers.get("host", "")}
+            public_origin = os.getenv("ITALK_PUBLIC_ORIGIN", "").strip().rstrip("/")
+            if public_origin:
+                allowed.add(public_origin.split("://", 1)[-1].split("/", 1)[0])
+            origin_host = origin.split("://", 1)[-1].split("/", 1)[0]
+            if origin_host not in allowed:
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "请求来源校验失败。", "code": "BAD_ORIGIN"},
+                )
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    return response
+
 
 db.ensure_dirs()
-app.mount("/clips", StaticFiles(directory=str(db.CLIPS_DIR)), name="clips")
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -107,20 +139,266 @@ class TestMockPreviewRequest(BaseModel):
     practice_payload: dict[str, Any] | None = None
 
 
-def _resolve_user_id(
-    x_italk_user_id: str | None = Header(default=None, alias="X-iTALK-User-Id"),
-) -> str:
+class SignupCodeRequest(BaseModel):
+    email: str
+    invite_code: str = ""
+
+
+class SignupVerifyRequest(BaseModel):
+    email: str
+    invite_code: str = ""
+    code: str
+    gesture: Any = None
+
+
+class LoginRequest(BaseModel):
+    identifier: str
+    gesture: Any = None
+
+
+class EmailCodeRequest(BaseModel):
+    email: str
+
+
+class ResetGestureRequest(BaseModel):
+    email: str
+    code: str
+    gesture: Any = None
+
+
+class GestureOnlyRequest(BaseModel):
+    gesture: Any = None
+
+
+class AdminTokenVerifyRequest(BaseModel):
+    challenge: str
+    token: str
+
+
+class AdminInviteRequest(BaseModel):
+    expires_in_days: int | None = None
+
+
+class AdminSettingsRequest(BaseModel):
+    signup_open: bool | None = None
+    invite_expires_in_days: int | None = None
+
+
+def _client_ip(request: Request) -> str:
+    """Trust EdgeOne's EO-Connecting-IP; fall back to client host (localhost/tests)."""
+    eo_ip = (request.headers.get("eo-connecting-ip") or "").strip()
+    if eo_ip:
+        return eo_ip
+    return request.client.host if request.client else "unknown"
+
+
+def _sandbox_account(request: Request) -> dict[str, Any] | None:
+    """Local test-mode only: explicit sandbox header maps to the isolated sandbox user."""
     if (
-        x_italk_user_id == db.TEST_SANDBOX_USER_ID
-        and test_support.is_test_mode_allowed()
+        test_support.is_test_mode_allowed()
+        and request.headers.get("X-iTALK-User-Id") == db.TEST_SANDBOX_USER_ID
     ):
-        return db.TEST_SANDBOX_USER_ID
-    return db.DEFAULT_USER_ID
+        return {
+            "id": db.TEST_SANDBOX_USER_ID,
+            "email": "sandbox@italk.local",
+            "username": None,
+            "role": "user",
+            "status": "active",
+            "seat_no": None,
+            "flags": {},
+        }
+    return None
+
+
+def _require_account(request: Request) -> dict[str, Any]:
+    """Resolve the logged-in account from the HttpOnly session cookie (401 otherwise)."""
+    sandbox = _sandbox_account(request)
+    if sandbox is not None:
+        return sandbox
+    account = auth.get_session_account(request.cookies.get(auth.SESSION_COOKIE))
+    if account is None:
+        raise ApiError("请先登录。", 401, "AUTH_REQUIRED")
+    return account
+
+
+def _require_active_account(account: dict[str, Any] = Depends(_require_account)) -> dict[str, Any]:
+    if account.get("status") == "pending_review":
+        raise ApiError("试用名额审核中，请等待管理员确认。", 403, "PENDING_REVIEW")
+    if account.get("status") != "active":
+        raise ApiError("该账号已停用。", 403, "ACCOUNT_DISABLED")
+    return account
+
+
+def _require_active_user_id(account: dict[str, Any] = Depends(_require_active_account)) -> str:
+    return account["id"]
+
+
+def _require_admin(account: dict[str, Any] = Depends(_require_active_account)) -> dict[str, Any]:
+    if account.get("role") != "admin":
+        raise ApiError("仅管理员可以访问该接口。", 403, "ADMIN_REQUIRED")
+    return account
+
+
+def _ensure_device_cookie(request: Request, response: Response) -> str:
+    """Return the hashed device id, issuing a long-lived HttpOnly cookie when absent."""
+    token, device_hash, is_new = auth.device_context(request)
+    if is_new:
+        auth.set_device_cookie(response, token)
+    return device_hash
+
+
+def _auth_success(account: dict[str, Any], device_hash: str, response: Response, ip_hash: str) -> dict[str, Any]:
+    token, _expires = auth.create_session(account["id"], ip_hash)
+    auth.set_session_cookie(response, token, auth.session_max_age())
+    trial = auth.get_trial_status(device_hash)
+    return {
+        "ok": True,
+        "authenticated": True,
+        "account": auth.public_account(account),
+        "trial": trial,
+        "is_admin": account.get("role") == "admin",
+        "admin_setup_available": auth.admin_setup_available(),
+    }
 
 
 def _require_test_mode() -> None:
     if not test_support.is_test_mode_allowed():
         raise HTTPException(status_code=403, detail="当前环境未开启测试模式（ITALK_ALLOW_TEST_MODE=0）。")
+
+
+def _test_mode_bypass(request: Request) -> bool:
+    """Local Test Workbench only: skip attempt entitlement for direct audio injection."""
+    return (
+        test_support.is_test_mode_allowed()
+        and request.headers.get("X-iTALK-Test-Bypass") == "1"
+    )
+
+
+# =========================================================================
+# AUTH / TRIAL / GUEST API ROUTES
+# =========================================================================
+
+
+@app.get("/api/auth/session")
+async def auth_session(request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    account = auth.get_session_account(request.cookies.get(auth.SESSION_COOKIE))
+    trial = auth.get_trial_status(device_hash)
+    if account is None:
+        return {
+            "authenticated": False,
+            "trial": trial,
+            "admin_setup_available": auth.admin_setup_available(),
+        }
+    return {
+        "authenticated": True,
+        "account": auth.public_account(account),
+        "trial": trial,
+        "is_admin": account.get("role") == "admin",
+        "admin_setup_available": auth.admin_setup_available(),
+    }
+
+
+@app.post("/api/auth/signup/request-code")
+async def auth_signup_request_code(body: SignupCodeRequest, request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    ip_hash = auth.hash_ip(_client_ip(request))
+    return auth.request_signup_code(body.email, body.invite_code, ip_hash, device_hash)
+
+
+@app.post("/api/auth/signup/verify")
+async def auth_signup_verify(body: SignupVerifyRequest, request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    ip_hash = auth.hash_ip(_client_ip(request))
+    account = auth.redeem_signup(
+        body.email,
+        body.invite_code,
+        body.code,
+        body.gesture,
+        ip_hash,
+        device_hash,
+        ua_hash="",
+    )
+    return _auth_success(account, device_hash, response, ip_hash)
+
+
+@app.post("/api/auth/login")
+async def auth_login(body: LoginRequest, request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    ip_hash = auth.hash_ip(_client_ip(request))
+    result = auth.login(body.identifier, body.gesture, ip_hash)
+    if isinstance(result, dict) and result.get("requires_admin_token"):
+        # Admin step 1: gesture accepted, but no session until ADMIN_TOKEN is verified.
+        result.setdefault("ok", True)
+        return result
+    return _auth_success(result, device_hash, response, ip_hash)
+
+
+@app.post("/api/auth/admin/verify-token")
+async def auth_admin_verify_token(
+    body: AdminTokenVerifyRequest, request: Request, response: Response
+):
+    """Admin step 2: verify ADMIN_TOKEN against the short-lived gesture challenge."""
+    device_hash = _ensure_device_cookie(request, response)
+    ip_hash = auth.hash_ip(_client_ip(request))
+    account = auth.verify_admin_token(body.challenge, body.token, ip_hash)
+    return _auth_success(account, device_hash, response, ip_hash)
+
+
+@app.post("/api/auth/login/request-code")
+async def auth_login_request_code(body: EmailCodeRequest, request: Request):
+    ip_hash = auth.hash_ip(_client_ip(request))
+    return auth.request_login_code(body.email, ip_hash)
+
+
+@app.post("/api/auth/login/verify-code")
+async def auth_login_verify_code(body: ResetGestureRequest, request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    ip_hash = auth.hash_ip(_client_ip(request))
+    account = auth.reset_gesture_via_code(body.email, body.code, body.gesture, ip_hash)
+    return _auth_success(account, device_hash, response, ip_hash)
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    auth.revoke_session(request.cookies.get(auth.SESSION_COOKIE))
+    auth.clear_session_cookie(response)
+    return {"ok": True}
+
+
+@app.get("/api/trial/status")
+async def trial_status(request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    return {"trial": auth.get_trial_status(device_hash)}
+
+
+@app.get("/api/guest/status")
+async def guest_status(request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    return auth.guest_status(device_hash)
+
+
+@app.post("/api/guest/start")
+async def guest_start(request: Request, response: Response):
+    """Guest trial: one 3-minute run per device. No LLM, no audio upload, no persistence."""
+    device_hash = _ensure_device_cookie(request, response)
+    ip_hash = auth.hash_ip(_client_ip(request))
+    result = auth.start_guest(device_hash, ip_hash)
+    combo = curriculum.get_daily_combo(lang_pref="random")
+    return {
+        **result,
+        "combo": combo,
+        "warmup_seconds": 30,
+        "practice_seconds": 90,
+        "notice": "游客试玩：不保存录音，不提供 AI 评分与切片，仅可体验一次。",
+    }
+
+
+@app.post("/api/guest/complete")
+async def guest_complete(request: Request, response: Response):
+    device_hash = _ensure_device_cookie(request, response)
+    auth.complete_guest(device_hash)
+    return {"ok": True}
 
 
 @app.get("/")
@@ -129,6 +407,14 @@ async def index():
     if not index_html.exists():
         return {"message": "iTALK Prototype API running. Frontend static/index.html not yet generated."}
     return FileResponse(index_html)
+
+
+@app.get("/admin")
+async def admin_page():
+    admin_html = STATIC_DIR / "admin.html"
+    if not admin_html.exists():
+        raise HTTPException(status_code=404, detail="管理台页面尚未就绪。")
+    return FileResponse(admin_html)
 
 
 @app.get("/test")
@@ -141,16 +427,43 @@ async def test_mode_entry(request: Request):
 
 @app.get("/api/health")
 async def health():
-    return {
-        "status": "ok",
-        "models": ai_clients.get_model_status(),
-        "test_mode_allowed": test_support.is_test_mode_allowed(),
-        "test_mode_default": test_support.is_test_mode_default(),
-    }
+    return {"status": "ok"}
+
+
+@app.get("/api/clips/{filename}")
+async def get_clip(filename: str, user_id: str = Depends(_require_active_user_id)):
+    """Authenticated clip delivery. Only the owner of a practice session may fetch it."""
+    safe_name = Path(filename).name
+    if safe_name != filename or not filename:
+        raise HTTPException(status_code=404, detail="未找到音频切片。")
+    with db.get_conn() as conn:
+        owned = conn.execute(
+            "SELECT 1 FROM practice_sessions WHERE user_id = ? AND "
+            "(highlight_clip_url IN (?, ?) OR improve_clip_url IN (?, ?)) LIMIT 1",
+            (
+                user_id,
+                f"/api/clips/{safe_name}",
+                f"/clips/{safe_name}",
+                f"/api/clips/{safe_name}",
+                f"/clips/{safe_name}",
+            ),
+        ).fetchone()
+    if not owned and test_support.is_test_mode_allowed() and (
+        safe_name.startswith("preview_") or safe_name.startswith("test_")
+    ):
+        # Local Test Mode demo clips (mock previews / sandbox presets) have no
+        # real practice_sessions row.  Only reachable when test mode is on.
+        owned = True
+    if not owned:
+        raise HTTPException(status_code=404, detail="未找到音频切片。")
+    clip_path = db.CLIPS_DIR / safe_name
+    if not clip_path.exists():
+        raise HTTPException(status_code=404, detail="未找到音频切片。")
+    return FileResponse(clip_path, media_type="audio/wav")
 
 
 @app.get("/api/bootstrap")
-async def bootstrap(user_id: str = Depends(_resolve_user_id)):
+async def bootstrap(user_id: str = Depends(_require_active_user_id)):
     today_str = date.today().isoformat()
     profile = db.get_profile(user_id=user_id)
     lang_pref = profile.get("practice_language", "zh")
@@ -184,7 +497,7 @@ async def bootstrap(user_id: str = Depends(_resolve_user_id)):
 @app.post("/api/profile/settings")
 async def update_profile_settings(
     body: UserSettingsRequest,
-    user_id: str = Depends(_resolve_user_id),
+    user_id: str = Depends(_require_active_user_id),
 ):
     """Persist user practice_language ('zh' | 'random' | 'en') and align today's combo immediately."""
     try:
@@ -235,18 +548,15 @@ async def update_profile_settings(
 
 
 @app.post("/api/practice/start")
-async def start_daily_practice(user_id: str = Depends(_resolve_user_id)):
-    """Consume 5 energy immediately when user clicks Start on a 3-minute practice."""
-    try:
-        return db.consume_practice_energy(user_id=user_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+async def start_daily_practice(user_id: str = Depends(_require_active_user_id)):
+    """Atomically charge 5 energy and issue the one-time practice attempt."""
+    return llm_guard.start_practice_attempt(user_id)
 
 
 @app.post("/api/shop/purchase")
 async def shop_purchase(
     body: PurchaseItemRequest,
-    user_id: str = Depends(_resolve_user_id),
+    user_id: str = Depends(_require_active_user_id),
 ):
     """Purchase Energy (1:1) or Streak Shield (5 amethysts, max 2) with amethysts."""
     try:
@@ -260,7 +570,7 @@ async def shop_purchase(
 
 
 @app.post("/api/daily-combo/reroll")
-async def reroll_daily_combo(user_id: str = Depends(_resolve_user_id)):
+async def reroll_daily_combo(user_id: str = Depends(_require_active_user_id)):
     today_str = date.today().isoformat()
     profile = db.get_profile(user_id=user_id)
     lang_pref = profile.get("practice_language", "zh")
@@ -287,12 +597,16 @@ async def reroll_daily_combo(user_id: str = Depends(_resolve_user_id)):
 
 
 @app.get("/api/prompt/warmup/{code}")
-async def get_new_warmup(code: str, lang: str = "zh"):
+async def get_new_warmup(
+    code: str, lang: str = "zh", user_id: str = Depends(_require_active_user_id)
+):
     return curriculum.get_warmup_payload(code.upper(), lang=lang)
 
 
 @app.get("/api/prompt/practice/{code}")
-async def get_new_practice(code: str, lang: str = "zh"):
+async def get_new_practice(
+    code: str, lang: str = "zh", user_id: str = Depends(_require_active_user_id)
+):
     return curriculum.get_practice_payload(code.upper(), lang=lang)
 
 
@@ -313,6 +627,14 @@ async def _save_upload_and_transcode(audio: UploadFile, tmp_dir: Path) -> Path:
     return wav_path
 
 
+def _analysis_timeout_s() -> float:
+    """Overall wall-clock budget for an analysis request (< EdgeOne's 120s limit)."""
+    try:
+        return max(5.0, float(os.getenv("ITALK_ANALYSIS_TIMEOUT_S", "100")))
+    except ValueError:
+        return 100.0
+
+
 def _parse_json_form(raw: str | None, default: Any) -> Any:
     if not raw:
         return default
@@ -324,57 +646,93 @@ def _parse_json_form(raw: str | None, default: Any) -> Any:
 
 @app.post("/api/warmup/analyze")
 async def analyze_warmup(
+    request: Request,
     audio: UploadFile = File(...),
     warmup_type: str = Form("M01"),
     payload_json: str = Form("{}"),
     events_json: str = Form("{}"),
-    user_id: str = Depends(_resolve_user_id),
+    attempt_id: str | None = Form(None),
+    user_id: str = Depends(_require_active_user_id),
 ):
     payload = _parse_json_form(payload_json, {})
     events = _parse_json_form(events_json, {})
-    with tempfile.TemporaryDirectory(prefix="italk_warmup_") as td:
-        wav_path = await _save_upload_and_transcode(audio, Path(td))
-        return await evaluator.evaluate_warmup(
-            wav_path=wav_path,
-            warmup_type=warmup_type.upper(),
-            payload=payload,
-            events=events,
-            user_id=user_id,
-        )
+    enforce_attempt = not (
+        llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
+    )
+
+    async def _run_warmup() -> dict[str, Any]:
+        async with llm_guard.analysis_guard(
+            user_id, attempt_id, "warmup", enforce_attempt=enforce_attempt
+        ):
+            with tempfile.TemporaryDirectory(prefix="italk_warmup_") as td:
+                wav_path = await _save_upload_and_transcode(audio, Path(td))
+                return await evaluator.evaluate_warmup(
+                    wav_path=wav_path,
+                    warmup_type=warmup_type.upper(),
+                    payload=payload,
+                    events=events,
+                    user_id=user_id,
+                )
+
+    try:
+        return await asyncio.wait_for(_run_warmup(), timeout=_analysis_timeout_s())
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=504,
+            detail="本次分析超时了，请稍后重试；本次分析凭证已释放，不会重复扣减能量。",
+        ) from None
 
 
 @app.post("/api/practice/analyze")
 async def analyze_practice(
+    request: Request,
     audio: UploadFile = File(...),
     practice_type: str = Form("M07"),
     payload_json: str = Form("{}"),
     events_json: str = Form("{}"),
     warmup_type: str | None = Form(None),
     warmup_metrics_json: str | None = Form(None),
-    user_id: str = Depends(_resolve_user_id),
+    attempt_id: str | None = Form(None),
+    user_id: str = Depends(_require_active_user_id),
 ):
     payload = _parse_json_form(payload_json, {})
     events = _parse_json_form(events_json, {})
     warmup_metrics = _parse_json_form(warmup_metrics_json, None)
 
-    with tempfile.TemporaryDirectory(prefix="italk_practice_") as td:
-        wav_path = await _save_upload_and_transcode(audio, Path(td))
-        return await evaluator.evaluate_practice(
-            wav_path=wav_path,
-            practice_type=practice_type.upper(),
-            payload=payload,
-            events=events,
-            warmup_type=warmup_type.upper() if warmup_type else None,
-            warmup_metrics=warmup_metrics,
-            user_id=user_id,
-        )
+    enforce_attempt = not (
+        llm_guard.is_sandbox_user(user_id) or _test_mode_bypass(request)
+    )
+
+    async def _run_practice() -> dict[str, Any]:
+        async with llm_guard.analysis_guard(
+            user_id, attempt_id, "practice", enforce_attempt=enforce_attempt
+        ):
+            with tempfile.TemporaryDirectory(prefix="italk_practice_") as td:
+                wav_path = await _save_upload_and_transcode(audio, Path(td))
+                return await evaluator.evaluate_practice(
+                    wav_path=wav_path,
+                    practice_type=practice_type.upper(),
+                    payload=payload,
+                    events=events,
+                    warmup_type=warmup_type.upper() if warmup_type else None,
+                    warmup_metrics=warmup_metrics,
+                    user_id=user_id,
+                )
+
+    try:
+        return await asyncio.wait_for(_run_practice(), timeout=_analysis_timeout_s())
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=504,
+            detail="本次分析超时了，请稍后重试；本次分析凭证已释放，不会重复扣减能量。",
+        ) from None
 
 
 @app.post("/api/sessions/{session_id}/reflect")
 async def reflect_session(
     session_id: str,
     body: ReflectionRequest,
-    user_id: str = Depends(_resolve_user_id),
+    user_id: str = Depends(_require_active_user_id),
 ):
     if session_id.startswith("mock-preview-") and test_support.is_test_mode_allowed():
         all_ach = db.list_achievements(user_id=user_id)
@@ -390,7 +748,9 @@ async def reflect_session(
             "newly_unlocked_achievements": all_ach[:1],
             "achievements": all_ach,
         }
-    updated = db.save_reflection(session_id, body.reflection_good, body.reflection_next_focus)
+    updated = db.save_reflection(
+        session_id, body.reflection_good, body.reflection_next_focus, user_id=user_id
+    )
     if not updated:
         raise HTTPException(status_code=404, detail="未找到对应的练习记录。")
     newly_unlocked, all_achievements = db.evaluate_and_unlock_achievements(session_id, user_id=user_id)
@@ -404,12 +764,16 @@ async def reflect_session(
 
 
 @app.get("/api/weekly-report")
-async def weekly_report(refresh: bool = False, user_id: str = Depends(_resolve_user_id)):
+async def weekly_report(refresh: bool = False, user_id: str = Depends(_require_active_user_id)):
+    if refresh:
+        auth.enforce_rate(
+            f"weekly-refresh:{user_id}", 1, 600, "周报更新太频繁，请 10 分钟后再试。"
+        )
     return await evaluator.build_weekly_report(force_refresh=refresh, user_id=user_id)
 
 
 @app.get("/api/sessions")
-async def list_sessions(limit: int = 14, user_id: str = Depends(_resolve_user_id)):
+async def list_sessions(limit: int = 14, user_id: str = Depends(_require_active_user_id)):
     return {"sessions": db.list_recent_sessions(limit=limit, user_id=user_id)}
 
 
@@ -420,7 +784,7 @@ async def list_sessions(limit: int = 14, user_id: str = Depends(_resolve_user_id
 
 @app.get("/api/test/catalog")
 async def test_catalog(
-    user_id: str = Depends(_resolve_user_id),
+    user_id: str = Depends(_require_active_user_id),
     _: None = Depends(_require_test_mode),
 ):
     model_status = ai_clients.get_model_status()
@@ -438,7 +802,7 @@ async def test_catalog(
 @app.post("/api/test/build-combo")
 async def test_build_combo(
     body: TestBuildComboRequest,
-    user_id: str = Depends(_resolve_user_id),
+    user_id: str = Depends(_require_active_user_id),
     _: None = Depends(_require_test_mode),
 ):
     warmup = curriculum.build_warmup_payload(
@@ -545,7 +909,7 @@ async def test_seed(
 @app.post("/api/test/mock-preview")
 async def test_mock_preview(
     body: TestMockPreviewRequest,
-    user_id: str = Depends(_resolve_user_id),
+    user_id: str = Depends(_require_active_user_id),
     _: None = Depends(_require_test_mode),
 ):
     return test_support.build_mock_preview(
@@ -577,3 +941,67 @@ async def test_profile_tune(
         "shop_items": db.list_shop_items(db.TEST_SANDBOX_USER_ID, profile=profile),
         "summary": db.get_user_stats_summary(db.TEST_SANDBOX_USER_ID),
     }
+
+
+# =========================================================================
+# ADMIN API ROUTES (session must belong to an account with role='admin')
+# =========================================================================
+
+
+@app.get("/api/admin/overview")
+async def admin_overview(_admin: dict[str, Any] = Depends(_require_admin)):
+    return auth.admin_overview()
+
+
+@app.post("/api/admin/invite/rotate")
+async def admin_invite_rotate(
+    body: AdminInviteRequest | None = None,
+    _admin: dict[str, Any] = Depends(_require_admin),
+):
+    return auth.admin_rotate_invite(body.expires_in_days if body else None)
+
+
+@app.post("/api/admin/settings")
+async def admin_settings(
+    body: AdminSettingsRequest,
+    _admin: dict[str, Any] = Depends(_require_admin),
+):
+    return auth.admin_update_settings(
+        signup_open=body.signup_open,
+        invite_expires_in_days=body.invite_expires_in_days,
+    )
+
+
+@app.post("/api/admin/accounts/{account_id}/approve")
+async def admin_account_approve(
+    account_id: str, _admin: dict[str, Any] = Depends(_require_admin)
+):
+    return auth.admin_approve_account(account_id)
+
+
+@app.post("/api/admin/accounts/{account_id}/reject")
+async def admin_account_reject(
+    account_id: str, _admin: dict[str, Any] = Depends(_require_admin)
+):
+    return auth.admin_reject_account(account_id)
+
+
+@app.post("/api/admin/accounts/{account_id}/disable")
+async def admin_account_disable(
+    account_id: str, _admin: dict[str, Any] = Depends(_require_admin)
+):
+    return auth.admin_disable_account(account_id)
+
+
+@app.post("/api/admin/accounts/{account_id}/enable")
+async def admin_account_enable(
+    account_id: str, _admin: dict[str, Any] = Depends(_require_admin)
+):
+    return auth.admin_enable_account(account_id)
+
+
+@app.post("/api/admin/accounts/{account_id}/revoke-sessions")
+async def admin_account_revoke_sessions(
+    account_id: str, _admin: dict[str, Any] = Depends(_require_admin)
+):
+    return auth.admin_revoke_sessions(account_id)

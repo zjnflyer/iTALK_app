@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -84,7 +85,7 @@ def ensure_dirs() -> None:
 @contextmanager
 def get_conn() -> Iterator[sqlite3.Connection]:
     ensure_dirs()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -175,6 +176,150 @@ def init_db() -> None:
             );
             """
         )
+
+        # ------------------------------------------------------------------
+        # User system v1: accounts, gesture auth, sessions, trial seats,
+        # guest trials, LLM concurrency/try limits.  See
+        # iTALK_User_System_Design.md (SSOT).
+        # ------------------------------------------------------------------
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS accounts (
+              id TEXT PRIMARY KEY,
+              role TEXT NOT NULL DEFAULT 'user',
+              username TEXT UNIQUE,
+              email TEXT NOT NULL,
+              email_canonical TEXT NOT NULL UNIQUE,
+              status TEXT NOT NULL DEFAULT 'active',
+              gesture_hash TEXT,
+              gesture_salt TEXT,
+              gesture_updated_at TEXT,
+              signup_device_hash TEXT,
+              signup_ip_hash TEXT,
+              signup_ua_hash TEXT,
+              flags TEXT NOT NULL DEFAULT '{}',
+              created_at TEXT NOT NULL,
+              last_login_at TEXT
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_device_active
+              ON accounts(signup_device_hash)
+              WHERE signup_device_hash IS NOT NULL AND status != 'disabled';
+
+            CREATE TABLE IF NOT EXISTS trial_seats (
+              seat_no INTEGER PRIMARY KEY,
+              account_id TEXT UNIQUE,
+              assigned_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS trial_config (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              signup_open INTEGER NOT NULL DEFAULT 0,
+              invite_code_hash TEXT,
+              invite_expires_at TEXT,
+              updated_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS email_otps (
+              id TEXT PRIMARY KEY,
+              email_canonical TEXT NOT NULL,
+              purpose TEXT NOT NULL,
+              code_hash TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              attempts INTEGER NOT NULL DEFAULT 0,
+              consumed_at TEXT,
+              created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_email_otps_lookup
+              ON email_otps(email_canonical, purpose, created_at);
+
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+              token_hash TEXT PRIMARY KEY,
+              account_id TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              revoked_at TEXT,
+              ip_hash TEXT,
+              last_seen_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_auth_sessions_account
+              ON auth_sessions(account_id);
+
+            CREATE TABLE IF NOT EXISTS rate_limits (
+              bucket TEXT PRIMARY KEY,
+              window_start TEXT NOT NULL,
+              count INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS login_guards (
+              guard_key TEXT PRIMARY KEY,
+              fail_count INTEGER NOT NULL DEFAULT 0,
+              locked_until TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS practice_attempts (
+              id TEXT PRIMARY KEY,
+              account_id TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              expires_at TEXT NOT NULL,
+              warmup_claimed_at TEXT,
+              warmup_done_at TEXT,
+              practice_claimed_at TEXT,
+              practice_done_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_attempts_account
+              ON practice_attempts(account_id, expires_at);
+            CREATE INDEX IF NOT EXISTS idx_attempts_expires
+              ON practice_attempts(expires_at);
+
+            CREATE TABLE IF NOT EXISTS llm_slots (
+              slot_no INTEGER PRIMARY KEY,
+              holder_id TEXT,
+              expires_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS llm_usage_daily (
+              day TEXT PRIMARY KEY,
+              analyses_started INTEGER NOT NULL DEFAULT 0,
+              analyses_completed INTEGER NOT NULL DEFAULT 0,
+              model_calls INTEGER NOT NULL DEFAULT 0,
+              prompt_tokens INTEGER NOT NULL DEFAULT 0,
+              completion_tokens INTEGER NOT NULL DEFAULT 0,
+              updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS guest_trials (
+              device_hash TEXT PRIMARY KEY,
+              ip_hash TEXT,
+              created_at TEXT NOT NULL,
+              completed_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              account_id TEXT,
+              kind TEXT NOT NULL,
+              ip_hash TEXT,
+              meta TEXT,
+              created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            """
+        )
+        # Seed the fixed 20 trial seats + trial config + default LLM slots.
+        for seat_no in range(1, 21):
+            conn.execute(
+                "INSERT OR IGNORE INTO trial_seats(seat_no) VALUES(?)", (seat_no,)
+            )
+        conn.execute("INSERT OR IGNORE INTO trial_config(id, signup_open) VALUES(1, 0)")
+        try:
+            slot_count = max(1, int(os.getenv("ITALK_LLM_CONCURRENCY", "2")))
+        except ValueError:
+            slot_count = 2
+        for slot_no in range(1, slot_count + 1):
+            conn.execute(
+                "INSERT OR IGNORE INTO llm_slots(slot_no) VALUES(?)", (slot_no,)
+            )
+
         # Safe idempotent migration for existing SQLite databases
         existing_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(profiles)").fetchall()
@@ -742,20 +887,28 @@ def save_reflection(
     session_id: str,
     reflection_good: str,
     reflection_next_focus: str,
+    *,
+    user_id: str | None = None,
 ) -> dict[str, Any] | None:
+    """Save the micro-reflection (optionally scoped to its owner via user_id)."""
     with get_conn() as conn:
-        cur = conn.execute(
-            """
+        sql = """
             UPDATE practice_sessions
             SET reflection_good = ?, reflection_next_focus = ?
             WHERE id = ?
-            """,
-            (reflection_good.strip(), reflection_next_focus.strip(), session_id),
-        )
+        """
+        params: list[Any] = [reflection_good.strip(), reflection_next_focus.strip(), session_id]
+        if user_id is not None:
+            sql += " AND user_id = ?"
+            params.append(user_id)
+        cur = conn.execute(sql, tuple(params))
         conn.commit()
         if cur.rowcount == 0:
             return None
-        row = conn.execute("SELECT * FROM practice_sessions WHERE id = ?", (session_id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM practice_sessions WHERE id = ?" + (" AND user_id = ?" if user_id is not None else ""),
+            (session_id, user_id) if user_id is not None else (session_id,),
+        ).fetchone()
         return _deserialize_session(dict(row))
 
 
@@ -1986,3 +2139,40 @@ def get_latency_model(active_engine: str | None = None) -> dict[str, Any]:
                 "sample_count": len(rows),
             }
     return result
+
+
+def record_llm_usage(engine: str | None = None, usage: dict[str, Any] | None = None) -> None:
+    """Accumulate model-call/token usage into ``llm_usage_daily`` (best effort).
+
+    Called from ``ai_clients`` right after each model response.  Never raises:
+    usage accounting must not break the user-facing evaluation pipeline.
+    """
+    try:
+        day = (datetime.utcnow() + timedelta(hours=8)).date().isoformat()
+        usage = usage if isinstance(usage, dict) else {}
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        with get_conn() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO llm_usage_daily(day, updated_at) VALUES(?, ?)",
+                (day, datetime.utcnow().isoformat(timespec="seconds")),
+            )
+            conn.execute(
+                """
+                UPDATE llm_usage_daily
+                SET model_calls = model_calls + 1,
+                    prompt_tokens = prompt_tokens + ?,
+                    completion_tokens = completion_tokens + ?,
+                    updated_at = ?
+                WHERE day = ?
+                """,
+                (
+                    prompt_tokens,
+                    completion_tokens,
+                    datetime.utcnow().isoformat(timespec="seconds"),
+                    day,
+                ),
+            )
+            conn.commit()
+    except Exception:
+        return

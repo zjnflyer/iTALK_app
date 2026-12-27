@@ -1,7 +1,7 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-20` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、双语题库设置、28项成就树与原创徽章、道具经济体系`  
-> **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [成就树系统](./iTALK_Achievement_System_Design.md) | [评分与等级系统](./iTALK_Scoring_XP_Level_Design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
+> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-27` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、双语题库、28项成就树与原创徽章、道具经济体系；v1 用户系统（20席邀请制/手势/游客/attempt-并发槽-日预算-100s 超时）已落地本地 SQLite 原型；UX 迭代 v1.1：极简 landing、手势即验、2 次/60 秒登录锁（LOGIN_LOCKED）、ADMIN_JZ 固定 Z 手势 + ADMIN_TOKEN 二步验证`  
+> **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [用户系统设计（SSOT）](./iTALK_User_System_Design.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [成就树系统](./iTALK_Achievement_System_Design.md) | [评分与等级系统](./iTALK_Scoring_XP_Level_Design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
 > **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 
 ---
@@ -52,8 +52,9 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **前端应用** | **Mobile-First Web PWA**（单页移动端原型，由本地 FastAPI 静态托管，支持 390px 移动视口与桌面手机预览框） | **React / Next.js + TypeScript + Tailwind CSS (PWA)** | **Turborepo Monorepo**：Web 轻量化版 + **Expo (React Native)** iOS/Android 原生壳 | 第一阶段零构建依赖快速验证 3 分钟完整交互；样式令牌统一沉淀于 `design.md`，平滑迁移至 React/RN |
 | **音频采集与 DSP** | 浏览器 `AudioWorklet`（`pcm-recorder-worklet.js`，含 `ScriptProcessor` 兜底）+ `OfflineAudioContext` 直录 **16kHz Mono WAV**；后端纯 Python `wave` + `numpy` 声学分析与帧精确 WAV 切片（**零 `ffmpeg` 依赖**） | 同左（完全复用，直接跑在 EdgeOne Makers Cloud Functions，无需额外系统二进制） | `expo-audio` / 原生 AudioEngine + 硬件回声消除（AEC） | 彻底消除浏览器容器差异（WebM/MP4）与云函数缺失 `ffmpeg` 的部署障碍，90s WAV 仅 `2.88MB`（远低于 `6MB` 上限） |
-| **后端服务** | **本地 Python 3.11 + FastAPI + Uvicorn**（`prototype-py/`，通过 `uv` 管理环境） | **腾讯云 EdgeOne Pages (Makers)** Cloud Functions（或轻量容器 FastAPI） | 独立容器网关 / Serverless | 阶段一本地毫秒级调试 Prompt、DSP 与真实录音；API 契约完全 REST 化，零成本切换托管层 |
-| **数据持久化** | **本地 SQLite（`prototype-py/data/italk.db`）** + 本地切片文件目录 | **Supabase**（PostgreSQL + Auth + RLS）+ EdgeOne Blob / COS | 同上 + CDN 加速 | 阶段一 SQLite 表结构严格对齐 Supabase Schema，支持打卡连胜、三维雷达、微自省与周报真落库 |
+| **后端服务** | **本地 Python 3.11 + FastAPI + Uvicorn**（`prototype-py/`，通过 `uv` 管理环境） | **腾讯云 EdgeOne Makers Cloud Functions（Python 3.10）**（或轻量容器 FastAPI） | 独立容器网关 / Serverless | 阶段一本地毫秒级调试 Prompt、DSP 与真实录音；API 契约完全 REST 化，零成本切换托管层 |
+| **数据持久化** | **本地 SQLite（`prototype-py/data/italk.db`）** + 本地切片文件目录（**当前唯一实现**） | **EdgeOne Makers PostgreSQL (Beta)** + COS / EdgeOne Blob（**待实施**；早期 Supabase 方案已被取代） | 同上 + CDN 加速 | 阶段一 SQLite 表结构按 PostgreSQL 语义设计（含用户系统 12 张新表），支持打卡连胜、三维雷达、微自省、周报与账号/席位/配额真落库 |
+| **用户系统与访问控制（v1）** | **本地 SQLite + Cookie 会话**：`auth.py`（账号/9 宫格手势/邮箱 OTP/20 席/游客/管理员）、`llm_guard.py`（attempt/并发槽/日预算/每用户上限）、`mailer.py`（dev echo + 可选 SMTP）；详见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) | 同语义迁移至 EdgeOne Makers PostgreSQL + 腾讯云 SES + 生产管理员开通（**待实施**） | 独立容器网关 / Serverless + 统一账号体系 | 本地可直接验证邀请制、游客与模型护栏；规则/表/API 以用户系统 SSOT 为准 |
 | **语音识别 (ASR)** | `ASRAdapter`：优先 **`stepaudio-2.5-asr`**，当前自动直通 **`qwen3.8-omni-flash`** | **`stepaudio-2.5-asr`**（填入密钥即生效） | 同上（高并发可切私有化 `FunASR`） | 不因单一密钥缺位阻塞开发，同时保留专用 ASR 扩展位 |
 | **多模态音频诊断 (OMNI)** | **`qwen3.8-omni-flash`**（`OMNI_BASE_URL`） | **`qwen3.8-omni-flash`** | 同上 | 已实测可用，在阶段一即解锁原生听觉语气/真诚度评估能力 |
 | **文本评估 LLM (TEXT)** | **`deepseek-v4.1-flash`**（`TEXT_BASE_URL`） | **`deepseek-v4.1-flash`** | 同上 | 已实测可用，支持严格 JSON 输出，逻辑结构拆解锐利、成本低 |
@@ -66,28 +67,35 @@ iTALK_app/
 ├── README.md                     # 项目入口总览、SSOT 文档索引与快速启动指南
 ├── AGENTS.md                     # AI 协作规范与 Docs-as-Code 文档同步触发矩阵
 ├── CHANGELOG.md                  # 版本里程碑与验证变更日志
-├── .env                          # 本地模型密钥配置（已 gitignore）
-├── .env.example                  # 环境变量模板（[ASR] / [OMNI] / [TEXT]）
-├── model_selection.py            # 统一模型配置加载器（唯一配置源）
+├── .env                          # 本地模型密钥与 ITALK_* 配置（已 gitignore）
+├── .env.example                  # 环境变量模板（[ASR] / [OMNI] / [TEXT] + 本地 ITALK_* 用户系统默认值）
+├── model_selection.py            # 统一模型配置加载器（唯一模型配置源）
 ├── iTALK_MVP.md                  # MVP 产品文档
+├── iTALK_User_System_Design.md   # 用户系统 SSOT（角色/邀请制/手势/游客/ADMIN/限额/表/API/env/验收）
 ├── iTALK_MVP_Tech_Architecture.md# 本文档（技术架构与实测 API 契约）
 ├── iTALK_Training_Methods_DB.md  # 32 项训练方法原子库
-├── design.md                     # 移动端 UI/UX 设计系统规范（同步 Figma 设计稿）
-├── prototype-py/                 # [阶段一] 本地全功能原型（FastAPI + DSP + Mobile Web UI）
+├── design.md                     # 移动端 UI/UX 设计系统规范（同步 Figma 设计稿；v3.6 landing/手势即验/ADMIN_TOKEN 二步）
+├── prototype-py/                 # [阶段一] 本地全功能原型（FastAPI + DSP + Mobile Web UI + 用户系统）
 │   ├── pyproject.toml            # Python 依赖定义（fastapi, uvicorn, httpx, numpy, python-multipart）
 │   ├── app/
-│   │   ├── main.py               # FastAPI 入口、路由挂载、静态前端与切片访问
-│   │   ├── db.py                 # SQLite 持久化（profiles, practice_sessions, weekly_reports）
+│   │   ├── main.py               # FastAPI 入口、鉴权依赖、Auth/Admin/Guest/业务路由、/admin 与 /api/clips
+│   │   ├── db.py                 # SQLite 持久化（原有 6 表 + 用户系统 12 表、幂等迁移、原子写入）
+│   │   ├── auth.py               # 账号 / 9 宫格手势 PBKDF2 / 邮箱 OTP / 会话 / 20 席 / 游客 / 管理员 / 频控
+│   │   ├── llm_guard.py          # attempt 生命周期 / 全局 LLM 并发槽 / 每日预算 / 每用户日上限
+│   │   ├── mailer.py             # 验证码投递（本地 dev echo + 可选 SMTP；腾讯云 SES 待接）
+│   │   ├── errors.py             # ApiError → {detail, code} + Retry-After
 │   │   ├── curriculum.py         # 每日 3 分钟预设组合与 M01/M02/M24/M06/M07/M09/M10/M19 题库
 │   │   ├── audio_dsp.py          # 纯 Python wave WAV 归一化、VAD 静音/停顿谷底检测、YIN 基频 F0、RMS 能量与帧精确 WAV 切片
-│   │   ├── ai_clients.py         # 对接 model_selection.py：ASRAdapter / OMNI / TEXT 调用与兜底容错
-│   │   ├── evaluator.py          # 规则初筛（填充词/预先道歉/绕口令分词）+ 声文融合评估与音文自适应对齐管线
+│   │   ├── ai_clients.py         # 对接 model_selection.py：ASRAdapter / OMNI / TEXT 调用、兜底容错与 token 用量记账
+│   │   ├── evaluator.py          # 规则初筛 + 声文融合评估与音文自适应对齐管线；切片 URL 改为 /api/clips/<file>
 │   │   ├── test_support.py       # 测试模式后端支持（WAV 语音合成、沙盒场景预设与零 API UI 预览）
-│   │   └── static/               # 移动端 MVP Web 界面（用户版 UI + pcm-recorder-worklet + 外挂式 test-mode.js/css 测试台）
-│   ├── tests/                    # 端到端与模块验证测试（音频合成、DSP、音文对齐、API、测试模式与完整闭环）
+│   │   └── static/               # 移动端 Web 界面（app.js + auth.js/auth.css + admin.html/admin.js/admin.css + test-mode.*）
+│   ├── scripts/
+│   │   └── local_admin.py        # 本地 ADMIN_JZ 辅助（status / seed / reset-gesture 重写固定 Z / reset-guest）
+│   ├── tests/                    # 自动化测试（test_mvp_e2e.py 16 项 + test_user_system.py 40 项 + conftest/qa_helpers；v1.1 本轮共 56 项）
 │   └── data/                     # 运行时 SQLite 数据库与自适应 .wav 音频切片（已忽略不提交）
 ├── apps/                         # [阶段二预留] Next.js PWA / Expo RN
-└── supabase/                     # [阶段二预留] PostgreSQL Migrations
+└── migrations/                   # [阶段二预留] PostgreSQL（EdgeOne Makers Beta）迁移脚本；当前尚未创建
 ```
 
 ---
@@ -98,8 +106,11 @@ iTALK_app/
 
 ```mermaid
 flowchart TD
-    User["移动端 Web MVP (AudioWorklet 直录 16kHz WAV)"] -->|"1. 16kHz Mono WAV + 交互事件时间戳"| API["本地 FastAPI / 未来 EdgeOne Cloud Functions"]
-    API -->|"2. 纯 Python wave 归一化 + VAD/F0/RMS 声学分析"| DSP["Python 声学 DSP 引擎 (Ground Truth)"]
+    User["移动端 Web MVP（landing + AudioWorklet 直录 16kHz WAV）"] -->|"0. landing → 登录/注册/游客；登录 = 9 宫格手势即验（2 次/60 秒锁）；管理员 = ADMIN_JZ 固定 Z + ADMIN_TOKEN 二步；注册/找回 = 邮箱 OTP"| Auth["用户系统 auth.py / mailer.py（SQLite：accounts · auth_sessions · email_otps · trial_seats · guest_trials · login_guards）"]
+    Auth -->|"1. 活动会话 Cookie（italk_session）→ user_id；游客另走 /api/guest/*（零 LLM、零上传）"| API["本地 FastAPI / 未来 EdgeOne Cloud Functions"]
+    User -->|"1b. 16kHz Mono WAV + 交互事件时间戳 + attempt_id"| API
+    API -->|"1c. attempt claim · 并发槽 llm_slots（默认2）· 日预算 llm_usage_daily（60）· 每用户日上限（8）· 100s 超时"| Guard["配额与并发护栏 llm_guard.py"]
+    Guard -->|"2. 准入后：纯 Python wave 归一化 + VAD/F0/RMS 声学分析"| DSP["Python 声学 DSP 引擎 (Ground Truth)"]
     API -->|"3a. ASR_API_KEY 已配置"| ASR["StepFun stepaudio-2.5-asr (/audio/transcriptions)"]
     API -->|"3b. 原生音频直通 / 语气感染力诊断"| OMNI["qwen3.8-omni-flash (data:audio/wav;base64)"]
     DSP -->|"有效语音轴 + 停顿谷底对齐 (±450ms)"| Eval["规则初筛 + 声文融合评估器"]
@@ -107,8 +118,11 @@ flowchart TD
     OMNI --> Eval
     Eval -->|"4. 结构/气场/4维评分 + 句号索引 + 改写示范"| TEXT["deepseek-v4.1-flash (JSON Mode)"]
     TEXT -->|"5. 完整语义句自适应裁剪 2 段 .wav 切片 (wave)"| Clip["本地切片目录 / 未来 COS & Blob"]
-    Eval -->|"6. 写入练习记录 / 打卡连胜 / 能力雷达 / 周报"| DB["本地 SQLite / 未来 Supabase PostgreSQL"]
+    Eval -->|"6. 写入练习记录 / 打卡连胜 / 能力雷达 / 周报"| DB["本地 SQLite / 未来 EdgeOne PostgreSQL"]
+    Clip -->|"7. GET /api/clips/{file}：活动会话 + 仅本人可取（校验 practice_sessions 归属）"| User
 ```
+
+> **v1 用户系统（2026-12-27）在入口增加的内容**：landing（仅「登录 / 注册 / 游客」）→ 登录（账号 + 邮箱/`ADMIN_JZ` + 记住邮箱 + 9 宫格手势即验；2 次失败/60 秒 `LOGIN_LOCKED`；`?invite=` 直达注册）→ 管理员 `ADMIN_JZ` 固定 Z 手势 + `POST /api/auth/admin/verify-token` 的 `ADMIN_TOKEN` 二步（不设会话 Cookie 的 challenge 阶段）；注册/找回 = 邮箱 OTP；20 席邀请码与 `pending_review` 审核；游客（`/api/guest/*`，零 LLM/零上传/本地回放）；`practice/start` 的 attempt、全局并发槽、每日预算、每用户日上限与 100s 整请求超时。旧 `/clips/*` 静态挂载移除，切片统一由 `GET /api/clips/{filename}` 鉴权下发。完整规则、表结构、API、错误码与 env 见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md)（本文档不重复）。
 
 ### 3.2 “90 秒即兴实战 + 60 秒 AI 切片反馈”核心时序图
 
@@ -136,6 +150,8 @@ sequenceDiagram
     B-->>U: 返回 4 维仪表盘 + 2 段自适应 .wav 切片 URL + 改写示范（端到端闭环）
 ```
 
+> **v1 用户系统对该时序的前置约束（2026-12-27）**：① 用户须先完成登录（活动会话 Cookie）；② 点击开始时 `POST /api/practice/start` 原子扣 5 能量并返回 `attempt_id` 与过期时间（15 分钟）；③ `POST /api/warmup/analyze`、`POST /api/practice/analyze` 的 multipart 必须带 `attempt_id`（普通账号；本地测试沙盒例外），warmup/practice 各只能 claim 一次且 practice 需先完成 warmup；④ 进入模型评估前依次经过 attempt claim → 全局并发槽 → 每用户日上限 → 每日预算，整请求 100 秒超时（超时 504 并释放 claim/槽位）；⑤ 切片 URL 为 `/api/clips/{filename}`，仅切片所属账号可取。失败/429 时前端保留录音并用同一 `attempt_id` 重试（504/429/网络错误）；完整细节见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) 第 9、11 节。
+
 ---
 
 ## 4. 双阶段开发与部署演进方案
@@ -146,6 +162,7 @@ sequenceDiagram
 - **真模型接入**：直接复用根目录 `model_selection.py` 读取 `.env`，调用实测可用的 `qwen3.8-omni-flash`（多模态音频转写 + 语气诊断）与 `deepseek-v4.1-flash`（JSON 结构化评估），并在填入 `ASR_API_KEY` 后无缝启用 StepFun `stepaudio-2.5-asr`。
 - **真声学 DSP 与纯 Python `wave` 切片**：彻底移除 `ffmpeg`，前端直录 16kHz 单声道 WAV，后端通过标准库 `wave` + `numpy` 完成 WAV 归一化、自适应噪声门限 VAD、细粒度停顿谷底（`>= 180ms`）、YIN 基频 `F0`、RMS 能量动态方差与自适应帧精确 `.wav` 切片裁剪（内置 `15ms` 淡入淡出防爆音）。
 - **真全流程移动端 UI**：依据 `design.md` 与 Figma 设计稿实现完整移动端交互闭环：首页每日 3 分钟能量环 & 连胜 & 三维雷达 → 30 秒破冰（M01/M02/M24 三种均可练）→ 瞬时正反馈勋章 → 90 秒即兴实战（M06/M07/M09/M10/M19 五种模式全支持）→ 60 秒 AI 切片反馈（4 项指标 + 红牌检测 + 2 段原声切片播放器 + 改写示范）→ 20 秒微自省归档 → 周度 5 分钟成长对比卡。
+- **本地用户系统 v1（2026-12-27）**：SQLite 账号/会话/OTP/席位/attempt/并发槽/日预算表、Cookie 会话、9 宫格手势 PBKDF2、20 席邀请制、游客一次 3 分钟（零 LLM/零上传/本地 Blob 回放）、本地 `ADMIN_JZ`（`ITALK_LOCAL_ADMIN_BOOTSTRAP=1` 自动 seed / 旧 `ADMIN` 迁移，固定 Z 手势）+ `ADMIN_TOKEN` 二步验证（`POST /api/auth/admin/verify-token`，5 分钟 HMAC challenge）与 `/admin` 管理台、`/api/clips` 归属鉴权、Origin 校验与安全响应头、100s 分析超时。**UX 迭代 v1.1（2026-12-27）**：极简 landing（登录/注册/游客）、登录页手势即验 + 记住邮箱、登录守卫 `login_guards`（2 次失败/60 秒 `LOGIN_LOCKED`，取代旧 5 次/15 分钟与 `GESTURE_LOCKED`）、`ADMIN_JZ` 固定 Z + `ADMIN_TOKEN` 二步、旧首次设置 ADMIN 手势接口删除。**当前只在本地 SQLite + 本地进程内成立**；PG/EdgeOne/SES/COS 迁移与生产管理员开通待实施（第 4.2 节与 SSOT 第 15 节）。
 
 ### 4.2 阶段二（后续）：EdgeOne Makers（`italk.junnianzheng.cc`）全栈部署与约束适配
 
@@ -156,7 +173,9 @@ sequenceDiagram
 | **Cloud Functions** | 支持 Python 3.10 / Node 24；代码包 `≤ 128MB`；请求体 `≤ 6MB`；超时可配至 `120s` | ① 后端已彻底去 `ffmpeg`，仅依赖标准库 `wave` + `numpy`，轻松落在 `128MB` 包体配额内；<br>② 浏览器直录 16kHz Mono WAV（30s ≈ `960KB`、90s ≈ `2.88MB`），天然满足 `≤ 6MB` 请求体上限；<br>③ 路由函数配置合理超时以覆盖多模态评估链路 |
 | **Edge Functions** | JS 运行时；代码包 `≤ 5MB`；CPU `≤ 200ms` | 可用于轻量鉴权、限流与同项目 Blob 预签名上传/读取桥接 |
 | **自定义域名与地域** | 免费自动 SSL（浏览器麦克风强依赖 HTTPS） | 绑定子域名 `italk.junnianzheng.cc`；后端直连 `openclaw.sany.com.cn` / `api.stepfun.com` 均为国内可访问端点 |
-| **PostgreSQL (Beta) & Blob** | PostgreSQL 托管关系表；Blob 默认可用（单对象 `≤ 25MB`、总量 `1GB`，当前仅提供 Node SDK `@edgeone/pages-blob`） | 结构化业务表直接接入 EdgeOne Makers PostgreSQL；自适应 `.wav` 切片（~`120~450KB`/段）可通过同项目轻量 Node Function 接入 `@edgeone/pages-blob` 存储或直返 |
+| **PostgreSQL (Beta) & Blob** | PostgreSQL 托管关系表；Blob 默认可用（单对象 `≤ 25MB`、总量 `1GB`，当前仅提供 Node SDK `@edgeone/pages-blob`） | 结构化业务表（原有 6 表 + 用户系统 12 表，含 `login_guards`）接入 EdgeOne Makers PostgreSQL；自适应 `.wav` 切片（~`120~450KB`/段）可通过同项目轻量 Node Function 接入 `@edgeone/pages-blob` 或 COS 存储；切片访问须保持“仅本人可取”（签名 URL 或受控代理） |
+| **用户系统迁移（待实施）** | 当前仅本地 SQLite + 本地进程内 `BEGIN IMMEDIATE` / `asyncio.wait_for` | 全量迁移 `accounts`、`trial_seats`、`trial_config`、`email_otps`、`auth_sessions`、`rate_limits`、**`login_guards`**、`practice_attempts`、`llm_slots`、`llm_usage_daily`、`guest_trials`、`audit_events`；用 PostgreSQL 事务 + 行锁/唯一约束/原子条件更新替代 SQLite 事务；多实例下并发槽、固定窗口频控与登录守卫需原子化；`admin_challenge` 无状态（HMAC + 5 分钟 TTL），`ADMIN_TOKEN` 走生产密钥管理；详见 SSOT 第 15 节 |
+| **邮件与生产管理员（待实施）** | `mailer.py`：本地 dev echo + 可选 SMTP；本地管理员为 `ADMIN_JZ` + `ADMIN_TOKEN`；无生产管理员开通 | 接入腾讯云 SES（模板、发件域名验证、失败重试）；实现 `ITALK_ADMIN_EMAIL` 邮箱验证码开通管理员；生产强制 `ITALK_ENV=production` 关闭 dev echo、测试模式、本地 ADMIN_JZ seed 并强制 Secure Cookie（代码已就绪），`ADMIN_TOKEN` 使用生产长随机值 |
 
 ---
 
@@ -228,7 +247,7 @@ sequenceDiagram
 
 ## 6. 数据模型与存储生命周期
 
-阶段一使用本地 SQLite（`prototype-py/data/italk.db`），表结构与阶段二 Supabase PostgreSQL 保持 1:1 字段语义对齐：
+阶段一使用本地 SQLite（`prototype-py/data/italk.db`），表结构与阶段二 EdgeOne Makers PostgreSQL（Beta，待实施）保持 1:1 字段语义对齐；**以下 6 张业务表在用户系统 v1/v1.1 中结构未改**，新增的 12 张用户/配额表（含 v1.1 `login_guards`）只在 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) 第 10 节维护（SSOT，不在此重复 DDL）：
 
 ```sql
 -- 1. 用户档案与游戏化进度
@@ -316,6 +335,14 @@ create table analysis_timings (
 );
 ```
 
+**用户系统新增表（完整 DDL / 字段取值 / 事务边界见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) 第 10 节）**：
+
+- 账号与访问：`accounts`（`role`/`status`/`gesture_hash`/`gesture_salt`/`signup_device_hash`/`signup_ip_hash`/`flags`）、`trial_seats`（预置 1..20 席）、`trial_config`（单行 `signup_open`/`invite_code_hash`/`invite_expires_at`）、`email_otps`（HMAC 摘要）、`auth_sessions`（token SHA-256）、`rate_limits`（固定窗口桶）、`guest_trials`、`audit_events`。
+- 并发与预算：`practice_attempts`（warmup/practice claim/done 时间戳）、`llm_slots`（默认 2 槽）、`llm_usage_daily`（Asia/Shanghai 日汇总：`analyses_started`/`analyses_completed`/`model_calls`/tokens）。
+- 关系：`accounts.id` 即业务 `user_id`，`profiles.id = accounts.id`；`practice_sessions.user_id` / `weekly_reports.user_id` / `user_achievements.user_id` 等沿用该 id。ADMIN_JZ 账号不占席（无 `trial_seats.account_id`），本地 ADMIN_JZ 不带 `signup_device_hash`；旧 `ADMIN` 在启动时迁移为 `ADMIN_JZ`。原有本地用户 `local-mvp-user` 与测试沙盒 `test-sandbox-user` 保留用于测试台/历史数据。
+- 原子性：注册抢席、`practice/start` 扣能量建 attempt、claim step、获取并发槽、消费日预算、审批/停用/启用、OTP 验证均在事务/条件更新内完成；SQLite 用 `BEGIN IMMEDIATE`，迁移 PG 时改为事务 + 行锁/唯一约束/原子条件更新（待实施）。`accounts.email_canonical`、`username` 唯一；`idx_accounts_device_active` 为部分唯一索引（同设备仅 1 个非停用账号）。
+- `save_reflection` 增加 `user_id` 归属过滤；`/api/clips/{filename}` 鉴权校验切片 URL 是否属于当前账号的 `practice_sessions`，旧 `/clips/*` 静态挂载已删除。
+
 - **即席能力值、紫水晶、能量值与免断签盾牌经济系统（`db.py` + `main.py`）**：
   - **兼容迁移**：`init_db()` 对既有 SQLite `profiles` 自动执行幂等 `ALTER TABLE` 增量迁移，补齐 `amethysts`、`energy`、`energy_reset_date`、`ability_reward_level`、`streak_protected_date`、`practice_language`、`best_twister_3rep_s` 字段。
   - 完整经济模型与数值平衡见 [iTALK_Economy_Items_Energy_Design.md](./iTALK_Economy_Items_Energy_Design.md)；评分、三维 XP 与即席能力值公式见 [iTALK_Scoring_XP_Level_Design.md](./iTALK_Scoring_XP_Level_Design.md)。
@@ -326,10 +353,12 @@ create table analysis_timings (
   - 按 `(task_type, asr_engine)` 维护线性先验 `T_prior(audio_s) = base_s + per_audio_s * audio_s`（区分 `qwen3.8-omni-flash` 与 `stepaudio-2.5-asr`）。
   - 每次分析写入 `analysis_timings`（各组保留最新 30 条）；`get_latency_model()` 对最近 20 条实测/先验倍率 `actual_s / prior_pred_s` 按指数衰减权重 `0.8^age` 与先验伪样本（权重 `k=2.0` 锚定 `1.0`）计算阻尼校准倍率 `scale_factor`，再乘以 `1.08` 安全缓冲系数后随 `/api/bootstrap` 与每次 `/analyze` 下发前端，实现越用越准且偏向略早完成（不死卡 `0s`）的倒计时体验。
 - **每日换一换接口**：`POST /api/daily-combo/reroll` 校验当日 `reroll_count < 1`，随机抽取不同于当前科目的 30s 热身与 90s 实战组合并持久化（超限返回 `409`）；`GET /api/bootstrap` 同步返回当日覆盖组合与 `reroll_remaining`。
-- **测试模式与沙盒数据隔离（`test_support.py`）**：
-  - 所有标准业务接口通过请求头 `X-iTALK-User-Id` 支持多账号隔离（受 `ITALK_ALLOW_TEST_MODE` 控制，本地原型默认开启，线上可通过 `ITALK_ALLOW_TEST_MODE=0` 关闭）。测试模式默认指向 `test-sandbox-user`，使测试操作走**完全一致的生产接口与持久化逻辑**，同时与正式账号 `local-mvp-user` 的记录、连胜、成就与切片文件完全隔离。
-  - 新增测试台专用接口：`GET /test`（307 跳转 `/?test=1`）、`GET /api/test/catalog`（返回 `curriculum.py` 未抽样完整题库与随机词池）、`POST /api/test/build-combo`（按指定模式/随机项/自定义参数构建标准用户负载并可选写入当日组合且不消耗换一换次数）、`POST /api/test/synthesize-speech`（安全通过 UTF-8 临时文件调用 Windows SAPI 或节奏波形兜底合成 16kHz Mono WAV，支持句间精确静音插顿）、`POST /api/test/seed`（注入 `fresh` / `completed_today` / `streak_2_ready` / `streak_6_ready` / `weekly_rich` 沙盒场景）、`POST /api/test/profile-tune`（沙盒经济原子调参：支持 `energy`、`amethysts_delta`、`streak_freeze_left`、`xp_delta` 触发整数进阶发水晶）、`POST /api/test/reset`（重置换一换次数或清空数据，清空正式账号强制 `confirm_production=true` 保护）及 `POST /api/test/mock-preview`（零 API 成本 UI 状态预览）。
-- **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段自适应时长切片（`.wav`）。
+- **测试模式与沙盒数据隔离（`test_support.py`，随 v1 用户系统调整）**：
+  - **总开关与生产护栏**：`ITALK_ALLOW_TEST_MODE` 代码默认 `0`（本地 `.env.example` 置 `1`）；`ITALK_ENV=production` 时强制关闭 `/test` 与所有 `/api/test/*`（403），沙盒头部与 dev OTP 回显也同时失效。
+  - **测试台界面现在必须先登录**：前端 `app.js` 启动先过 landing/登录门（`/api/auth/session`），未登录不会进入应用/测试台；登录后测试台用请求头 `X-iTALK-User-Id: test-sandbox-user` 映射沙盒账号（仅测试模式开启且非 production 时生效；其他取值或关闭时忽略）。**接口层**的沙盒头映射本身不依赖会话（无 Cookie 但带该头也会映射为沙盒），仅供本地开发/自动化；`/api/test/catalog`、`POST /api/test/build-combo`、`POST /api/test/mock-preview` 需要活动账号或沙盒头；`POST /api/test/synthesize-speech`、`POST /api/test/reset`、`POST /api/test/seed`、`POST /api/test/profile-tune` 只校验测试模式开关。真实 analyze 入口对沙盒**免 attempt_id**，但仍占用并发槽、每日预算与 `analysis-day:test-sandbox-user` 桶；测试台启用时前端自动带 `X-iTALK-Test-Bypass: 1`，仅测试模式开启时同样免 attempt（兼容「正式账号 production」目标与直达实战直注音频；生产无效）。
+  - 测试模式默认指向 `test-sandbox-user`，使测试操作走**完全一致的生产接口与持久化逻辑**，同时与 `local-mvp-user` 及真实账号的记录、连胜、成就与切片文件隔离。
+  - 测试台专用接口：`GET /test`（测试模式开启时 307 跳转 `/?test=1`）、`GET /api/test/catalog`（返回 `curriculum.py` 未抽样完整题库与随机词池）、`POST /api/test/build-combo`（按指定模式/随机项/自定义参数构建标准用户负载并可选写入当日组合且不消耗换一换次数）、`POST /api/test/synthesize-speech`（安全通过 UTF-8 临时文件调用 Windows SAPI 或节奏波形兜底合成 16kHz Mono WAV，支持句间精确静音插顿）、`POST /api/test/seed`（注入 `fresh` / `completed_today` / `streak_2_ready` / `streak_6_ready` / `weekly_rich` 沙盒场景）、`POST /api/test/profile-tune`（沙盒经济原子调参：支持 `energy`、`amethysts_delta`、`streak_freeze_left`、`xp_delta` 触发整数进阶发水晶）、`POST /api/test/reset`（重置换一换次数或清空数据，清空正式账号强制 `confirm_production=true` 保护）及 `POST /api/test/mock-preview`（零 API 成本 UI 状态预览）。
+- **音频生命周期**：90 秒原始上传录音分析完成后立即删除临时文件，仅持久化保存 2 段自适应时长切片（`.wav`）。切片 URL 改为 `/api/clips/{filename}`（`evaluator.py` 与 `test_support.ensure_demo_clip` 同步），仅活动登录账号且为切片所属 `practice_sessions` 所有者时可下载；不再有公开 `/clips/*` 静态目录。旧客户端若仍存 `/clips/...` URL 将 404（本地测试数据可重新生成）。
 - **OMNI 转写可靠性四层兜底（`audio_dsp.py` + `ai_clients.py` + `evaluator.py`）**：
   1. **Prompt 减负与预算扩容**：`qwen3.8-omni-flash` 兜底转写不再要求模型心算逐句时间戳（交由本地 VAD 停顿谷底精准吸附），并将 `max_tokens` 提升至 `4096`，同时记录 `finish_reason` 与 `usage`（实测 86s 音频仅纯转写即消耗 ~1257 `reasoning_tokens`）；
   2. **多信号完整性校验门（`check_asr_completeness`）**：基于 `effective_speech_ms`（纯有效发声时长）校验 `output_truncated`（`finish_reason == "length"`）、`empty_transcript`、中文有效语速 `< 105 字/分`、英文 `< 65 WPM` 及 `>= 25s` 单句塌缩；
@@ -401,18 +430,115 @@ System Prompt 硬性约束：**绝不做“背稿打分”，奖励结构清晰�
 | **30s 破冰（M01/M02/M24）** | M24 纯 VAD 优先；M01/M02 调 `qwen3.8-omni-flash` 音频转写 + 规则判定 | `stepaudio-2.5-asr` 转写 + 规则判定（M24 可 0 成本） | 低单价 Flash 模型 / 短音频 |
 | **90s 实战语音转写 + 声音活力** | `qwen3.8-omni-flash`（一次多模态调用完成保真转写 + 原生语气评估） | `stepaudio-2.5-asr`（专职转写）+ 按关卡抽调 `qwen3.8-omni-flash` | 兼顾精度与原生听觉诊断 |
 | **90s 实战结构化评分 + 改写** | `deepseek-v4.1-flash`（JSON 模式） | `deepseek-v4.1-flash` | Flash 级极低 Token 成本 |
-| **周度成长报告** | `deepseek-v4.1-flash`（按需懒生成并缓存） | `deepseek-v4.1-flash` | 每周每用户最多 1 次 |
+| **周度成长报告** | `deepseek-v4.1-flash`（按需懒生成并缓存） | `deepseek-v4.1-flash` | 每周每用户最多 1 次；**当前未纳入并发槽/日预算（待补齐）**，仅 `refresh=true` 每用户 10 分钟限流 |
+| **游客试玩（30s 热身 + 90s 实战）** | **0 次 LLM 调用**（仅浏览器本地录音 + 内存回放，不上传） | 同左（0 成本） | 不占席、不写练习数据；仅设备/IP 反滥用计数 |
+
+> **v1 成本护栏（2026-12-27 已落地，详见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) 第 9 节）**：`POST /api/practice/start` 原子扣 5 能量并签发 attempt（默认 15 分钟、全局活跃上限 8）；analyze 进入模型前过 attempt claim（warmup/practice 各一次）、全局并发槽（默认 2、最多等 20s → 429 + `Retry-After: 10`）、每用户日上限（默认 8 → 429）、每日分析预算（默认 60/Asia-Shanghai → 503）；整请求 100 秒超时（504 并释放 claim/槽位）。空槽/预算/指标口径与紧急止血见 SSOT 第 9、13 节。**周报 LLM 调用尚未纳入 slot/预算**，为已知缺口。
 
 ### 8.2 安全与稳定性保障
 
 1. **音频合法性校验**：后端统一校验文件大小（`512B ~ 6MB`，对齐 EdgeOne Makers Cloud Functions 请求体上限）与标准 RIFF/WAVE 头；前端过滤过短无效录音，避免无效消耗模型额度。
-2. **密钥零泄露**：所有模型密钥仅通过 `model_selection.py` 从 `.env` 读取，绝不暴露至前端代码、日志或版本库。
-3. **每日限额与防刷**：线上版通过 EdgeOne 边缘频控 + `profiles.daily_quota_used` 限制单用户免费额度。
+2. **密钥零泄露**：模型密钥仅通过 `model_selection.py` 从 `.env` 读取，绝不暴露至前端代码、日志或版本库；用户系统密钥仅通过环境变量读取（`ITALK_SECRET_KEY`、`ITALK_GESTURE_PEPPER`、`ITALK_IP_HASH_SECRET`、SMTP 密码等），文档只允许写变量名。会话 token 仅存 SHA-256、OTP/邀请码仅存 HMAC 摘要、设备/IP 仅存 HMAC、手势仅存 PBKDF2-HMAC-SHA256(200k + per-account salt + pepper)，**原文手势/验证码/邀请码/token 不落库、不写日志**。
+3. **认证与跨站防护（v1/v1.1）**：无文字密码；landing + HttpOnly `SameSite=Lax` Cookie；`ITALK_ENV=production` 强制 `Secure`；非 GET 的 `/api/*` 携带 `Origin` 时校验 Host/`ITALK_PUBLIC_ORIGIN`（否则 `403 BAD_ORIGIN`）；移除 CORS 通配；关闭 `/docs`、`/redoc`、`/openapi.json`；统一加 `X-Content-Type-Options` / `Referrer-Policy` / `X-Frame-Options`。**管理员二步**：`ADMIN_JZ` 固定 Z 手势后还需 `ADMIN_TOKEN`（env `ADMIN_TOKEN`，兼容 `ITALK_ADMIN_TOKEN`）；第一步返回 HMAC 签名 + 5 分钟 TTL 的 `admin_challenge` 且不建会话；`POST /api/auth/admin/verify-token` 成功后才会话；token 只从环境变量读取、常量时间比较、不落库/不返回/不记录；管理员禁用邮箱 OTP 重置；旧 `first-gesture` 路由已删除、`admin_setup_available` 恒 false。切片由 `GET /api/clips/{file}` 校验归属后下发；`save_reflection` 以 `user_id` 过滤归属。
+4. **限流与防刷（v1.1）**：**登录守卫 `login_guards` 每账号或未知标识 2 次失败/60 秒锁定**（`LOGIN_LOCKED` + `Retry-After`；管理员手势与 `ADMIN_TOKEN` 共用 `acct:<id>`；成功登录/OTP 重置/二步成功清守卫；旧 5 次/15 分钟与 `GESTURE_LOCKED` 废止）、登录 IP 30 次/15 分钟；注册/找回 OTP 邮箱 5 次/小时、IP 10 次/小时、60 秒冷却、单码 5 次尝试；游客同 IP 每日默认 5 次；每用户日分析默认 8 次；周报刷新每用户 10 分钟 1 次；同设备 Cookie 仅 1 个非停用账号；同 IP 24h 第 2 个注册 → `pending_review`（不硬封）；同 IP 24h 第 2 个注册与设备复用写入 flags/审计。`LOGIN_LOCKED` / `RATE_LIMITED` / `LLM_BUSY` 等带 `Retry-After`，`USER_DAILY_LIMIT` 不带；`ATTEMPT_BUSY` 为 409 且带 `Retry-After: 10`。
+5. **测试模式与后门**：`ITALK_ALLOW_TEST_MODE` 默认 0；`ITALK_ENV=production` 强制关闭测试模式、本地 ADMIN_JZ seed/迁移、dev OTP 回显与沙盒头部；生产管理员 `ITALK_ADMIN_EMAIL` 开通路径待实施。本地 `.env` 的开发默认值（含本地 `ADMIN_TOKEN` 值，文档不记录）不得用于生产。
+6. **已知缺口**：周报 LLM 未过并发槽/预算；生产管理员未实现；PG/EdgeOne 未部署；过期会话/OTP/attempt/审计/locked 守卫/管理 challenge 无后台清理（challenge 仅 5 分钟 TTL 校验、未一次性作废）；`EO-Connecting-IP` 在本地直连时可伪造、上线需由 EdgeOne 注入；详见 SSOT 第 15、17 节。
 
 ### 8.3 落地里程碑
 
 | 阶段 | 核心交付物 | 关键验证指标 |
 | :--- | :--- | :--- |
-| **阶段一（当前）：本地全功能原型** | ① 基于实测模型更新技术架构；② Figma 移动端 UI 设计 + `design.md`；③ `prototype-py/` 全功能后端（DSP + `qwen3.8-omni-flash` + `deepseek-v4.1-flash` + SQLite）+ 移动端 Web 界面完整闭环 | 真实音频闭环端到端跑通；填充词检测、预先道歉红牌、静音谷底 2 段切片可播放、微自省与周报落库 |
-| **阶段二：EdgeOne + Supabase 上线** | 填入 `ASR_API_KEY` 启用 StepFun 专用 ASR；迁移前端至 EdgeOne Pages PWA + Supabase Auth/Storage | iOS Safari / Android Chrome / 微信浏览器全兼容；端到端响应 `< 6s` |
-| **阶段三：种子用户灰度验证** | 邀请 20~50 名种子用户连续打卡 7 天 | 验证第 7 日留存率、切片回听完成率与开口自信度变化 |
+| **阶段一（当前）：本地全功能原型** | ① 基于实测模型更新技术架构；② Figma 移动端 UI 设计 + `design.md`；③ `prototype-py/` 全功能后端（DSP + `qwen3.8-omni-flash` + `deepseek-v4.1-flash` + SQLite）+ 移动端 Web 界面完整闭环；④ **用户系统 v1**（20 席邀请制、9 宫格手势、游客试玩、ADMIN 管理台、attempt/并发槽/日预算/100s 超时、`/api/clips` 鉴权）；⑤ **UX 迭代 v1.1**（极简 landing、手势即验 + 记住邮箱、2 次/60 秒 `LOGIN_LOCKED`、ADMIN_JZ 固定 Z + ADMIN_TOKEN 二步） | 真实音频闭环端到端跑通；填充词检测、预先道歉红牌、静音谷底 2 段切片可播放、微自省与周报落库；**本轮 UX v1.1：`pytest` 56 passed（QA 65.65s / 独立复跑 62.24s；16 既有 + 40 用户系统；无 skip/xfail）**，**前端最终浏览器实测已完成**（真实 Chrome + 隔离副本：landing、手势自动验证、记住邮箱、两次真实 60 秒锁定/解锁、ADMIN_JZ+ADMIN_TOKEN 二步、游客/session 过期等；未入库、非仓库自动化；未验项见 CHANGELOG `[0.2.1]` Verified）；上轮 46 passed 与旧 UI 浏览器证据见 CHANGELOG `[0.2.0]`；本地 `/admin` 与游客流程可用 |
+| **阶段二：EdgeOne Makers + PostgreSQL + SES + COS/Blob 上线（待实施）** | 填入 `ASR_API_KEY` 启用 StepFun 专用 ASR；迁移前端至 EdgeOne Pages PWA；用户系统 12 表（含 `login_guards`）迁移 PostgreSQL（Beta）、验证码接 SES、切片接 COS/Blob、实现 `ITALK_ADMIN_EMAIL` 生产管理员开通、周报 LLM 纳入并发槽/预算 | iOS Safari / Android Chrome / 微信浏览器全兼容；端到端响应 `< 6s`；并发抢席/槽/预算在 PG 下压测通过；生产关闭测试后门与本地 ADMIN_JZ（`ADMIN_TOKEN` 换生产长随机值） |
+| **阶段三：20 席种子用户灰度验证** | 通过公开邀请码邀请 20 名种子用户连续打卡 7 天（`/admin` 审批与停用回收） | 验证第 7 日留存率、切片回听完成率与开口自信度变化；观察模型预算/并发是否需调参 |
+
+---
+
+## 9. 用户系统与访问控制架构（v1，2026-12-27）
+
+> 本节是架构视角的摘要；**规则、流程、错误码、完整表结构、API 契约、env 全表与验收清单以 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md)（SSOT）为准**，此处不复制大表。
+
+### 9.1 模块与职责
+
+| 模块 | 职责 |
+| :--- | :--- |
+| `app/auth.py` | 账号（`accounts`）、邮箱规范化、9 宫格手势 PBKDF2、OTP（`email_otps`）、会话（`auth_sessions`）、20 席与邀请码（`trial_seats` / `trial_config`）、游客（`guest_trials`）、固定窗口频控（`rate_limits`）、**登录守卫（`login_guards`，2 次/60 秒 `LOGIN_LOCKED`）**、本地 `ADMIN_JZ` seed/旧 `ADMIN` 迁移 + 固定 Z 手势、**`ADMIN_TOKEN` 二步验证**（`admin_challenge` HMAC + 5 分钟 TTL + `verify_admin_token`）、`/api/admin/*` 业务函数、审计（`audit_events`） |
+| `app/llm_guard.py` | `practice_attempts`（warmup/practice claim/done、TTL 15 分钟、全局活跃上限 8）、`llm_slots`（并发槽，默认 2，租约 120 秒）、`llm_usage_daily`（每日分析预算 60，Asia/Shanghai）、每用户日上限 8（`rate_limits` 的 `analysis-day:*` 桶）、准入/释放顺序 |
+| `app/mailer.py` | 6 位验证码投递：本地 dev echo（仅 `ITALK_DEV_ECHO_OTP=1` 且 `ITALK_ALLOW_TEST_MODE=1` 且非 production）；SMTP（`ITALK_SMTP_*` + `ITALK_MAIL_FROM`）；未配置 → `503 MAIL_UNAVAILABLE`；腾讯云 SES 待接 |
+| `app/errors.py` + `main.py` | `ApiError(detail, status_code, code, retry_after)` → `{"detail","code"}` + `Retry-After`；`_require_active_user_id`（业务接口）、`_require_admin`、`_require_test_mode`；CSRF Origin 中间件与安全响应头；`/api/auth/*`、`/api/trial/status`、`/api/guest/*`、`/api/clips/*`、`/api/admin/*` 路由 |
+| `app/db.py` | 新表建表/索引（含 v1.1 `login_guards`，共 12 张用户系统表）、`BEGIN IMMEDIATE` 事务、`record_llm_usage`（token/调用记账）、`save_reflection(user_id=)` 归属过滤 |
+| `app/static/auth.js` / `auth.css` / `admin.*` | **v1.1 极简 landing**（登录/注册/游客三按钮）、登录页（记住邮箱 + 手势画完即验 + 2 次/60 秒锁倒计时）、管理员 `ADMIN_TOKEN` 验证页、注册/找回/待审核、9 宫格手势盘（指针/触屏/键盘）、游客试玩、提交重试卡与账号区；独立 `/admin` 管理台（详见 [design.md](./design.md) 第 3 节） |
+
+**当前运行形态**：单进程本地 FastAPI + SQLite；事务串行化依赖 SQLite `BEGIN IMMEDIATE`，并发槽依赖轮询 + 租约，超时依赖进程内 `asyncio.wait_for`。**以上均只在本地单机成立**，多实例/Serverless 需按第 4.2 节与 SSOT 第 15 节迁移（待实施）。
+
+### 9.2 认证、会话、手势与 OTP（摘要）
+
+- **注册**：邀请码 + 邮箱验证码 + 两次一致手势 → `POST /api/auth/signup/request-code` / `verify`；单事务校验邀请码、消费 OTP、复核邮箱/设备唯一、抢最低空席、判同 IP → `active` 或 `pending_review`、建 profile、写审计。
+- **登录（v1.1）**：`POST /api/auth/login`，标识为规范化邮箱或用户名（本地管理员为 `ADMIN_JZ`），凭证为手势；无文字密码。**登录守卫 `login_guards`：每账号 `acct:<id>` 或未知标识 `ident:<HMAC(identifier)>` 2 次失败/60 秒锁定（`LOGIN_LOCKED` + `Retry-After`；锁定期正确手势/Token 也 429；成功登录、OTP 重置、二步成功清守卫）**；旧 5 次/15 分钟与 `GESTURE_LOCKED` 废止；登录 IP 桶 30 次/15 分钟保留；普通账号成功建会话并种 `italk_session`。
+- **管理员二步（`ADMIN_JZ` + `ADMIN_TOKEN`）**：正确手势只返回 `{ok:true, requires_admin_token:true, admin_challenge, identifier:"ADMIN_JZ"}`、**不建会话/不设会话 Cookie**；`POST /api/auth/admin/verify-token {challenge, token}` 校验 HMAC 签名 + 5 分钟 TTL 的 challenge 与 `ADMIN_TOKEN`（`ADMIN_TOKEN`/`ITALK_ADMIN_TOKEN`，常量时间比较）→ 成功才建会话（`is_admin:true`）；错 token 第 1 次 `401 ADMIN_TOKEN_INVALID`、第 2 次 `429 LOGIN_LOCKED`（与手势共用守卫）；challenge 过期/篡改 `400 ADMIN_CHALLENGE_INVALID`；token 未配置 `503 ADMIN_TOKEN_UNCONFIGURED`。管理员禁止邮箱 OTP 重置手势；`first-gesture` 路由删除、`admin_setup_available` 恒 false；启动时旧 `ADMIN` 就地迁移为 `ADMIN_JZ` 并重写固定 Z 手势 `[1,2,3,5,7,8,9]`。
+- **会话**：`auth_sessions` 只存 `SHA-256(token)`；HttpOnly + `SameSite=Lax` + Path=/；TTL 默认 30 天；`Secure` 由 `ITALK_COOKIE_SECURE`/`ITALK_PUBLIC_ORIGIN` 决定，**production 强制 Secure**；撤销：登出当前、重置手势全部、管理员 `revoke-sessions`、`disable`/`reject` 全部；禁用账号的会话查询即失效。
+- **手势**：3×3 点 1..9，4–9 个不重复点；前端 Android 中点自动补入；注册/找回两次确认，登录一次且**画完即自动提交**；后端校验 + 12 个弱图案黑名单；PBKDF2-HMAC-SHA256 200,000 次，输入 `digits + 16-byte salt + ITALK_GESTURE_PEPPER`；绝不存原文/日志；管理员固定 Z 由 bootstrap 每次启动重写。
+- **OTP 与邀请码**：均只存 HMAC 摘要（密钥 `ITALK_SECRET_KEY`）；OTP 6 位 / 10 分钟 / 一次性 / 5 次尝试 / 60 秒重发 / 邮箱 5 次·IP 10 次每小时；邀请码 `ITALK-` 前缀、明文仅在 rotate 响应返回一次、可设过期；普通用户重置手势撤销全部旧会话、清空 `acct:<id>` 守卫与旧 `gesture-fail` 桶；**管理员账号不发 reset 码、重置不生效**。
+- **设备与 IP**：`italk_device` 180 天随机 token，服务端 HMAC 后入 `signup_device_hash`；部分唯一索引保证同设备仅 1 个非停用账号；IP 只存 HMAC（`ITALK_IP_HASH_SECRET`，客户端 IP 优先 `EO-Connecting-IP`）。同 IP 24h 第 2 个注册默认 `pending_review`（`ITALK_REVIEW_ON_SHARED_IP=1`），24h 惰性超时释放。
+- **CSRF/安全头**：写请求 `Origin` 校验（Host/`ITALK_PUBLIC_ORIGIN`）；CORS 通配移除；FastAPI 文档关闭；`nosniff`、`Referrer-Policy: same-origin`、`X-Frame-Options: DENY`。
+- **游客**：`/api/guest/status`、`/start`、`/complete`；设备哈希唯一 + 同 IP 每日 5 次；**零 LLM、零上传**；前端本地内存 Blob 回放，不写业务表、不占席；`complete` 接口存在但当前前端不调用。
+
+### 9.3 attempt、并发槽、预算与 100s 超时（摘要）
+
+```text
+POST /api/practice/start
+  └─ BEGIN IMMEDIATE：对齐每日状态 → 全局未过期 attempt 数 < 8 → 能量 ≥ 5 → 扣 5 → 插入 practice_attempts（TTL 900s）→ 返回 attempt_id
+POST /api/warmup/analyze | /api/practice/analyze（multipart 带 attempt_id）
+  └─ asyncio.wait_for(…, timeout=ITALK_ANALYSIS_TIMEOUT_S 默认 100s)
+       1) claim step（warmup/practice 各一次；practice 需 warmup_done_at；条件 UPDATE）
+       2) 全局并发槽 llm_slots（默认 2；最多等 20s；失败 429 LLM_BUSY + Retry-After:10；租约 120s）
+       3) 每用户日上限（默认 8；429 USER_DAILY_LIMIT）
+       4) 每日预算（默认 60；条件 UPDATE analyses_started < limit；失败 503 DAILY_BUDGET_EXHAUSTED）
+       5) 评测（模型调用）→ 成功 mark done + analyses_completed+1；异常/取消释放 claim 与槽位
+  超时 → 504 {"detail": "本次分析超时了…"}（无 code）；claim/槽位已释放，可同一 attempt 重试；能量与已受理计数不退
+```
+
+- **沙盒例外**：本地测试模式的 `test-sandbox-user` 分析免 attempt，但仍过并发槽、每日预算与 `analysis-day` 桶；生产强制关闭测试模式。游客完全不经过该链路。
+- **周报**：`refresh=true` 每用户 10 分钟 1 次；周报 LLM 调用**未**接入并发槽/日预算（已知缺口，待补齐）。
+- 阈值、桶名、错误码、紧急止血与已知边界见 SSOT 第 7、9、13、17 节。
+
+### 9.4 `/api/clips` 鉴权
+
+- 旧 `app.mount("/clips", StaticFiles(...))` 已移除；新路由 `GET /api/clips/{filename}` 依赖 `_require_active_user_id`。
+- 先校验 `filename` 不含路径（`Path(filename).name == filename`），再查 `practice_sessions` 是否存在 `user_id = 当前账号` 且 `highlight_clip_url`/`improve_clip_url` 等于 `/api/clips/<file>` 或旧 `/clips/<file>`；否则统一 404（不泄露存在性）。文件缺失 404。
+- 新评估结果与测试演示切片统一返回 `/api/clips/<file>`；浏览器 `<audio>` 同源自动带 Cookie。测试沙盒通过沙盒头取自己的切片。旧前端缓存的 `/clips/...` URL 失效（本地可重跑生成）。
+
+### 9.5 新增环境变量（摘要）
+
+> 完整行为、默认值来源与生产建议见 SSOT 第 13 节；`.env.example` 已含本地开发模板。**生产必须替换密钥占位并设置 `ITALK_ENV=production`**。
+
+| 变量 | 代码默认 | 用途 |
+| :--- | :--- | :--- |
+| `ITALK_ENV` | 空（模板 `local`） | `production` 强制关闭测试模式/本地 ADMIN_JZ seed/dev OTP/沙盒头并强制 Cookie Secure |
+| `ITALK_SECRET_KEY` / `ITALK_GESTURE_PEPPER` / `ITALK_IP_HASH_SECRET` | 无（存在回退链） | 会话外 HMAC 主密钥（含登录守卫未知标识、管理员 challenge 签名）/ 手势 pepper / IP 哈希密钥；生产必须独立随机值 |
+| `ITALK_PUBLIC_ORIGIN` / `ITALK_COOKIE_SECURE` | 空 / 未设置 | CSRF 白名单与 Cookie 安全策略（production 强制 Secure） |
+| `ITALK_ALLOW_TEST_MODE` / `ITALK_DEV_ECHO_OTP` / `ITALK_LOCAL_ADMIN_BOOTSTRAP` | 0 / 0 / 0 | 本地测试模式、OTP 回显（需同时开测试模式）、本地 ADMIN_JZ 自动 seed/旧 `ADMIN` 迁移/固定 Z 重写；模板本地均 1 |
+| `ADMIN_TOKEN`（兼容 `ITALK_ADMIN_TOKEN`） | 无 | 管理员二步验证 token（`.env.example` 占位 `change-me-…`；本地实际值只在本机 `.env`，文档不记录）；未配置时管理员登录返回 `503 ADMIN_TOKEN_UNCONFIGURED`；生产必须长随机值 |
+| `ITALK_TEST_MODE` | 0 | 测试台前端默认入口（仅在测试模式允许时；`.env.example` 已列） |
+| `ITALK_SESSION_TTL_DAYS` | 30 | 会话与 Cookie 有效期天数 |
+| `ITALK_REVIEW_ON_SHARED_IP` | 1 | 同 IP 24h 第 2 个注册是否进 `pending_review` |
+| `ITALK_GUEST_MAX_PER_IP_DAY` | 5 | 每 IP 每日游客启动上限 |
+| `ITALK_LLM_CONCURRENCY` / `ITALK_LLM_WAIT_MAX_S` / `ITALK_LLM_SLOT_TTL_S` | 2 / 20 / 120 | 并发槽数 / 最长排队秒数 / 槽租约秒数 |
+| `ITALK_ANALYSIS_TIMEOUT_S` | 100（最小 5） | analyze 整请求超时（`asyncio.wait_for`；504 并释放 claim/槽位） |
+| `ITALK_DAILY_ANALYSIS_BUDGET` / `ITALK_USER_DAILY_ANALYSES` | 60 / 8 | 全局每日分析预算 / 每用户每日分析上限（Asia/Shanghai） |
+| `ITALK_MAX_ACTIVE_ATTEMPTS` / `ITALK_ATTEMPT_TTL_S` | 8 / 900 | 全局未过期 attempt 上限 / attempt 有效期（秒） |
+| `ITALK_SMTP_HOST` / `ITALK_SMTP_PORT` / `ITALK_SMTP_USER` / `ITALK_SMTP_PASSWORD` / `ITALK_MAIL_FROM` | 空 / 465 / 空 / 空 / 空 | 真实 SMTP 发信（本地 dev echo 时不需要）；SES 待接 |
+
+既有模型变量（`ASR_*`、`OMNI_*`、`TEXT_*`）与 `model_selection.py` 不变；`ITALK_TTS_*` 仍用于测试台语音合成。
+
+### 9.6 当前实现 vs 待实施（明确）
+
+| 能力 | 状态 |
+| :--- | :--- |
+| 账号/手势/OTP/会话/20 席/游客/ADMIN 管理台/attempt/并发槽/预算/100s 超时/`/api/clips` 鉴权/审计落库/固定窗口频控 | **本地 SQLite 原型已实现**（本轮 `pytest` 56 passed、无 skip/xfail；上轮 46 passed 与旧 UI 浏览器证据见 [CHANGELOG.md](./CHANGELOG.md) `[0.2.0]`/`[0.2.1]` Verified 与 SSOT 第 16 节） |
+| **UX 迭代 v1.1**：极简 landing、登录手势即验 + 记住邮箱、`login_guards` 2 次/60 秒 `LOGIN_LOCKED`、`ADMIN_JZ` 固定 Z + `ADMIN_TOKEN` 二步、旧首次设置流程删除 | **本地 SQLite 原型已实现**（`pytest` 56 passed：QA 65.65s / 独立复跑 62.24s；后端/接口层另有隔离库冒烟；**前端最终浏览器实测已完成**——真实 Chrome + 隔离副本/独立 DB，含两次真实 60 秒锁定与解锁、ADMIN_TOKEN 二步、landing/记住邮箱/游客/会话过期等；未入库；未验项见 CHANGELOG `[0.2.1]` Verified 与 SSOT 第 16 节） |
+| EdgeOne Makers Cloud Functions（Python 3.10）+ PostgreSQL（Beta）+ SES + COS/Blob | **待实施**（未部署、未迁移、未验证） |
+| `ITALK_ADMIN_EMAIL` 生产管理员邮箱验证码开通 | **待实施**（当前只有本地 ADMIN_JZ + `ADMIN_TOKEN` 后门；production 已强制关闭） |
+| 周报 LLM 调用纳入并发槽/日预算 | **待补齐**（当前仅 `refresh` 每用户 10 分钟限流） |
+| 过期会话/OTP/attempt/频控/审计与旧切片清理任务 | **待补齐** |
+| 手机号验证、账号自助注销/改邮箱、审计查询 UI | **未实现**（预留后续） |

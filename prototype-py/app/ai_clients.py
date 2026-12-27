@@ -101,6 +101,16 @@ def _normalize_segment_texts(parsed: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _record_usage_safe(engine: str | None, usage: dict | None) -> None:
+    """Best-effort token/call accounting for the local admin dashboard."""
+    try:
+        if usage:
+            from . import db
+            db.record_llm_usage(engine, usage)
+    except Exception:
+        pass
+
+
 async def transcribe_chunk_omni(
     wav_path: Path,
     *,
@@ -158,6 +168,7 @@ async def transcribe_chunk_omni(
             choice = res_json["choices"][0]
             finish_reason = str(choice.get("finish_reason") or "")
             usage = res_json.get("usage") or {}
+            _record_usage_safe(ms.omni.model, usage)
             content = choice["message"].get("content") or ""
             parsed = _extract_json_object(content)
             transcript = (parsed.get("transcript") or "").strip()
@@ -334,6 +345,7 @@ async def transcribe_and_listen(
                 choice = res_json["choices"][0]
                 finish_reason = str(choice.get("finish_reason") or "")
                 usage = res_json.get("usage") or {}
+                _record_usage_safe(ms.omni.model, usage)
                 content = choice["message"].get("content") or ""
                 if not transcript:
                     asr_meta["finish_reason"] = finish_reason
@@ -395,6 +407,7 @@ async def chat_text_json(
         )
         resp.raise_for_status()
         res_json = resp.json()
+        _record_usage_safe(ms.text.model, res_json.get("usage") or {})
         msg = res_json["choices"][0]["message"]
         content = msg.get("content") or ""
         return _extract_json_object(content)

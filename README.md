@@ -1,7 +1,7 @@
 # 即席（iTALK）— 每天 3 分钟的 AI 即兴表达健身房
 
-> **当前阶段**：`Stage 1 · 本地全功能原型已验证`（支持中文与英文即兴表达闭环 + 外挂式测试模式）  
-> **最后更新**：`2026-12-20`  
+> **当前阶段**：`Stage 1 · 本地全功能原型已验证`（中/英即兴表达闭环 + 外挂式测试模式 + 用户系统 v1：20 席邀请制 / 9 宫格手势 / 游客试玩 / ADMIN 管理台）  
+> **最后更新**：`2026-12-27`  
 > **Figma 设计稿**：[iTALK — MVP Mobile UI v3.0](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ?node-id=8-36)
 
 基于斯坦福沟通专家 Matt Abrahams 的 **“练习（Practice）+ 自省（Reflect）+ 反馈（Feedback）”** 闭环，通过 **30 秒破冰 → 瞬时正反馈 → 90 秒即兴实战 → 60 秒 AI 双切片反馈与微自省**，帮助表达者在无背稿压力下建立临场自信。
@@ -16,6 +16,7 @@
 | :--- | :--- | :--- |
 | **[README.md](./README.md)** | 项目总览、当前进度、本地启动命令、文档索引 | 入口总览；里程碑推进或目录结构变化时更新 |
 | **[iTALK_MVP.md](./iTALK_MVP.md)** | 产品定义、3 分钟闭环规则、MVP 功能范围与红线边界 | 需求变更、增减训练模块或调整产品边界时更新 |
+| **[iTALK_User_System_Design.md](./iTALK_User_System_Design.md)** | 用户系统 SSOT：角色矩阵、20 席邀请制、注册/登录/找回手势、9 宫格手势规范、防抢注、游客试玩、LLM attempt/并发槽/日预算、新表结构、API 与错误码、环境变量、验收清单、EdgeOne 迁移（待实施） | 改 `auth.py` / 用户、游客、名额、限流、并发预算逻辑或 `.env` 中 `ITALK_*` 时更新 |
 | **[iTALK_Training_Methods_DB.md](./iTALK_Training_Methods_DB.md)** | 32 项表达训练方法原子库与迭代路线池（M01–M32） | 新增训练方法、调整 MVP 入选/迭代状态时更新 |
 | **[iTALK_Achievement_System_Design.md](./iTALK_Achievement_System_Design.md)** | 28 项 Duolingo 风格五分支成就树、绕口令竞速成就、原创盾牌徽章体系与判定规范 | 调整成就树分支、节点阈值、徽章资源或进度计算逻辑时更新 |
 | **[iTALK_Scoring_XP_Level_Design.md](./iTALK_Scoring_XP_Level_Design.md)** | 30s/90s 练习评分公式、三维 XP 映射与即席能力值等级体系 | 调整声学/AI 评分公式、XP 权重或能力值阶位规则时更新 |
@@ -36,9 +37,11 @@
   - 完整实现 3 项 30s 破冰（`M01` / `M24` / `M02`）+ 5 项 90s 实战（`M06` / `M07` / `M09` / `M10` / `M19`）+ 4 维仪表盘 + 气场红牌 + **无 `ffmpeg` 纯 Python `wave` 音文对齐自适应 WAV 切片** + 20s 微自省 + 周复盘对比卡。
   - **UI v3.4 单主色克制体验、设置与 28 项极简轮廓风分级成就徽章**：在保持个人网站昼/夜暖色基调的前提下，采用 Duolingo 风格单页唯一主色（90/9/1：陶土赤褐 / 鼠尾草绿 / 石板青蓝 / 绛紫 Amethyst）、常驻无边框顶部状态栏（全 Tab 左上角统一品牌标 + `即席`；「我的」右侧仅保留紫水晶）、原创多层卡通 SVG 资产图标、3-Tab 导航（「今日 / 周复盘 / 我的」）；「我的」页支持横向道具/成就卡、底部极简兑换弹窗、**外观（浅色/深色/系统）与练习语言（中文/随机/英文）平铺单选设置**，以及 **5 大分支 28 项成就树（含绕口令能手/高手/大师 10s/7s/5s 3 遍 ≥99% 系列）与全套 28 枚按难度设色（`T1 绿 → T2 蓝 → T3 金 → T4 紫`）的极简轮廓风纯矢量 SVG 盾牌徽章**（详见 [design.md](./design.md)、[成就树设计](./iTALK_Achievement_System_Design.md)）。
   - 支持**中文与英文**双语口语闭环：内含 **10 条经典中文绕口令（含“灰化肥会挥发”）+ 10 条流传广泛的英文绕口令**及中英双语全套热身/实战题库，自动适配 WPM/CPM 语速、双语填充词与预先道歉检测。
-  - **外挂式测试模式（Test Mode）**：访问 `/test`（或 `/?test=1` / 设置 `ITALK_TEST_MODE=1` / 按 `Ctrl+Shift+T`）在手机壳外部展开测试控制台，在保证用户版 UI 交互 100% 一致的前提下，支持任选全部训练模式与随机项词库、沙盒账号隔离与场景预设、免麦语音合成/音频直传实测、零 API UI 状态快览、经济道具快捷调参以及 DSP/音文对齐诊断检视。
-  - 自动化测试 `15/15` 通过（含中/英真实语音 API 端到端闭环、无 `ffmpeg` 音文对齐、OMNI 长音频转写四层兜底与切片防退化、道具与能量值经济体系、双语设置、28 项成就树、绕口令竞速系列与全套徽章资源校验及测试模式沙盒隔离验证）。
-- [ ] **阶段二：线上轻量化部署（`italk.junnianzheng.cc`）**：迁移至腾讯云 EdgeOne Makers（Python/Node Cloud Functions + PostgreSQL + Blob），接入 `ASR_API_KEY`（`stepaudio-2.5-asr`）开展种子用户 7 日留存验证。
+  - **外挂式测试模式（Test Mode，v3.5 起需先登录）**：登录后访问 `/test`（或 `/?test=1` / 设置 `ITALK_TEST_MODE=1` / 按 `Ctrl+Shift+T`）在手机壳外部展开测试控制台，在保证用户版 UI 交互 100% 一致的前提下，支持任选全部训练模式与随机项词库、沙盒账号隔离与场景预设、免麦语音合成/音频直传实测、零 API UI 状态快览、经济道具快捷调参以及 DSP/音文对齐诊断检视。
+  - **用户系统 v1、游客试玩与 ADMIN 管理台**：landing（未登录仅品牌 +「登录 / 注册 / 游客」三按钮；`?invite=` 深链直达注册）、登录页（账号 + 9 宫格手势画完即验、无登录按钮、可选「记住邮箱」；**2 次失败/60 秒锁定 `LOGIN_LOCKED`**）、20 席公开邀请码试用（邀请码仅存摘要、可轮换/设过期）、邮箱验证码注册与普通用户忘记手势重置（重置撤销全部旧会话并清登录守卫）、同设备 Cookie 唯一 + 同 IP 24h 第二账号进 `pending_review` + 一次性邮箱黑名单 + OTP 频控、本地管理员 `ADMIN_JZ`（固定 Z 字形手势 `1→2→3→5→7→8→9` + **`ADMIN_TOKEN` 二步验证**）与 `/admin` 管理台（席位/审核/轮换邀请码/报名开关/停用启用/撤销会话/今日用量）、游客一次 3 分钟试玩（零 LLM、零上传、仅本机 Blob 回放、不占席位不留练习数据）、`practice/start` 的 attempt 机制 + 全局并发槽 + 每日预算 60 + 每用户日上限 8 + 100 秒分析超时 + 429/504 保留录音重试、`/api/clips` 仅本人可取、Origin 校验与安全响应头。详细规则、API、表结构与验收清单见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md)。
+  - **UX 迭代 v1.1（2026-12-27）**：未登录改极简 landing（品牌 +「登录 / 注册 / 游客」）；登录页账号（邮箱/`ADMIN_JZ`）+ 手势画完即自动验证 + 记住邮箱；登录失败 **2 次/60 秒 `LOGIN_LOCKED`**；本地管理员 **`ADMIN_JZ`** 固定 Z 手势（旧 `ADMIN` 自动迁移）+ **`ADMIN_TOKEN` 二步验证**，首次设置手势流程已删除；注册/找回/待审核/游客文案精简；游客从 landing 直接进入、「返回首页」回 landing。详见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) 与 [design.md](./design.md) v3.6。
+  - 自动化测试 `56 passed, 0 failed`（QA `65.65s` / 独立复跑 `62.24s`；`test_mvp_e2e.py` 16 项含 2 项真实 OMNI/TEXT live 闭环；`test_user_system.py` 40 项含 ADMIN_JZ 二步/登录守卫/迁移/超时/测试台 bypass 等，较上轮 +10；无 skip/xfail）。**前端最终浏览器实测已完成**（真实 Chrome + 隔离副本/独立 DB：landing 三按钮、登录手势自动验证 + 本地校验 + 记住邮箱、两次真实 60 秒锁定与解锁、`ADMIN_JZ`+`ADMIN_TOKEN` 二步、注册深链/找回、游客 landing 进出、业务 401 回 landing 等；未入库、非仓库自动化；未验项如实列在 [CHANGELOG.md](./CHANGELOG.md) `[0.2.1]` Verified）。上一轮（`[0.2.0]`）Headless Chrome 159 / 前端 Playwright 隔离副本证据仅作旧 UI 与未变更组件参考。
+- [ ] **阶段二：线上轻量化部署（`italk.junnianzheng.cc`）**：迁移至腾讯云 EdgeOne Makers（Python 3.10 Cloud Functions + PostgreSQL + SES + COS/Blob），接入 `ASR_API_KEY`（`stepaudio-2.5-asr`）开展种子用户 7 日留存验证。**用户系统当前仅为本地 SQLite + Cookie 实现；PostgreSQL/EdgeOne/SES/COS 迁移、`ITALK_ADMIN_EMAIL` 生产管理员开通、周报 LLM 纳入预算等均「待实施」**（见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) 第 15 节）。
 
 ---
 
@@ -51,8 +54,12 @@
 ### 配置与启动
 
 ```powershell
-# 1. 复制环境变量模板并填入密钥（.env 已忽略，切勿提交）
+# 1. 复制环境变量模板并填入模型密钥（.env 已忽略，切勿提交）
 Copy-Item .env.example .env
+#    .env.example 已包含本地 ITALK_* 默认值（ITALK_ENV=local、ALLOW_TEST_MODE=1、
+#    DEV_ECHO_OTP=1、LOCAL_ADMIN_BOOTSTRAP=1、ADMIN_TOKEN 占位、三组随机密钥占位等）；
+#    务必把 ITALK_SECRET_KEY / ITALK_GESTURE_PEPPER / ITALK_IP_HASH_SECRET 与
+#    ADMIN_TOKEN 改成自己的随机串（本地 ADMIN_TOKEN 实际值只放本机 .env，不要写进文档/提交）。
 
 # 2. 检查当前模型配置状态
 uv run --python 3.11 python model_selection.py
@@ -71,15 +78,34 @@ uv sync --python 3.11
 ```
 
 启动后在浏览器访问：
-- **用户版界面**：`http://127.0.0.1:8765`（体验完整移动端 3 分钟闭环：30s 热身 → 90s 实战 → 60s 切片反馈与微自省）
-- **测试模式**：`http://127.0.0.1:8765/test`（或 `/?test=1`，也可用 `$env:ITALK_TEST_MODE="1"` 默认开启，或在页面按 `Ctrl+Shift+T` / 连续点击「即席 iTALK」标题 5 次快速切换）
+- **用户版界面**：`http://127.0.0.1:8765` —— 未登录先显示 **landing**（仅品牌 +「登录」「注册」「游客」三个按钮；`?invite=` 深链直达注册）；登录后进入完整移动端 3 分钟闭环（30s 热身 → 90s 实战 → 60s 切片反馈与微自省）。
+- **管理台**：`http://127.0.0.1:8765/admin` —— 仅管理员会话可用（席位、审核、邀请码、报名开关、账号停用/启用、撤销会话、今日用量）。
+- **测试模式**：`http://127.0.0.1:8765/test`（或 `/?test=1`）—— **需先用有效账号登录**（本地可用 `ADMIN_JZ`）；登录后测试台以沙盒账号 `test-sandbox-user` 运行。也可用 `$env:ITALK_TEST_MODE="1"` 默认开启入口，或在页面按 `Ctrl+Shift+T` / 连续点击「即席 iTALK」标题 5 次快速切换。`ITALK_ENV=production` 时测试模式与本地 ADMIN_JZ 后门强制关闭。
+
+### 本地用户系统体验（ADMIN_JZ + ADMIN_TOKEN、邀请码、dev OTP、游客）
+
+1. **ADMIN_JZ 两步登录**：用 `.env.example` 的本地默认启动（`ITALK_ALLOW_TEST_MODE=1`、`ITALK_DEV_ECHO_OTP=1`、`ITALK_LOCAL_ADMIN_BOOTSTRAP=1`，并在本机 `.env` 设置 `ADMIN_TOKEN`）→ 打开首页 landing →「登录」→ 账号填 `ADMIN_JZ` → 画**固定 Z 字形手势**（依次连接 `1→2→3→5→7→8→9`）→ 进入「管理员验证」页 → 输入本机 `.env` 中的 `ADMIN_TOKEN` → 进入应用（「我的 → 账号」可「打开管理台」）。
+   - 没有“首次设置 ADMIN 手势”流程（旧接口已删除）；`ITALK_LOCAL_ADMIN_BOOTSTRAP=1` 启动时自动创建 `ADMIN_JZ`、把旧 `ADMIN` 就地迁移、并每次重写固定 Z 手势。
+   - 若 `.env` 未配置 `ADMIN_TOKEN`，正确手势也会提示二步验证未配置（`503 ADMIN_TOKEN_UNCONFIGURED`）。
+   - 本地辅助（在 `prototype-py/` 下）：`uv run python scripts/local_admin.py status`（查看 ADMIN_JZ 与 ADMIN_TOKEN 是否已配置，不打印值）、`seed`、`reset-gesture`（把 ADMIN_JZ 手势重写为固定 Z，**不是清空**）、`reset-guest`（清空游客记录与同 IP 频控以便重测游客）。
+2. **生成邀请码**：以 `ADMIN_JZ` 两步登录后进入 `/admin` →「邀请码」填写有效天数（1–365，留空永不过期）→「生成 / 轮换邀请码」→ 立即复制**只显示一次**的 `ITALK-…` 明文。默认新库关闭报名，轮换后自动开启；也可用「开放报名」开关控制。旧码在轮换后立即失效。
+3. **dev OTP 注册**：用另一个浏览器/隐身窗口打开首页（避免复用同一设备 Cookie）→ landing「注册」（或带 `?invite=` 的链接直达）→ 填邀请码 + 邮箱 →「发送验证码」→ 页面显示「开发模式验证码：XXXXXX」（`ITALK_DEV_ECHO_OTP=1` 且 `ITALK_ALLOW_TEST_MODE=1` 时才回显，生产不支持）→ 填验证码 → 连画两次一致的手势 → 提交。成功即登录；若与同 IP 24 小时内已有注册，会进入「名额审核中」，需管理员在 `/admin`「待审核队列」通过。
+4. **登录 / 找回手势**：landing「登录」→ 账号填注册邮箱（或 `ADMIN_JZ`）→ 画手势；**登录页无登录按钮，画完（≥4 点）即自动验证**。可选勾选「记住邮箱」（仅成功登录后记住邮箱，不记 `ADMIN_JZ`）。**第 1 次失败提示 `LOGIN_FAILED`，第 2 次失败锁定 60 秒（`LOGIN_LOCKED` + 倒计时，期间手势盘禁用）**，60 秒后可重画；旧“5 次/15 分钟”与 `GESTURE_LOCKED` 已废止。忘记手势 →「找回手势」：普通用户用注册邮箱收验证码重设，成功后旧会话全部失效并直接登录；**管理员账号不支持邮箱 OTP 重置**。
+5. **游客试玩**：landing 点「游客」直接进入（30 秒热身不录音 → 90 秒实战录音 → 本机内存完整回放）；结束可「注册」或「返回首页」（回 landing）；无 AI 评分/切片、音频不上传不保存、不占 20 席；同一设备仅一次（刷新即算已用；清 Cookie 可绕过，属已知边界），同 IP 每日默认 5 次。
+6. **快速验证接口**：`GET /api/auth/session`、`GET /api/trial/status`、`GET /api/guest/status`、`POST /api/auth/admin/verify-token` 等公开接口无需登录；`GET /api/bootstrap` 未登录返回 `401 AUTH_REQUIRED`；旧 `POST /api/auth/admin/first-gesture` 已删除（404）。完整 API、错误码、限额与验收清单见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md)；更细的 curl 示例见其第 14 节。
+
+> 本地运行时数据（SQLite、切片音频）位于 `prototype-py/data/`，已被 `.gitignore` 忽略；旧库会在启动时自动补建新表（含 `login_guards`）并保留既有 `profiles` / `practice_sessions` 数据，旧 `ADMIN` 账号会自动迁移为 `ADMIN_JZ`。
 
 ### 运行自动化验证
 
 ```powershell
 cd prototype-py
-uv run pytest -v -s tests/test_mvp_e2e.py
+uv run pytest                               # 全量回归（含用户系统 40 项与 live API 闭环；本轮 56 项）
+uv run pytest -v -s tests/test_mvp_e2e.py   # 仅既有 E2E（需模型密钥可用）
+uv run pytest -v tests/test_user_system.py  # 仅用户系统 / 游客 / 限流 / 管理 API（不依赖真实模型）
 ```
+
+> 若本机 `uv` 不可用，可用项目虚拟环境：`prototype-py/.venv/bin/python -m pytest tests -q`。`tests/conftest.py` 会为测试设置独立的 `ITALK_*`/`ADMIN_TOKEN` 基线与临时 SQLite，不污染本地数据与 `.env`。本轮 UX v1.1 结果：**56 passed, 0 failed, 1 warning**（QA `65.65s` / 独立复跑 `62.24s`；无 skip/xfail；pytest 中 60 秒锁到期用 SQL 置过期模拟）；**前端最终浏览器实测已完成**（真实 Chrome + 隔离副本：真实等待两次 60 秒锁定与解锁、ADMIN_TOKEN 二步、landing/记住邮箱/游客/会话过期等；未入库、非仓库自动化）。详见 [CHANGELOG.md](./CHANGELOG.md) 的 `[0.2.1]` `Verified`；上一轮 `[0.2.0]` 的浏览器证据仅作旧 UI / 未变更组件参考，未验项仍如实列出。
 
 ---
 
@@ -90,6 +116,7 @@ uv run pytest -v -s tests/test_mvp_e2e.py
 1. **同 PR / 同 Commit 同步**：功能或配置改动与对应文档更新在同一次提交中完成，不拖延到“以后补文档”。
 2. **变更触发矩阵**：
    - 改模型/环境变量/AI 管线/DSP/数据库 → 同步更新 [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)
+   - 改 `auth.py` 或用户/游客/名额/限额/并发预算逻辑 → 同步更新 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) 与 [iTALK_MVP_Tech_Architecture.md](./iTALK_MVP_Tech_Architecture.md)
    - 改 UI 样式令牌/页面结构/交互流程 → 同步更新 [design.md](./design.md)（重大改版同步更新 Figma）
    - 改训练模块/玩法规则/产品红线 → 同步更新 [iTALK_MVP.md](./iTALK_MVP.md) 与 [iTALK_Training_Methods_DB.md](./iTALK_Training_Methods_DB.md)
    - 任何可感知的新增、修复或验证里程碑 → 追加条目至 [CHANGELOG.md](./CHANGELOG.md)，并更新本文件“当前项目进度总览”

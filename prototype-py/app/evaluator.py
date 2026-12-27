@@ -1134,12 +1134,12 @@ async def evaluate_practice(
     imp_url: str | None = None
     try:
         audio_dsp.slice_audio_clip(wav_path, hi_s, hi_e, db.CLIPS_DIR / hi_filename)
-        hi_url = f"/clips/{hi_filename}"
+        hi_url = f"/api/clips/{hi_filename}"
     except Exception:
         hi_url = None
     try:
         audio_dsp.slice_audio_clip(wav_path, imp_s, imp_e, db.CLIPS_DIR / imp_filename)
-        imp_url = f"/clips/{imp_filename}"
+        imp_url = f"/api/clips/{imp_filename}"
     except Exception:
         imp_url = None
 

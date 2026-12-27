@@ -23,7 +23,10 @@ from . import audio_dsp, curriculum, db
 
 
 def is_test_mode_allowed() -> bool:
-    val = os.getenv("ITALK_ALLOW_TEST_MODE", "1").strip().lower()
+    # Hard fail-safe: never allow the test workbench when deployed as production.
+    if os.getenv("ITALK_ENV", "").strip().lower() == "production":
+        return False
+    val = os.getenv("ITALK_ALLOW_TEST_MODE", "0").strip().lower()
     return val not in ("0", "false", "no", "off")
 
 
@@ -180,7 +183,7 @@ def ensure_demo_clip(filename: str, *, duration_s: float = 2.6, f0_base: float =
         half = max(0.8, duration_s * 0.45)
         samples = _make_cadence_samples([(0.15, 0.15 + half), (0.35 + half, duration_s)], f0_base=f0_base)
         audio_dsp._write_wav16k(out_path, samples, audio_dsp.SAMPLE_RATE)
-    return f"/clips/{filename}"
+    return f"/api/clips/{filename}"
 
 
 def _insert_seeded_session(

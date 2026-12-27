@@ -23,8 +23,9 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=3.8" />
-  <link rel="stylesheet" href="/static/test-mode.css?v=3.8" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.9" />
+  <link rel="stylesheet" href="/static/test-mode.css?v=3.9" />
+  <link rel="stylesheet" href="/static/auth.css?v=3.9" />
 </head>
 <body>
   <div class="app-viewport">
@@ -97,7 +98,34 @@
     </button>
   </div>
 
-  <script src="/static/app.js?v=3.8"></script>
-  <script src="/static/test-mode.js?v=3.8"></script>
+  <!-- Auth gate (full-screen overlay): visible until /api/auth/session confirms an active login -->
+  <div id="auth-toast" class="auth-toast hidden" role="status" aria-live="polite"></div>
+  <div id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" aria-label="iTALK 登录与注册">
+    <div id="auth-gate-inner" class="auth-gate-inner">
+      <div class="auth-card auth-card-status" aria-busy="true">
+        <header class="auth-brand">
+          <div class="auth-brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12v0"/><path d="M9 8v8"/><path d="M13 5v14"/><path d="M17 9v6"/><path d="M21 12v0"/>
+            </svg>
+          </div>
+          <div class="auth-brand-copy">
+            <p class="auth-brand-name">即席 iTALK</p>
+          </div>
+        </header>
+        <div class="auth-loading" role="status" aria-live="polite">
+          <div class="spinner" aria-hidden="true"></div>
+          <p>正在确认登录状态…</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Guest trial (full-screen, independent of the app shell and auth gate) -->
+  <div id="guest-view" class="guest-view hidden" role="dialog" aria-modal="true" aria-label="游客试玩"></div>
+
+  <script src="/static/auth.js?v=3.9"></script>
+  <script src="/static/app.js?v=3.9"></script>
+  <script src="/static/test-mode.js?v=3.9"></script>
 </body>
 </html>

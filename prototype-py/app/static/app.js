@@ -41,6 +41,15 @@ const state = {
   selectedFocus: "",
   reflectionSaved: false,
   micError: null,
+
+  // User system v1 — auth/session & attempt runtime
+  account: null,
+  isAdmin: false,
+  attemptId: null,
+  attemptExpiresAt: null,
+  warmupPendingSubmit: null,
+  practicePendingSubmit: null,
+  retryTickId: null,
 };
 
 const $shell = document.getElementById("app-shell");
@@ -138,6 +147,8 @@ const ICONS = {
     '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 1.8"/>',
   eyeOff:
     '<path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 0 0 2.8 2.8"/><path d="M9.4 5.2A9.8 9.8 0 0 1 12 5c5.2 0 9 4.5 9.8 7-.3 1-1.1 2.4-2.3 3.7"/><path d="M6.2 6.2C4.2 7.7 2.8 9.8 2.2 12c.9 2.5 4.6 7 9.8 7 1.7 0 3.3-.4 4.7-1.1"/>',
+  logout:
+    '<path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M14 8l4 4-4 4"/><path d="M18 12H9"/>',
 };
 
 function icon(name, size = 18, cls = "") {
@@ -507,6 +518,11 @@ function showToast(msg, ms = 2600) {
   showToast._t = setTimeout(() => $toast.classList.add("hidden"), ms);
 }
 
+function hideToast() {
+  clearTimeout(showToast._t);
+  if ($toast) $toast.classList.add("hidden");
+}
+
 function escapeHtml(s) {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -545,6 +561,12 @@ function getScopedHeaders(extra = {}) {
   if (window.__iTALK_USER_ID__) {
     headers["X-iTALK-User-Id"] = window.__iTALK_USER_ID__;
   }
+  // Local Test Workbench only: lets its direct audio injection keep working
+  // without a practice attempt.  The server ignores this header unless
+  // ITALK_ALLOW_TEST_MODE=1 (never in production).
+  if (window.__iTALK_TEST_MODE_ACTIVE__) {
+    headers["X-iTALK-Test-Bypass"] = "1";
+  }
   return headers;
 }
 
@@ -559,9 +581,101 @@ function getScopedHeaders(extra = {}) {
   } catch {}
 })();
 
+function isAuthEndpoint(url) {
+  return String(url || "").startsWith("/api/auth/");
+}
+
+/** Parse FastAPI {detail, code} errors and keep Retry-After for countdowns/retries. */
+async function buildApiError(res) {
+  let raw = "";
+  try {
+    raw = await res.text();
+  } catch {}
+  let payload = null;
+  if (raw) {
+    try {
+      payload = JSON.parse(raw);
+    } catch {
+      payload = null;
+    }
+  }
+  let detail = `HTTP ${res.status}`;
+  let code = null;
+  if (payload && payload.detail !== undefined) {
+    detail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail);
+  } else if (raw) {
+    detail = raw.slice(0, 400);
+  }
+  if (payload && payload.code) code = String(payload.code);
+  const err = new Error(detail);
+  err.status = res.status;
+  err.code = code;
+  const retryAfter = res.headers.get("Retry-After");
+  if (retryAfter) {
+    const n = Number(retryAfter);
+    err.retryAfter = Number.isFinite(n) ? n : retryAfter;
+  }
+  return err;
+}
+
+/** Drop all in-app user state/UI when the session is gone (gate takes over). */
+function resetAppForAuthGate() {
+  abortActiveTimers();
+  try {
+    closePurchaseSheet();
+  } catch {}
+  try {
+    closeRewardModal();
+  } catch {}
+  try {
+    setAnalyzing(false);
+  } catch {}
+  clearRetryCountdown();
+  state.tab = "home";
+  state.view = "home";
+  state.bootstrap = null;
+  state.weekly = null;
+  state.activeCombo = null;
+  state.warmupResult = null;
+  state.feedbackData = null;
+  state.account = null;
+  state.isAdmin = false;
+  state.attemptId = null;
+  state.attemptExpiresAt = null;
+  state.warmupPendingSubmit = null;
+  state.practicePendingSubmit = null;
+  state.recording = false;
+  state.pausedForInterrupt = false;
+  state.elapsedSec = 0;
+  state.micError = null;
+  if ($root) $root.innerHTML = "";
+  if ($nav) $nav.classList.add("hidden");
+  if ($topBar) $topBar.innerHTML = "";
+  if ($shell) $shell.dataset.view = "home";
+  if ($overlay) $overlay.classList.add("hidden");
+  const wb = document.getElementById("test-workbench");
+  if (wb) wb.classList.add("hidden");
+  const fab = document.getElementById("test-drawer-fab");
+  if (fab) fab.classList.add("hidden");
+}
+
+async function expireAuthSession(err) {
+  resetAppForAuthGate();
+  try {
+    if (window.__iTALK_AUTH__ && typeof window.__iTALK_AUTH__.handleUnauthorized === "function") {
+      await window.__iTALK_AUTH__.handleUnauthorized();
+    }
+  } catch {}
+  if (err) err.isAuthExpired = true;
+}
+
 async function apiGet(url) {
   const res = await fetch(url, { headers: getScopedHeaders() });
-  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const err = await buildApiError(res);
+    if (res.status === 401 && !isAuthEndpoint(url)) await expireAuthSession(err);
+    throw err;
+  }
   return res.json();
 }
 
@@ -572,18 +686,8 @@ async function apiPostJson(url, data) {
     body: JSON.stringify(data),
   });
   if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const j = await res.json();
-      if (j && j.detail) detail = j.detail;
-    } catch {
-      try {
-        const txt = await res.text();
-        if (txt) detail = txt;
-      } catch {}
-    }
-    const err = new Error(detail);
-    err.status = res.status;
+    const err = await buildApiError(res);
+    if (res.status === 401 && !isAuthEndpoint(url)) await expireAuthSession(err);
     throw err;
   }
   return res.json();
@@ -596,12 +700,9 @@ async function apiPostForm(url, formData) {
     body: formData,
   });
   if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
-    try {
-      const j = await res.json();
-      if (j.detail) detail = j.detail;
-    } catch {}
-    throw new Error(detail);
+    const err = await buildApiError(res);
+    if (res.status === 401 && !isAuthEndpoint(url)) await expireAuthSession(err);
+    throw err;
   }
   return res.json();
 }
@@ -885,12 +986,116 @@ function abortActiveTimers() {
   clearInterval(state.timerId);
   clearInterval(state.flashTimerId);
   clearInterval(state.prepTimerId);
+  clearRetryCountdown();
   cancelAnimationFrame(state.rafId);
   if (state.recording) {
     stopMicCapture();
   }
   if (window.speechSynthesis) {
     window.speechSynthesis.cancel();
+  }
+}
+
+/* ==========================================================================
+   ATTEMPT-AWARE SUBMISSION HELPERS (429 keeps the WAV blob for retry)
+   ========================================================================== */
+
+function clearRetryCountdown() {
+  if (state.retryTickId) {
+    clearInterval(state.retryTickId);
+    state.retryTickId = null;
+  }
+}
+
+function isRetryableAnalyzeError(err) {
+  if (!err) return false;
+  if (!err.status) return true; // network failure
+  if (err.status === 429) return true;
+  if (err.status === 502 || err.status === 504) return true;
+  if (err.status === 503 && err.code !== "DAILY_BUDGET_EXHAUSTED") return true;
+  return false;
+}
+
+function makePendingSubmit(blobOrFile, filename, audioSec, err) {
+  const sec = Number(err && err.retryAfter);
+  const waitMs = Number.isFinite(sec) && sec > 0 ? Math.min(sec, 300) * 1000 : 0;
+  return {
+    blob: blobOrFile,
+    filename,
+    audioSec,
+    message: err && err.message ? err.message : "",
+    code: err && err.code ? err.code : null,
+    retryAfter: Number.isFinite(sec) ? sec : 0,
+    retryUntil: waitMs ? Date.now() + waitMs : 0,
+  };
+}
+
+function retryCardHtml(kind, info) {
+  const isWarmup = kind === "warmup";
+  const title = isWarmup ? "当前排队较多，你的热身录音已保留" : "当前排队较多，你的实战录音已保留";
+  const desc = isWarmup
+    ? "不用重新录音：点击下方按钮，会用同一份录音和本次练习凭证重试提交。"
+    : "本次 90 秒实战录音已保留；重试成功后仍会正常生成 AI 反馈与切片。";
+  const detail = info && info.message ? `服务端提示：${escapeHtml(info.message)}` : "";
+  return `
+    <section class="surface-card retry-card" role="status" aria-live="polite" aria-label="提交重试">
+      <div class="retry-card-head">${icon("alertTriangle", 17)} ${title}</div>
+      <p>${desc}</p>
+      ${detail ? `<p class="retry-detail">${detail}</p>` : ""}
+      <div class="retry-card-actions">
+        <button id="btn-${kind}-retry-submit" class="btn-primary" type="button">${icon("refresh", 17)} 重试提交本次录音</button>
+        <button id="btn-${kind}-retry-redo" class="btn-ghost" type="button">${
+          isWarmup ? "放弃本次录音，重新录制热身" : "放弃本次录音，重新录制实战"
+        }</button>
+      </div>
+      <p class="muted" style="margin:0;">已保留录音与本次练习凭证，无需重新开始练习。</p>
+    </section>`;
+}
+
+function bindRetryCard(kind) {
+  const info = kind === "warmup" ? state.warmupPendingSubmit : state.practicePendingSubmit;
+  if (!info) return;
+  const retryBtn = document.getElementById(`btn-${kind}-retry-submit`);
+  const redoBtn = document.getElementById(`btn-${kind}-retry-redo`);
+  clearRetryCountdown();
+  const applyCountdown = () => {
+    if (!retryBtn) return;
+    const left = Math.ceil(((info.retryUntil || 0) - Date.now()) / 1000);
+    if (left > 0) {
+      retryBtn.disabled = true;
+      retryBtn.innerHTML = `${icon("clock", 17)} 重试提交（${left} 秒后可重试）`;
+    } else {
+      retryBtn.disabled = false;
+      retryBtn.innerHTML = `${icon("refresh", 17)} 重试提交本次录音`;
+      clearRetryCountdown();
+    }
+  };
+  applyCountdown();
+  if (info.retryUntil && info.retryUntil > Date.now()) {
+    state.retryTickId = setInterval(applyCountdown, 250);
+  }
+  if (retryBtn) {
+    retryBtn.onclick = async () => {
+      if (retryBtn.disabled || !info.blob) return;
+      clearRetryCountdown();
+      if (kind === "warmup") {
+        await submitWarmupAudio(info.blob, info.filename || "warmup.wav", info.audioSec || 15);
+      } else {
+        await submitPracticeAudio(info.blob, info.filename || "practice.wav", info.audioSec || 30);
+      }
+    };
+  }
+  if (redoBtn) {
+    redoBtn.onclick = () => {
+      clearRetryCountdown();
+      if (kind === "warmup") {
+        state.warmupPendingSubmit = null;
+        renderWarmup();
+      } else {
+        state.practicePendingSubmit = null;
+        renderPractice();
+      }
+    };
   }
 }
 
@@ -1607,6 +1812,9 @@ function syncShellView(view) {
 async function switchTab(tab) {
   abortActiveTimers();
   closePurchaseSheet();
+  // Leaving a flow drops any queued 429 retry blobs (in-memory only).
+  state.warmupPendingSubmit = null;
+  state.practicePendingSubmit = null;
   state.tab = tab;
   state.view = tab;
   syncShellView(tab);
@@ -1847,6 +2055,15 @@ function renderHome() {
     startBtn.disabled = true;
     try {
       const startRes = await apiPostJson("/api/practice/start", {});
+      // Attempt token: must accompany both warmup and practice analyze uploads.
+      state.attemptId =
+        startRes.attempt_id ||
+        startRes.attemptId ||
+        (startRes.attempt && startRes.attempt.id) ||
+        null;
+      state.attemptExpiresAt = startRes.attempt_expires_at || startRes.attemptExpiresAt || null;
+      state.warmupPendingSubmit = null;
+      state.practicePendingSubmit = null;
       if (state.bootstrap) {
         state.bootstrap.profile = startRes.profile;
         state.bootstrap.shop_items = startRes.shop_items;
@@ -1855,15 +2072,26 @@ function renderHome() {
       emitAppEvent("practice:started", { result: startRes });
       state.activeCombo = { warmup: combo.warmup, practice: combo.practice };
       state.warmupResult = null;
+      state.feedbackData = null;
       openFlowView("warmup");
     } catch (e) {
       startBtn.disabled = false;
-      if (e.status === 409) {
+      if (e.status === 401 || e.isAuthExpired) return;
+      const detail = e.message || "";
+      const isEnergyError =
+        e.code === "ENERGY_INSUFFICIENT" || /能量/.test(detail) || (!e.code && e.status === 409 && /能量值不足/.test(detail));
+      if (e.status === 409 && isEnergyError) {
         await loadBootstrap().catch(() => {});
         renderHome();
         openItemPurchaseSheet("energy", { blockedReason: true });
       } else {
-        showToast(e.message || "无法开始练习，请重试");
+        // ATTEMPT_BUSY (人数较多), rate limits, or other conflicts: never open the energy sheet.
+        const wait = Number(e.retryAfter);
+        const msg =
+          Number.isFinite(wait) && wait > 0 && !/秒/.test(detail)
+            ? `${detail || "当前练习人数较多，请稍后再试"}（约 ${Math.ceil(wait)} 秒后可重试）`
+            : detail || "无法开始练习，请重试";
+        showToast(msg, e.status === 429 || e.status === 409 ? 4200 : 2600);
       }
     }
   };
@@ -1896,6 +2124,7 @@ function renderWarmup() {
   const w = state.activeCombo.warmup;
   const wMeta = modeUi(w.code, w.name);
   const res = state.warmupResult;
+  const pending = !res ? state.warmupPendingSubmit : null;
   state.cardIndex = 0;
   state.cardTimestampsMs = [];
   state.elapsedSec = 0;
@@ -1975,6 +2204,8 @@ function renderWarmup() {
         </button>
       </section>
     `
+        : pending
+          ? retryCardHtml("warmup", pending)
         : `
       ${renderMicPermissionCard()}
 
@@ -1994,6 +2225,11 @@ function renderWarmup() {
 
   if (res) {
     document.getElementById("btn-go-practice").onclick = () => openFlowView("practice");
+    return;
+  }
+
+  if (pending) {
+    bindRetryCard("warmup");
     return;
   }
 
@@ -2089,8 +2325,15 @@ async function finishWarmupRecording() {
 }
 
 async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
+  if (!state.activeCombo || !state.activeCombo.warmup) return;
   const w = state.activeCombo.warmup;
+  const existingPending = state.warmupPendingSubmit;
+  // Preserve the exact events captured when this recording finished (retries re-render the view).
+  const events = existingPending && existingPending.events
+    ? existingPending.events
+    : { card_timestamps_ms: (state.cardTimestampsMs || []).slice() };
   const estSec = estimateWaitSeconds("warmup", audioSec);
+  clearRetryCountdown();
   setAnalyzing(
     true,
     "正在生成热身反馈…",
@@ -2102,8 +2345,12 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
     fd.append("audio", blobOrFile, filename);
     fd.append("warmup_type", w.code);
     fd.append("payload_json", JSON.stringify(w));
-    fd.append("events_json", JSON.stringify({ card_timestamps_ms: state.cardTimestampsMs }));
+    fd.append("events_json", JSON.stringify(events));
+    if (state.attemptId) fd.append("attempt_id", state.attemptId);
     const res = await apiPostForm("/api/warmup/analyze", fd);
+    state.warmupPendingSubmit = null;
+    state.practicePendingSubmit = null;
+    hideToast();
     state.warmupResult = res;
     if (state.bootstrap) {
       if (res.profile) state.bootstrap.profile = res.profile;
@@ -2116,6 +2363,27 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
     showWarmupRewardModal(res);
   } catch (e) {
     setAnalyzing(false);
+    if (e.status === 401 || e.isAuthExpired) return;
+    if (isRetryableAnalyzeError(e)) {
+      // 429 / network hiccup: keep the recorded WAV alive in memory and reuse the same attempt.
+      const next = makePendingSubmit(blobOrFile, filename, audioSec, e);
+      next.events = events;
+      state.warmupPendingSubmit = next;
+      renderWarmup();
+      showToast("当前排队较多，已保留录音，点击重试", 3600);
+      return;
+    }
+    if (e.status === 409) {
+      // Attempt expired / already claimed / warmup required: tell the user and restart from home.
+      state.warmupPendingSubmit = null;
+      state.attemptId = null;
+      state.attemptExpiresAt = null;
+      showToast(e.message || "本次练习已失效，请重新开始", 4200);
+      await loadBootstrap().catch(() => {});
+      switchTab("home");
+      return;
+    }
+    state.warmupPendingSubmit = null;
     showToast(`热身分析失败：${e.message}`);
     renderWarmup();
   }
@@ -2128,6 +2396,7 @@ async function submitWarmupAudio(blobOrFile, filename, audioSec = 15) {
 function renderPractice() {
   const pr = state.activeCombo.practice;
   const pMeta = modeUi(pr.code, pr.name);
+  const pending = state.practicePendingSubmit;
   state.elapsedSec = 0;
   state.twistTriggered = false;
   state.twistEventMs = null;
@@ -2168,6 +2437,10 @@ function renderPractice() {
       </div>
     </section>
 
+    ${
+      pending
+        ? retryCardHtml("practice", pending)
+        : `
     ${renderMicPermissionCard()}
 
     <!-- Dynamic Intervention Banner (M10 / M19) -->
@@ -2198,10 +2471,16 @@ function renderPractice() {
       <button id="btn-p-primary" class="btn-primary" type="button">
         ${icon("mic", 18)} 开始 90 秒实战
       </button>
-    </div>
+    </div>`
+    }
   `;
 
   document.getElementById("btn-p-back").onclick = () => switchTab(state.tab);
+
+  if (pending) {
+    bindRetryCard("practice");
+    return;
+  }
 
   const toggleRecording = async () => {
     if (!state.recording) {
@@ -2368,8 +2647,27 @@ async function finishPracticeRecording() {
 }
 
 async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
+  if (!state.activeCombo || !state.activeCombo.practice) return;
   const pr = state.activeCombo.practice;
+  const existingPending = state.practicePendingSubmit;
+  // Capture events & warmup metrics once so a 429 retry sends exactly the same payload.
+  const events = existingPending && existingPending.events
+    ? existingPending.events
+    : { inject_at_ms: state.twistEventMs, interrupt_end_ms: state.interruptEndMs };
+  const warmupType =
+    existingPending && existingPending.warmupType !== undefined
+      ? existingPending.warmupType
+      : state.warmupResult
+        ? state.warmupResult.warmup_type
+        : null;
+  const warmupMetricsJson =
+    existingPending && existingPending.warmupMetricsJson !== undefined
+      ? existingPending.warmupMetricsJson
+      : state.warmupResult
+        ? JSON.stringify(state.warmupResult.metrics || {})
+        : null;
   const estSec = estimateWaitSeconds("practice", audioSec);
+  clearRetryCountdown();
   setAnalyzing(
     true,
     "正在为你整理表达反馈…",
@@ -2385,19 +2683,17 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
     fd.append("audio", blobOrFile, filename);
     fd.append("practice_type", pr.code);
     fd.append("payload_json", JSON.stringify(pr));
-    fd.append(
-      "events_json",
-      JSON.stringify({
-        inject_at_ms: state.twistEventMs,
-        interrupt_end_ms: state.interruptEndMs,
-      })
-    );
-    if (state.warmupResult) {
-      fd.append("warmup_type", state.warmupResult.warmup_type);
-      fd.append("warmup_metrics_json", JSON.stringify(state.warmupResult.metrics || {}));
+    fd.append("events_json", JSON.stringify(events));
+    if (state.attemptId) fd.append("attempt_id", state.attemptId);
+    if (warmupType && warmupMetricsJson !== null) {
+      fd.append("warmup_type", warmupType);
+      fd.append("warmup_metrics_json", warmupMetricsJson);
     }
 
     const res = await apiPostForm("/api/practice/analyze", fd);
+    state.practicePendingSubmit = null;
+    state.warmupPendingSubmit = null;
+    hideToast();
     state.feedbackData = res;
     state.lastPracticeAmethystReward = res.amethyst_reward || null;
     state.selectedGood = "";
@@ -2413,6 +2709,29 @@ async function submitPracticeAudio(blobOrFile, filename, audioSec = 30) {
     openFlowView("feedback");
   } catch (e) {
     setAnalyzing(false);
+    if (e.status === 401 || e.isAuthExpired) return;
+    if (isRetryableAnalyzeError(e)) {
+      // 429 / network hiccup: keep the recorded WAV and retry with the same attempt_id.
+      const next = makePendingSubmit(blobOrFile, filename, audioSec, e);
+      next.events = events;
+      next.warmupType = warmupType;
+      next.warmupMetricsJson = warmupMetricsJson;
+      state.practicePendingSubmit = next;
+      renderPractice();
+      showToast("当前排队较多，已保留录音，点击重试", 3600);
+      return;
+    }
+    if (e.status === 409) {
+      // Attempt expired / already claimed / warmup required: inform and allow a fresh start.
+      state.practicePendingSubmit = null;
+      state.attemptId = null;
+      state.attemptExpiresAt = null;
+      showToast(e.message || "本次练习已失效，请重新开始", 4200);
+      await loadBootstrap().catch(() => {});
+      switchTab("home");
+      return;
+    }
+    state.practicePendingSubmit = null;
     showToast(`分析失败：${e.message}`, 4000);
     renderPractice();
   }
@@ -3064,6 +3383,41 @@ function bindHorizontalScroll(rootEl) {
   });
 }
 
+function renderAccountSectionHtml() {
+  const account = state.account || {};
+  const email = account.email || "";
+  const username = account.username || "";
+  const isAdmin = !!(state.isAdmin || account.role === "admin");
+  const hasAuth = !!(window.__iTALK_AUTH__ && typeof window.__iTALK_AUTH__.logout === "function");
+  const displayEmail = email || (isAdmin ? "ADMIN_JZ" : "当前登录账号");
+  const initial = (displayEmail || "我").trim().charAt(0).toUpperCase() || "我";
+  const metaParts = [];
+  if (username && username !== email) metaParts.push(`用户名 ${username}`);
+  return `
+    <section class="account-section" aria-label="账号">
+      <h2 class="mine-section-title">账号</h2>
+      <div class="account-card">
+        <span class="account-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+        <div class="account-info">
+          <span class="account-email">${escapeHtml(displayEmail)}</span>
+          <span class="account-meta">
+            <span class="account-role-badge ${isAdmin ? "is-admin" : ""}">${isAdmin ? "管理员" : "试用成员"}</span>
+            ${metaParts.length ? `<span>${escapeHtml(metaParts.join(" · "))}</span>` : ""}
+          </span>
+        </div>
+        ${
+          isAdmin
+            ? `<a class="account-admin-link" href="/admin" target="_blank" rel="noopener noreferrer">打开管理台 ${icon("chevronRight", 14)}</a>`
+            : ""
+        }
+      </div>
+      <button id="btn-account-logout" class="btn-ghost account-logout" type="button" ${hasAuth ? "" : "disabled"}>
+        ${icon("logout", 17)} 退出登录
+      </button>
+      <p class="muted" style="margin:0;">退出后需要重新输入账号与手势；游客试玩记录与登录状态无关。</p>
+    </section>`;
+}
+
 function renderMine() {
   const b = state.bootstrap;
   if (!b) return;
@@ -3149,6 +3503,11 @@ function renderMine() {
           .join("")}
       </div>
     </section>
+
+    <hr class="section-divider" />
+
+    <!-- Account (User system v1): email / role / admin console / logout -->
+    ${renderAccountSectionHtml()}
 
     <hr class="section-divider" />
 
@@ -3255,6 +3614,31 @@ function renderMine() {
     };
   });
 
+  const logoutBtn = document.getElementById("btn-account-logout");
+  if (logoutBtn) {
+    logoutBtn.onclick = async () => {
+      const auth = window.__iTALK_AUTH__;
+      if (!auth || typeof auth.logout !== "function") {
+        showToast("退出登录暂不可用，请刷新页面后重试");
+        return;
+      }
+      if (logoutBtn.disabled) return;
+      const ok = window.confirm("确定要退出登录吗？退出后需要重新输入账号和手势。");
+      if (!ok) return;
+      logoutBtn.disabled = true;
+      logoutBtn.innerHTML = `${icon("refresh", 17)} 正在退出…`;
+      try {
+        await auth.logout();
+        resetAppForAuthGate();
+        window.scrollTo(0, 0);
+      } catch (e) {
+        logoutBtn.disabled = false;
+        logoutBtn.innerHTML = `${icon("logout", 17)} 退出登录`;
+        showToast(e.message || "退出登录失败，请重试");
+      }
+    };
+  }
+
   bindHorizontalScroll($root);
 }
 
@@ -3293,6 +3677,16 @@ window.__iTALK_APP__ = {
   setAppearancePref,
   resampleToTargetRate,
   encodeWav16BitMono,
+  startMicCapture,
+  stopMicCapture,
+  getMicErrorGuidance,
+  renderMicPermissionCard,
+  bindMicRetryButton,
+  icon,
+  formatMMSS,
+  escapeHtml,
+  modeUi,
+  resetAppForAuthGate,
   showToast,
   setTipHidden,
   apiGet,
@@ -3321,14 +3715,37 @@ function setupMidnightEnergyWatcher() {
   setInterval(checkDateRollover, 60000);
 }
 
-(async function init() {
-  syncThemeFromHost();
-  setupMidnightEnergyWatcher();
+async function bootAfterAuth() {
   try {
     await loadBootstrap();
+    state.lastKnownDate = toLocalDateIso(new Date());
     render();
     emitAppEvent("ready", { bootstrap: state.bootstrap });
   } catch (e) {
+    if (e && (e.status === 401 || e.isAuthExpired)) return; // gate is already taking over
     $root.innerHTML = `<div class="empty-state"><h3>服务暂未连接</h3><p>${escapeHtml(e.message)}</p></div>`;
   }
+}
+
+(async function init() {
+  syncThemeFromHost();
+  setupMidnightEnergyWatcher();
+
+  // Auth gate first: never hit /api/bootstrap or render app content without an active session.
+  const auth = window.__iTALK_AUTH__;
+  if (auth && typeof auth.ensureAuthenticated === "function") {
+    let gateResult = null;
+    try {
+      gateResult = await auth.ensureAuthenticated();
+    } catch {
+      gateResult = null;
+    }
+    // Pending review / logged-out states keep the gate visible and never enter the app.
+    if (!gateResult || gateResult.status !== "authenticated") return;
+    const session = gateResult.session || {};
+    state.account = session.account || null;
+    state.isAdmin = !!(session.is_admin || (session.account && session.account.role === "admin"));
+  }
+
+  await bootAfterAuth();
 })();

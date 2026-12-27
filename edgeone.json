@@ -2,6 +2,14 @@
   "buildCommand": "npm run build",
   "outputDirectory": "./dist",
   "overseasRegions": ["ap-singapore"],
+  "cloudFunctions": {
+    "python": {
+      "maxDuration": 120
+    },
+    "nodejs": {
+      "maxDuration": 30
+    }
+  },
   "rewrites": [
     {
       "source": "/admin",

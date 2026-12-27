@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
+import sys
 import tempfile
+import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -18,7 +22,19 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ai_clients, audio_dsp, auth, curriculum, db, evaluator, llm_guard, test_support
+from . import (
+    ai_clients,
+    audio_dsp,
+    auth,
+    curriculum,
+    db,
+    evaluator,
+    llm_guard,
+    mailer,
+    pg_client,
+    storage,
+    test_support,
+)
 from .errors import ApiError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -436,18 +452,7 @@ async def get_clip(filename: str, user_id: str = Depends(_require_active_user_id
     safe_name = Path(filename).name
     if safe_name != filename or not filename:
         raise HTTPException(status_code=404, detail="未找到音频切片。")
-    with db.get_conn() as conn:
-        owned = conn.execute(
-            "SELECT 1 FROM practice_sessions WHERE user_id = ? AND "
-            "(highlight_clip_url IN (?, ?) OR improve_clip_url IN (?, ?)) LIMIT 1",
-            (
-                user_id,
-                f"/api/clips/{safe_name}",
-                f"/clips/{safe_name}",
-                f"/api/clips/{safe_name}",
-                f"/clips/{safe_name}",
-            ),
-        ).fetchone()
+    owned = db.user_owns_clip(user_id, safe_name)
     if not owned and test_support.is_test_mode_allowed() and (
         safe_name.startswith("preview_") or safe_name.startswith("test_")
     ):
@@ -456,6 +461,15 @@ async def get_clip(filename: str, user_id: str = Depends(_require_active_user_id
         owned = True
     if not owned:
         raise HTTPException(status_code=404, detail="未找到音频切片。")
+    if storage.is_blob_storage():
+        data = storage.read_clip_bytes(safe_name)
+        if data is None:
+            raise HTTPException(status_code=404, detail="未找到音频切片。")
+        return Response(
+            content=data,
+            media_type="audio/wav",
+            headers={"Cache-Control": "private, no-store"},
+        )
     clip_path = db.CLIPS_DIR / safe_name
     if not clip_path.exists():
         raise HTTPException(status_code=404, detail="未找到音频切片。")
@@ -1005,3 +1019,107 @@ async def admin_account_revoke_sessions(
     account_id: str, _admin: dict[str, Any] = Depends(_require_admin)
 ):
     return auth.admin_revoke_sessions(account_id)
+
+
+@app.post("/api/admin/diagnostics")
+async def admin_diagnostics(request: Request):
+    """Phase 0 deployment probe gated by X-Admin-Token (never leaks secrets)."""
+    expected = auth._admin_token_value()
+    if not expected:
+        raise ApiError("管理员二步验证尚未配置。", 503, "ADMIN_TOKEN_UNCONFIGURED")
+    supplied = (request.headers.get("x-admin-token") or "").strip()
+    if not supplied or not hmac.compare_digest(expected, supplied):
+        raise ApiError("无权限访问诊断接口。", 403, "ADMIN_REQUIRED")
+
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+
+    import numpy as np
+
+    report: dict[str, Any] = {
+        "ok": True,
+        "runtime": {
+            "python": sys.version.split()[0],
+            "numpy": np.__version__,
+            "env": os.getenv("ITALK_ENV", ""),
+            "db_backend": "pg" if db.is_pg_backend() else "sqlite",
+            "clip_storage": "blob" if storage.is_blob_storage() else "local",
+            "admin_jz_bootstrap": auth._local_admin_bootstrap_enabled(),
+        },
+    }
+
+    if db.is_pg_backend():
+        t0 = time.monotonic()
+        try:
+            pg_status = pg_client.health_check()
+            pg_status["latency_ms"] = int((time.monotonic() - t0) * 1000)
+            report["pg"] = pg_status
+        except Exception as exc:
+            report["ok"] = False
+            report["pg"] = {"ok": False, "error": str(exc)[:180]}
+    else:
+        report["pg"] = {"ok": True, "mode": "sqlite_local"}
+
+    if storage.is_blob_storage():
+        t0 = time.monotonic()
+        probe_key = f"diag_{uuid.uuid4().hex[:10]}.wav"
+        probe_bytes = b"RIFF" + (36).to_bytes(4, "little") + b"WAVEfmt " + b"\x00" * 28
+        try:
+            storage.save_clip(probe_key, probe_bytes)
+            read_back = storage.read_clip_bytes(probe_key)
+            storage.delete_clip(probe_key)
+            matched = read_back == probe_bytes
+            report["blob"] = {
+                "ok": matched,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "roundtrip_bytes": len(read_back) if read_back is not None else 0,
+            }
+            if not matched:
+                report["ok"] = False
+        except Exception as exc:
+            report["ok"] = False
+            report["blob"] = {"ok": False, "error": str(exc)[:180]}
+    else:
+        report["blob"] = {"ok": True, "mode": "local_disk"}
+
+    model_status = ai_clients.get_model_status()
+    import httpx as _httpx
+
+    reachability: dict[str, Any] = {}
+    for label, base_url in (
+        ("omni", ai_clients.ms.omni.base_url),
+        ("text", ai_clients.ms.text.base_url),
+    ):
+        t0 = time.monotonic()
+        try:
+            with _httpx.Client(timeout=8.0) as client:
+                resp = client.get(base_url.rstrip("/"))
+            reachability[label] = {
+                "reachable": True,
+                "http_status": resp.status_code,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+            }
+        except Exception as exc:
+            reachability[label] = {"reachable": False, "error": str(exc)[:120]}
+    report["models"] = {
+        "asr_engine": model_status["asr"]["active_engine"],
+        "omni_model": model_status["omni"]["model"],
+        "text_model": model_status["text"]["model"],
+        "reachability": reachability,
+    }
+
+    mail_report: dict[str, Any] = {"transport": mailer.active_transport()}
+    test_email = str(body.get("test_email") or "").strip()
+    if test_email:
+        try:
+            mailer.send_verification_code(test_email, "000000", "signup")
+            mail_report["test_send"] = {"ok": True, "to": test_email}
+        except ApiError as exc:
+            report["ok"] = False
+            mail_report["test_send"] = {"ok": False, "code": exc.code, "detail": exc.detail}
+    report["mailer"] = mail_report
+    return report

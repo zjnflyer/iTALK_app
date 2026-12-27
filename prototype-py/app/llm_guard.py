@@ -92,6 +92,10 @@ def _begin_immediate(conn: sqlite3.Connection) -> None:
 
 def start_practice_attempt(user_id: str) -> dict[str, Any]:
     """Charge 5 energy + create the attempt atomically (or fail without charge)."""
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        return pg_llm_guard.start_practice_attempt(user_id)
     db.init_db()
     max_active = max(1, _env_int("ITALK_MAX_ACTIVE_ATTEMPTS", ACTIVE_ATTEMPT_CAP_DEFAULT))
     ttl = max(30, _env_int("ITALK_ATTEMPT_TTL_S", ATTEMPT_TTL_DEFAULT))
@@ -151,6 +155,11 @@ def start_practice_attempt(user_id: str) -> dict[str, Any]:
 
 def claim_attempt_step(attempt_id: str | None, user_id: str, kind: str) -> None:
     """Atomically mark a warmup/practice step as claimed; reject duplicates/expiry."""
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        pg_llm_guard.claim_attempt_step(attempt_id, user_id, kind)
+        return
     if kind not in ("warmup", "practice"):
         raise ValueError("invalid attempt kind")
     if not attempt_id:
@@ -179,6 +188,11 @@ def claim_attempt_step(attempt_id: str | None, user_id: str, kind: str) -> None:
 
 
 def mark_attempt_step_done(attempt_id: str | None, kind: str) -> None:
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        pg_llm_guard.mark_attempt_step_done(attempt_id, kind)
+        return
     if not attempt_id or kind not in ("warmup", "practice"):
         return
     col = "warmup_done_at" if kind == "warmup" else "practice_done_at"
@@ -191,6 +205,11 @@ def mark_attempt_step_done(attempt_id: str | None, kind: str) -> None:
 
 
 def release_attempt_claim(attempt_id: str | None, kind: str) -> None:
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        pg_llm_guard.release_attempt_claim(attempt_id, kind)
+        return
     if not attempt_id or kind not in ("warmup", "practice"):
         return
     col = "warmup_claimed_at" if kind == "warmup" else "practice_claimed_at"
@@ -213,6 +232,10 @@ def _ensure_slot_rows(conn: sqlite3.Connection, count: int) -> None:
 
 
 def _try_acquire_slot(holder_id: str) -> int | None:
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        return pg_llm_guard.try_acquire_slot(holder_id)
     capacity = max(1, _env_int("ITALK_LLM_CONCURRENCY", LLM_CONCURRENCY_DEFAULT))
     ttl = max(5, _env_int("ITALK_LLM_SLOT_TTL_S", SLOT_TTL_DEFAULT))
     now_s = _iso()
@@ -247,6 +270,11 @@ def _try_acquire_slot(holder_id: str) -> int | None:
 
 
 def release_llm_slot(slot_no: int | None, holder_id: str) -> None:
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        pg_llm_guard.release_llm_slot(slot_no, holder_id)
+        return
     if slot_no is None:
         return
     with db.get_conn() as conn:
@@ -279,6 +307,10 @@ async def wait_for_llm_slot(holder_id: str, *, max_wait_s: float | None = None) 
 
 def consume_daily_budget() -> bool:
     """Atomically consume one analysis unit; False when today's budget is spent."""
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        return pg_llm_guard.consume_daily_budget()
     limit = _env_int("ITALK_DAILY_ANALYSIS_BUDGET", DAILY_BUDGET_DEFAULT)
     if limit <= 0:
         return False
@@ -296,6 +328,11 @@ def consume_daily_budget() -> bool:
 
 
 def mark_analysis_completed() -> None:
+    if db.is_pg_backend():
+        from . import pg_llm_guard
+
+        pg_llm_guard.mark_analysis_completed()
+        return
     day = _today_shanghai()
     with db.get_conn() as conn:
         conn.execute("INSERT OR IGNORE INTO llm_usage_daily(day, updated_at) VALUES(?, ?)", (day, _iso()))

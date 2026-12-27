@@ -782,11 +782,18 @@ create table audit_events (
 | `ITALK_SESSION_TTL_DAYS` | `30`（最小 1） | 会话有效期与 Cookie `max_age` 天数 |
 | `ITALK_REVIEW_ON_SHARED_IP` | `1` | `1` 时同 IP 24h 第 2 个注册进入 `pending_review`；`0` 时仅记 `shared_ip` 标记不拦截 |
 | `ITALK_GUEST_MAX_PER_IP_DAY` | `5`（最小 1） | 每 IP 每日游客启动次数上限 |
-| `ITALK_SMTP_HOST` | 空 | 真实发信 SMTP 主机；与 `ITALK_MAIL_FROM` 同时配置才算可用（未配置且未开 dev echo → `MAIL_UNAVAILABLE`） |
+| `ITALK_SMTP_HOST` | 空 | SMTP 兜底主机（未配置 Resend 且与 `ITALK_MAIL_FROM` 同时配置时启用） |
 | `ITALK_SMTP_PORT` | `465` | `465` 走 SMTP SSL，其他端口尝试 STARTTLS |
 | `ITALK_SMTP_USER` | 空 | SMTP 用户名（可空） |
 | `ITALK_SMTP_PASSWORD` | 空 | SMTP 密码（可空） |
-| `ITALK_MAIL_FROM` | 空 | 发件人地址；与 `ITALK_SMTP_HOST` 同时配置才发信 |
+| `ITALK_MAIL_FROM` | 空 | 发件人地址（如 `iTALK <noreply@mail.italk.junnianzheng.cc>`）；与 `RESEND_API_KEY` 或 `ITALK_SMTP_HOST` 配合使用 |
+| `RESEND_API_KEY` | 空 | **线上推荐**：Resend REST API 密钥（`POST https://api.resend.com/emails`，需含 `User-Agent` 头）；优先级高于 SMTP，低于非生产 `dev_echo` |
+| `ITALK_DB_BACKEND` | 空（自动） | `sqlite` 强制本地 SQLite；`pg`/`postgres` 强制 EdgeOne PostgreSQL Data API；留空时检测到 `ITALK_PG_URL` + `ITALK_PG_SECRET_KEY` 自动切换 PG |
+| `ITALK_PG_URL` / `ITALK_PG_SECRET_KEY` | 空 | 由 EdgeOne Makers 绑定数据库（前缀 `ITALK_PG`）自动注入；`pg_client.py` 自动兼容末尾是否带 `/rest/v1` |
+| `ITALK_CLIP_STORAGE` | 空（自动） | `local` 存本地磁盘；`blob` 走 EdgeOne Blob 内部 Node 桥接（`cloud-functions/_internal/blob.js`）；留空时生产环境默认 `blob` |
+| `ITALK_BLOB_BRIDGE_SECRET` | 空 | Python ↔ Node Blob 内部桥接共享密钥（`X-Internal-Blob-Secret`）；不匹配返回 404 |
+| `ITALK_BLOB_BRIDGE_URL` | 空 | 可选，Blob 内部桥接基础地址；缺省回退至 `ITALK_PUBLIC_ORIGIN` |
+| `ITALK_ADMIN_JZ_BOOTSTRAP` | `0` | 生产 opt-in 启用 `ADMIN_JZ` 固定 Z 手势 bootstrap；`ITALK_ENV=production` 下**必须同时配置**长度 ≥ 16 且非 `change-me` 开头的强随机 `ADMIN_TOKEN` |
 | `ITALK_TEST_MODE` | `0` | 测试台前端默认入口（仅当测试模式被允许且非 production）；`.env.example` 已列（`ITALK_TEST_MODE=0`） |
 
 ### 13.2 模型并发与预算
@@ -904,17 +911,17 @@ curl -s -b /tmp/italk2.cookies -c /tmp/italk2.cookies -H 'Content-Type: applicat
 
 ---
 
-## 15. 后续阶段（待实施）：EdgeOne Makers + PostgreSQL + SES + COS/Blob
+## 15. 后续阶段（代码与 SQL 迁移已就绪，待控制台部署验证）：EdgeOne Makers + PostgreSQL + Resend + Blob
 
-> **本节全部为规划，当前未实现、未部署、未验证。** 当前可运行的只有本地 SQLite 原型；不存在可用的线上用户系统。
+> **当前状态（2026-12-27）**：已完成 PostgreSQL SQL 迁移（`migrations/001_init_pg.sql`、`002_rpc_functions.sql`）、Python HTTPS Data API 适配层（`pg_client.py` / `pg_db.py` / `pg_auth.py` / `pg_llm_guard.py`）、Resend REST API 邮件（`mailer.py`）、EdgeOne Blob 混合函数（`storage.py` + `cloud-functions/_internal/blob.js` + `cloud-functions/api/clips/[filename].js`）、Python 3.10 ASGI 入口（`cloud-functions/api/[[default]].py`）、静态构建脚本（`scripts/build_edgeone.mjs`）及 `POST /api/admin/diagnostics` 探针，**尚未在 EdgeOne 线上控制台完成创建、执行 SQL 与端到端部署验证**。
 
-| 能力 | 当前（本地原型） | 待实施目标 | 迁移要点 / 风险 |
+| 能力 | 当前（本地原型） | 目标（EdgeOne 线上，代码已就绪） | 迁移要点 / 风险 |
 | :--- | :--- | :--- | :--- |
-| 运行时 | 本地 FastAPI + Uvicorn（Python 3.11） | **EdgeOne Makers Cloud Functions（Python 3.10）** | 依赖需落在 128MB 包体；`uv` 环境改为云端依赖清单；函数超时与请求体（6MB）约束沿用架构文档第 4.2 节 |
-| 数据库 | SQLite（`prototype-py/data/italk.db`） | **PostgreSQL（Beta）** | 12 张新表语义 1:1 迁移（含 `login_guards`）；`BEGIN IMMEDIATE` → 事务 + 行锁/`SELECT ... FOR UPDATE SKIP LOCKED`/唯一约束/原子条件更新；`seat_no`、`email_canonical`、`signup_device_hash` 部分唯一索引、`rate_limits` 固定窗口、`login_guards` 2 次/60 秒需原子化；`init_db` 的 SQLite 语法（`INSERT OR IGNORE`、`BEGIN IMMEDIATE`）需替换；连接池与 Serverless 连接数需评估 |
-| 邮件 | 本地 dev echo + 可选 SMTP | **腾讯云 SES** | 把 `mailer.send_verification_code` 换成 SES 模板；域名/发件人验证；发送失败重试与限额；`ITALK_DEV_ECHO_OTP` 必须关闭 |
-| 音频切片 | 本地磁盘 `prototype-py/data/clips/` + `/api/clips/{file}` 鉴权 | **COS / EdgeOne Blob** | 上传/下载改签名 URL 或受控代理；仍须保证“仅本人可取”；本地目录清理任务省略、云端需生命周期 |
-| 管理员 | 本地 `ITALK_LOCAL_ADMIN_BOOTSTRAP=1` seed/迁移 `ADMIN_JZ`（固定 Z 手势）+ `ADMIN_TOKEN` 二步 | **`ITALK_ADMIN_EMAIL` 邮箱验证码开通管理员**（尚未实现） | 需实现管理员邀请/首位管理员初始化、防抢先绑定；`ADMIN_TOKEN` 进生产密钥管理并强制长随机值；生产必须保持本地后门关闭（当前 `ITALK_ENV=production` 已强制）；公开固定 Z 手势的安全实际依赖 token 强度与保管 |
+| 运行时 | 本地 FastAPI + Uvicorn（Python 3.11） | **EdgeOne Makers Cloud Functions（Python 3.10 ASGI + Node 函数）** | `cloud-functions/api/[[default]].py` + 根目录 `requirements.txt`（已避开 Python 3.11+ 特性）；超时需在控制台配至 120s |
+| 数据库 | SQLite（`prototype-py/data/italk.db`） | **EdgeOne Makers PostgreSQL（`ap-singapore`，HTTPS Data API + RPC + RLS）** | 18 张表全量映射并全开 RLS；16 个原子操作已封装为 `plpgsql` `SECURITY DEFINER` 函数；`ITALK_DB_BACKEND=pg` 自动切换；待 SQL Editor 执行与并发抢席实测 |
+| 邮件 | 本地 dev echo + SMTP | **Resend REST API（`mail.italk.junnianzheng.cc`）** | `POST https://api.resend.com/emails` + `User-Agent: iTALK/1.0`；生产强制关闭 `dev_echo`；免费额度 3,000 封/月、100 封/天 |
+| 音频切片 | 本地磁盘 `prototype-py/data/clips/` + `/api/clips/{file}` | **EdgeOne Blob（`@edgeone/pages-blob`）** | 写入经 `_internal/blob.js`（校验 `X-Internal-Blob-Secret`）；读取经 `api/clips/[filename].js`（`@edgeone/makers-pg` 鉴权后直出）；KV 不可用零影响 |
+| 管理员 | 本地 `ITALK_LOCAL_ADMIN_BOOTSTRAP=1` seed/迁移 `ADMIN_JZ` + `ADMIN_TOKEN` 二步 | **线上沿用 `ADMIN_JZ` 固定 Z + 强随机 `ADMIN_TOKEN`（`ITALK_ADMIN_JZ_BOOTSTRAP=1`）** | 生产继续强关 `ITALK_LOCAL_ADMIN_BOOTSTRAP`、测试模式、沙盒头与 dev OTP；仅在配置强随机 `ADMIN_TOKEN`（≥16 位非占位）且显式 `ITALK_ADMIN_JZ_BOOTSTRAP=1` 时生效 |
 | 会话与 CSRF | SQLite `auth_sessions` + Cookie；Origin 校验 | 同语义迁移 | 多实例会共享 PG；Cookie 域/`ITALK_PUBLIC_ORIGIN`/HTTPS 安全属性需配置；限流表在多实例下仍原子 |
 | 并发槽 | `llm_slots` 表 + 本地轮询 | 同语义迁移 | 云端多实例下用 PG 原子锁/租约；长模型调用需控制在函数超时内（后端已实现 100s `asyncio.wait_for` 超时；前端未用 `AbortController` 主动中止，按 504 后重试，**待补齐**） |
 | 日预算/每用户限流 | `llm_usage_daily` + `rate_limits` / `analysis-day` | 同语义迁移 | 时区固定 Asia/Shanghai；周报 LLM 调用**待补齐**纳入 slot/预算 |

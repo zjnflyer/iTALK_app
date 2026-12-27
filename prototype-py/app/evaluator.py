@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import ai_clients, audio_dsp, db
+from . import ai_clients, audio_dsp, db, storage
 
 # Filler word dictionary (Chinese + English spoken fillers)
 FILLER_PATTERNS: list[tuple[str, str]] = [
@@ -1126,20 +1126,22 @@ async def evaluate_practice(
         next_start_ms=imp_next_start,
     )
 
-    db.ensure_dirs()
     clip_uid = uuid.uuid4().hex[:10]
     hi_filename = f"hi_{clip_uid}.wav"
     imp_filename = f"imp_{clip_uid}.wav"
     hi_url: str | None = None
     imp_url: str | None = None
+    tmp_dir = wav_path.parent
     try:
-        audio_dsp.slice_audio_clip(wav_path, hi_s, hi_e, db.CLIPS_DIR / hi_filename)
-        hi_url = f"/api/clips/{hi_filename}"
+        tmp_hi = tmp_dir / hi_filename
+        audio_dsp.slice_audio_clip(wav_path, hi_s, hi_e, tmp_hi)
+        hi_url = storage.save_clip(hi_filename, tmp_hi.read_bytes())
     except Exception:
         hi_url = None
     try:
-        audio_dsp.slice_audio_clip(wav_path, imp_s, imp_e, db.CLIPS_DIR / imp_filename)
-        imp_url = f"/api/clips/{imp_filename}"
+        tmp_imp = tmp_dir / imp_filename
+        audio_dsp.slice_audio_clip(wav_path, imp_s, imp_e, tmp_imp)
+        imp_url = storage.save_clip(imp_filename, tmp_imp.read_bytes())
     except Exception:
         imp_url = None
 

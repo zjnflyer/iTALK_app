@@ -1,0 +1,311 @@
+"""Unit & integration tests for EdgeOne Makers migration components.
+
+All tests are hermetic: Resend, PostgreSQL Data API, and Blob bridge HTTP
+calls are intercepted via monkeypatched httpx clients/helpers.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app import auth, db, llm_guard, mailer, pg_auth, pg_client, pg_db, pg_llm_guard, storage
+from app.errors import ApiError
+from app.main import app
+
+
+# =========================================================================
+# 1. Resend REST API mailer
+# =========================================================================
+
+
+def test_resend_mailer_sends_expected_request_and_headers(monkeypatch):
+    monkeypatch.setenv("ITALK_ENV", "production")
+    monkeypatch.setenv("ITALK_DEV_ECHO_OTP", "1")  # Must be forced off in production
+    monkeypatch.setenv("ITALK_ALLOW_TEST_MODE", "1")
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key_123")
+    monkeypatch.setenv("ITALK_MAIL_FROM", "iTALK <noreply@mail.italk.junnianzheng.cc>")
+    monkeypatch.setenv("ITALK_SMTP_HOST", "smtp.ignored.example.com")
+
+    assert mailer.dev_echo_enabled() is False
+    assert mailer.active_transport() == "resend"
+
+    captured: dict[str, Any] = {}
+
+    def fake_post(url, *, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers or {}
+        captured["json"] = json or {}
+        captured["timeout"] = timeout
+        return httpx.Response(200, json={"id": "msg_abc"})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    mailer.send_verification_code("user@example.com", "482913", "signup")
+
+    assert captured["url"] == "https://api.resend.com/emails"
+    assert captured["headers"]["Authorization"] == "Bearer re_test_key_123"
+    assert captured["headers"]["Content-Type"] == "application/json"
+    assert captured["headers"].get("User-Agent") == "iTALK/1.0"
+    assert captured["json"]["from"] == "iTALK <noreply@mail.italk.junnianzheng.cc>"
+    assert captured["json"]["to"] == ["user@example.com"]
+    assert "482913" in captured["json"]["subject"]
+    assert "482913" in captured["json"]["text"]
+    assert "482913" in captured["json"]["html"]
+
+
+def test_resend_mailer_maps_http_error_without_leaking_secret(monkeypatch):
+    monkeypatch.setenv("ITALK_ENV", "production")
+    monkeypatch.setenv("RESEND_API_KEY", "re_super_secret")
+    monkeypatch.setenv("ITALK_MAIL_FROM", "iTALK <noreply@mail.italk.junnianzheng.cc>")
+
+    def fake_post(url, **kwargs):
+        return httpx.Response(429, json={"message": "Daily quota exceeded"})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    with pytest.raises(ApiError) as excinfo:
+        mailer.send_verification_code("user@example.com", "123456", "reset")
+    assert excinfo.value.status_code == 503
+    assert excinfo.value.code == "MAIL_SEND_FAILED"
+    assert "re_super_secret" not in excinfo.value.detail
+
+
+def test_mailer_unavailable_when_nothing_configured(monkeypatch):
+    monkeypatch.setenv("ITALK_ENV", "production")
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    monkeypatch.setenv("ITALK_SMTP_HOST", "")
+    monkeypatch.setenv("ITALK_MAIL_FROM", "")
+    assert mailer.active_transport() == "none"
+    with pytest.raises(ApiError) as excinfo:
+        mailer.send_verification_code("user@example.com", "123456", "signup")
+    assert excinfo.value.status_code == 503
+    assert excinfo.value.code == "MAIL_UNAVAILABLE"
+
+
+# =========================================================================
+# 2. pg_client URL normalization & headers
+# =========================================================================
+
+
+def test_pg_client_url_normalization():
+    assert pg_client.normalize_rest_url("https://demo.pg.edgeone.site") == "https://demo.pg.edgeone.site/rest/v1"
+    assert pg_client.normalize_rest_url("https://demo.pg.edgeone.site/") == "https://demo.pg.edgeone.site/rest/v1"
+    assert pg_client.normalize_rest_url("https://demo.pg.edgeone.site/rest/v1") == "https://demo.pg.edgeone.site/rest/v1"
+    assert pg_client.normalize_rest_url("https://demo.pg.edgeone.site/rest/v1/") == "https://demo.pg.edgeone.site/rest/v1"
+
+
+def test_pg_client_rpc_and_health_check(monkeypatch):
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_test_123")
+    calls: list[tuple[str, str, dict[str, str]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url), dict(request.headers)))
+        if request.url.path.endswith("/rpc/rpc_bump_rate_limit"):
+            return httpx.Response(200, json=3)
+        if request.url.path.endswith("/trial_config"):
+            return httpx.Response(200, json={"id": 1, "signup_open": 0})
+        if request.url.path.endswith("/trial_seats"):
+            return httpx.Response(200, json=[{"seat_no": 1}], headers={"Content-Range": "0-0/20"})
+        return httpx.Response(404)
+
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: orig_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    assert pg_client.rpc("rpc_bump_rate_limit", {"p_bucket": "b", "p_window_start": "w"}) == 3
+    status = pg_client.health_check()
+    assert status == {"ok": True, "trial_config_present": True, "seats_total": 20}
+    assert calls[0][1] == "https://demo.pg.edgeone.site/rest/v1/rpc/rpc_bump_rate_limit"
+    assert calls[0][2]["apikey"] == "sk_test_123"
+    assert calls[0][2]["authorization"] == "Bearer sk_test_123"
+
+
+# =========================================================================
+# 3. pg_auth / pg_llm_guard / pg_db backend delegation smoke tests
+# =========================================================================
+
+
+def test_pg_backend_flag_switch(monkeypatch):
+    monkeypatch.setenv("ITALK_DB_BACKEND", "sqlite")
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_x")
+    assert db.is_pg_backend() is False
+
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    assert db.is_pg_backend() is True
+
+
+def test_pg_auth_redeem_signup_error_mapping_and_login_guard(monkeypatch):
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_x")
+
+    monkeypatch.setattr(pg_auth, "bump_rate", lambda b, w: (1, 60))
+    monkeypatch.setattr(pg_client, "rpc", lambda fn, payload=None: {"ok": False, "code": "SEAT_FULL"})
+
+    with pytest.raises(ApiError) as excinfo:
+        auth.redeem_signup("a@example.com", "ITALK-abc", "123456", [1, 5, 9, 6], "ip", "dev")
+    assert excinfo.value.status_code == 409
+    assert excinfo.value.code == "SEAT_FULL"
+
+    monkeypatch.setattr(
+        pg_client,
+        "rpc",
+        lambda fn, payload=None: {
+            "locked": True,
+            "locked_until": auth.iso(auth.utc_now().replace(microsecond=0)),
+            "fail_count": 2,
+        }
+        if fn == "rpc_record_login_failure"
+        else None,
+    )
+    locked, retry = pg_auth._record_login_failure("acct:u1")
+    assert locked is True
+    assert retry >= 1
+
+
+def test_pg_llm_guard_attempt_and_slot_rpc(monkeypatch):
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_x")
+
+    monkeypatch.setattr(
+        pg_client,
+        "rpc",
+        lambda fn, payload=None: {"ok": False, "code": "ATTEMPT_BUSY"}
+        if fn == "rpc_start_practice_attempt"
+        else (1 if fn == "rpc_acquire_llm_slot" else True),
+    )
+    with pytest.raises(ApiError) as excinfo:
+        llm_guard.start_practice_attempt("u1")
+    assert excinfo.value.status_code == 409
+    assert excinfo.value.code == "ATTEMPT_BUSY"
+
+    assert pg_llm_guard.try_acquire_slot("holder-1") == 1
+    assert pg_llm_guard.consume_daily_budget() is True
+
+
+def test_pg_db_owns_clip_and_profile(monkeypatch):
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_x")
+
+    monkeypatch.setattr(pg_client, "select", lambda table, params=None, single=False: [{"id": "s1"}] if table == "practice_sessions" else None)
+    assert db.user_owns_clip("u1", "hi_abc.wav") is True
+
+    monkeypatch.setattr(pg_client, "select", lambda table, params=None, single=False: [])
+    assert db.user_owns_clip("u2", "hi_abc.wav") is False
+
+
+# =========================================================================
+# 4. Clip storage abstraction (local vs EdgeOne Blob bridge)
+# =========================================================================
+
+
+def test_storage_blob_bridge_roundtrip(monkeypatch):
+    monkeypatch.setenv("ITALK_CLIP_STORAGE", "blob")
+    monkeypatch.setenv("ITALK_PUBLIC_ORIGIN", "https://italk.junnianzheng.cc")
+    monkeypatch.setenv("ITALK_BLOB_BRIDGE_SECRET", "bridge-secret-xyz")
+
+    store: dict[str, bytes] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers.get("x-internal-blob-secret") == "bridge-secret-xyz"
+        key = request.url.params.get("key") or ""
+        if request.method == "PUT":
+            store[key] = request.content
+            return httpx.Response(200, json={"ok": True, "key": key})
+        if request.method == "GET":
+            if key not in store:
+                return httpx.Response(404)
+            return httpx.Response(200, content=store[key], headers={"Content-Type": "audio/wav"})
+        if request.method == "DELETE":
+            store.pop(key, None)
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(405)
+
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: orig_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    payload = b"RIFF" + b"\x00" * 40
+    url = storage.save_clip("hi_test.wav", payload)
+    assert url == "/api/clips/hi_test.wav"
+    assert storage.read_clip_bytes("hi_test.wav") == payload
+    storage.delete_clip("hi_test.wav")
+    assert storage.read_clip_bytes("hi_test.wav") is None
+
+
+# =========================================================================
+# 5. Production ADMIN_JZ bootstrap guards
+# =========================================================================
+
+
+def test_production_admin_jz_bootstrap_requires_opt_in_and_strong_token(monkeypatch):
+    monkeypatch.setenv("ITALK_ENV", "production")
+    monkeypatch.setenv("ITALK_LOCAL_ADMIN_BOOTSTRAP", "1")
+    monkeypatch.setenv("ITALK_ADMIN_JZ_BOOTSTRAP", "0")
+    monkeypatch.setenv("ADMIN_TOKEN", "strong-random-token-1234567890")
+    assert auth._local_admin_bootstrap_enabled() is False
+
+    # Opt-in enabled but weak / placeholder token -> still disabled
+    monkeypatch.setenv("ITALK_ADMIN_JZ_BOOTSTRAP", "1")
+    monkeypatch.setenv("ADMIN_TOKEN", "short")
+    assert auth._local_admin_bootstrap_enabled() is False
+    monkeypatch.setenv("ADMIN_TOKEN", "change-me-to-a-long-random-admin-token")
+    assert auth._local_admin_bootstrap_enabled() is False
+
+    # Opt-in + strong non-placeholder token -> enabled while test mode & dev echo stay blocked
+    monkeypatch.setenv("ADMIN_TOKEN", "prod_9f8e7d6c5b4a3210_random")
+    monkeypatch.setenv("ITALK_ALLOW_TEST_MODE", "1")
+    monkeypatch.setenv("ITALK_DEV_ECHO_OTP", "1")
+    assert auth._local_admin_bootstrap_enabled() is True
+    assert mailer.dev_echo_enabled() is False
+    assert auth.cookie_secure() is True
+
+
+# =========================================================================
+# 6. Phase 0 diagnostic endpoint
+# =========================================================================
+
+
+def test_admin_diagnostics_requires_valid_admin_token(isolated_db, monkeypatch):
+    monkeypatch.setenv("ADMIN_TOKEN", "diag-secret-token-12345678")
+    monkeypatch.setenv("ITALK_DB_BACKEND", "sqlite")
+    monkeypatch.setenv("ITALK_CLIP_STORAGE", "local")
+
+    orig_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kw: orig_client(
+            transport=httpx.MockTransport(lambda req: httpx.Response(200, json={"ok": True})),
+            **kw,
+        ),
+    )
+
+    with TestClient(app) as client:
+        no_hdr = client.post("/api/admin/diagnostics")
+        assert no_hdr.status_code == 403
+        assert no_hdr.json()["code"] == "ADMIN_REQUIRED"
+
+        bad_hdr = client.post("/api/admin/diagnostics", headers={"X-Admin-Token": "wrong"})
+        assert bad_hdr.status_code == 403
+
+        ok = client.post("/api/admin/diagnostics", headers={"X-Admin-Token": "diag-secret-token-12345678"})
+        assert ok.status_code == 200, ok.text
+        data = ok.json()
+        assert data["ok"] is True
+        assert data["runtime"]["db_backend"] == "sqlite"
+        assert data["runtime"]["clip_storage"] == "local"
+        assert "diag-secret-token-12345678" not in json.dumps(data)

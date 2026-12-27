@@ -9,3 +9,5 @@ venv/
 prototype-py/data/
 prototype-py/.venv/
 .pytest_cache/
+dist/
+node_modules/

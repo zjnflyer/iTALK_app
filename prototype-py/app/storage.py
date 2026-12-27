@@ -1,0 +1,131 @@
+"""Audio clip storage abstraction (local disk vs EdgeOne Pages Blob bridge).
+
+In Stage 1 local mode, adaptive ``.wav`` slices are saved under
+``prototype-py/data/clips/``. On EdgeOne Makers, Python Cloud Functions do
+not have a native Blob SDK, so slices are written to an internal Node Cloud
+Function (``/_internal/blob``) backed by ``@edgeone/pages-blob`` and served
+publicly by ``cloud-functions/api/clips/[filename].js`` after session +
+ownership verification.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import httpx
+
+from . import db
+
+BLOB_BRIDGE_SECRET_HEADER = "X-Internal-Blob-Secret"
+
+
+def is_blob_storage() -> bool:
+    mode = os.getenv("ITALK_CLIP_STORAGE", "").strip().lower()
+    if mode == "local":
+        return False
+    if mode == "blob":
+        return True
+    return os.getenv("ITALK_ENV", "").strip().lower() == "production"
+
+
+def _bridge_base() -> str:
+    return (
+        os.getenv("ITALK_BLOB_BRIDGE_URL")
+        or os.getenv("ITALK_PUBLIC_ORIGIN")
+        or ""
+    ).strip().rstrip("/")
+
+
+def _bridge_secret() -> str:
+    return os.getenv("ITALK_BLOB_BRIDGE_SECRET", "").strip()
+
+
+def _safe_key(filename: str) -> str:
+    safe = Path(filename).name
+    if not safe or safe != filename:
+        raise ValueError(f"Invalid clip filename: {filename!r}")
+    return safe
+
+
+def save_clip(filename: str, wav_bytes: bytes) -> str:
+    """Persist a WAV clip and return its authenticated API URL."""
+    key = _safe_key(filename)
+    if not is_blob_storage():
+        db.ensure_dirs()
+        (db.CLIPS_DIR / key).write_bytes(wav_bytes)
+        return f"/api/clips/{key}"
+
+    base = _bridge_base()
+    secret = _bridge_secret()
+    if not base or not secret:
+        raise RuntimeError("Blob storage bridge is not configured (ITALK_PUBLIC_ORIGIN / ITALK_BLOB_BRIDGE_SECRET)")
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.put(
+            f"{base}/_internal/blob",
+            params={"key": key},
+            content=wav_bytes,
+            headers={
+                BLOB_BRIDGE_SECRET_HEADER: secret,
+                "Content-Type": "audio/wav",
+            },
+        )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Blob bridge PUT failed (HTTP {resp.status_code}): {resp.text[:160]}")
+    return f"/api/clips/{key}"
+
+
+def read_clip_bytes(filename: str) -> bytes | None:
+    """Read raw WAV bytes from local disk or Blob bridge (fallback path)."""
+    key = _safe_key(filename)
+    if not is_blob_storage():
+        clip_path = db.CLIPS_DIR / key
+        if not clip_path.is_file():
+            return None
+        return clip_path.read_bytes()
+
+    base = _bridge_base()
+    secret = _bridge_secret()
+    if not base or not secret:
+        return None
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.get(
+            f"{base}/_internal/blob",
+            params={"key": key},
+            headers={BLOB_BRIDGE_SECRET_HEADER: secret},
+        )
+    if resp.status_code == 404:
+        return None
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Blob bridge GET failed (HTTP {resp.status_code}): {resp.text[:160]}")
+    return resp.content
+
+
+def delete_clip(filename: str) -> None:
+    """Best-effort deletion of a clip from local disk or Blob bridge."""
+    try:
+        key = _safe_key(filename)
+    except ValueError:
+        return
+    if not is_blob_storage():
+        clip_path = db.CLIPS_DIR / key
+        if clip_path.is_file():
+            try:
+                clip_path.unlink()
+            except OSError:
+                pass
+        return
+
+    base = _bridge_base()
+    secret = _bridge_secret()
+    if not base or not secret:
+        return
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            client.delete(
+                f"{base}/_internal/blob",
+                params={"key": key},
+                headers={BLOB_BRIDGE_SECRET_HEADER: secret},
+            )
+    except Exception:
+        pass

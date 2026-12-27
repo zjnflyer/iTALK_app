@@ -20,10 +20,14 @@ import pytest
 BASE_TEST_ENV = {
     # Deterministic local auth / test-mode switches
     "ITALK_ENV": "test",
+    "ITALK_DB_BACKEND": "sqlite",
+    "ITALK_CLIP_STORAGE": "local",
     "ITALK_ALLOW_TEST_MODE": "1",
     "ITALK_TEST_MODE": "0",
     "ITALK_DEV_ECHO_OTP": "1",
     "ITALK_LOCAL_ADMIN_BOOTSTRAP": "0",
+    "ITALK_ADMIN_JZ_BOOTSTRAP": "0",
+    "RESEND_API_KEY": "",
     # Local admin 2-step token: override .env's ADMIN_TOKEN and blank the
     # ITALK_* fallback so the real local secret can never leak into a test.
     "ADMIN_TOKEN": "qa-admin-token",

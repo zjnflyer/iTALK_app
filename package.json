@@ -1,0 +1,12 @@
+{
+  "name": "italk-edgeone",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build_edgeone.mjs"
+  },
+  "dependencies": {
+    "@edgeone/makers-pg": "latest",
+    "@edgeone/pages-blob": "latest"
+  }
+}

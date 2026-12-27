@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+### Added（Stage 2 · EdgeOne Makers 部署迁移代码与 SQL 就绪）
+- **PostgreSQL HTTPS Data API + 16 个原子 RPC + 全表 RLS（[migrations/001_init_pg.sql](./migrations/001_init_pg.sql)、[migrations/002_rpc_functions.sql](./migrations/002_rpc_functions.sql)、[pg_client.py](prototype-py/app/pg_client.py)、[pg_db.py](prototype-py/app/pg_db.py)、[pg_auth.py](prototype-py/app/pg_auth.py)、[pg_llm_guard.py](prototype-py/app/pg_llm_guard.py)）**：
+  - 完整 1:1 映射 18 张表（6 张业务表 + 12 张用户/配额表）与部分唯一索引 `idx_accounts_device_active`，全表启用 RLS 并拒绝 `anon`/`authenticated` 匿名读写，仅服务端 `ITALK_PG_SECRET_KEY`（`service_role`）可访问。
+  - 16 个 `plpgsql` `SECURITY DEFINER` 函数覆盖抢席注册（OTP 失败计数防回滚）、重置手势、2 次/60 秒登录守卫、固定窗口频控、扣能量建 `attempt`、step claim、`llm_slots` 抢占、Asia/Shanghai 日预算、道具购买、管理员审批/停用/启用、`ADMIN_JZ` 幂等 bootstrap 与耗时裁剪。
+  - `db.py` / `auth.py` / `llm_guard.py` 增加 `ITALK_DB_BACKEND` 自动切换（本地默认 SQLite 完全不变，无 `KV` 依赖）。
+- **Resend REST API 验证码邮件（[mailer.py](prototype-py/app/mailer.py)）**：
+  - 接入 `POST https://api.resend.com/emails`（携 `Authorization: Bearer` 与 `User-Agent: iTALK/1.0`，纯文本 + 简洁 HTML 双格式）；优先级为 `dev_echo`（仅非生产）→ Resend → SMTP 兜底；发信域名推荐 `mail.italk.junnianzheng.cc`。
+- **EdgeOne Blob 混合存储与 Node Functions（[storage.py](prototype-py/app/storage.py)、[evaluator.py](prototype-py/app/evaluator.py)、[cloud-functions/_internal/blob.js](./cloud-functions/_internal/blob.js)、[cloud-functions/api/clips/[filename].js](./cloud-functions/api/clips/[filename].js)）**：
+  - Python 裁剪 `.wav` 切片至 `/tmp` 后经内部桥接函数（校验 `X-Internal-Blob-Secret`）写入 `@edgeone/pages-blob`；`GET /api/clips/:filename` 由独立 Node 函数通过 `@edgeone/makers-pg` 校验会话与归属后直接流式返回 `audio/wav`。
+- **EdgeOne 部署骨架与 Phase 0 诊断接口（[edgeone.json](./edgeone.json)、[package.json](./package.json)、[requirements.txt](./requirements.txt)、[scripts/build_edgeone.mjs](./scripts/build_edgeone.mjs)、[cloud-functions/api/[[default]].py](./cloud-functions/api/[[default]].py)、[main.py](prototype-py/app/main.py)、[.env.example](./.env.example)、[.gitignore](./.gitignore)）**：
+  - 全球加速区（不含中国大陆）、`overseasRegions: ["ap-singapore"]`、`/admin` 路由重写与安全响应头；静态构建脚本将 `prototype-py/app/static/` 复制到 `dist/`（已加入 `.gitignore`）。
+  - 生产沿用 `ADMIN_JZ` 固定 Z 手势 + 强随机 `ADMIN_TOKEN` 二步（`ITALK_ADMIN_JZ_BOOTSTRAP=1` 且 `len(ADMIN_TOKEN) >= 16` 非占位才启用；`ITALK_ENV=production` 继续强关 `ITALK_LOCAL_ADMIN_BOOTSTRAP`、测试模式与 dev OTP 回显）。
+  - 新增 `POST /api/admin/diagnostics`（`X-Admin-Token` 鉴权）用于线上 Phase 0 探针检查运行时、PG 连通与席位、Blob 往返、模型端点可达性与 Resend 发信测试。
+  - **Verified**：
+    - `node --check` 通过（`blob.js`、`clips/[filename].js`、`build_edgeone.mjs`）；`node scripts/build_edgeone.mjs` 成功产出 `dist/`。
+    - `cd prototype-py && uv run pytest -v`：**`68 passed, 0 failed, 1 warning`（58.60s）**，含既有 56 项全量回归（含 2 项真实 OMNI/TEXT live 闭环）与新增 `test_edgeone_migration.py` 12 项。
+    - **待线上验证**：EdgeOne 控制台项目创建、子域名 `italk.junnianzheng.cc` 绑定、PostgreSQL SQL Editor 执行迁移、Resend DNS 验证与 `POST /api/admin/diagnostics` 实测。
+
 ### Changed（v3.7 登录与注册页面现代移动端 UI 优化）
 - **优化 landing、登录、注册、找回与管理员验证页面移动端布局与隐私细节（[auth.js](prototype-py/app/static/auth.js)、[auth.css](prototype-py/app/static/auth.css)、[admin.js](prototype-py/app/static/admin.js)、[app.js](prototype-py/app/static/app.js)、[index.html](prototype-py/app/static/index.html)、[admin.html](prototype-py/app/static/admin.html)、[design.md](./design.md)、[iTALK_User_System_Design.md](./iTALK_User_System_Design.md)）**：
   - **单行顶栏 + 右上角返回**：所有认证子页改用固定单行 `.auth-topbar`（左品牌标与名称，右对齐无边框「返回」按钮），长表单在 `.auth-card-body` 内独立滚动；找回手势返回登录页。

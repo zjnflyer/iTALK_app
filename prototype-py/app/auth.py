@@ -240,6 +240,10 @@ def _window(seconds: int) -> tuple[str, int]:
 
 
 def get_rate_count(bucket: str, window_seconds: int) -> tuple[int, int]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.get_rate_count(bucket, window_seconds)
     start, retry = _window(window_seconds)
     with db.get_conn() as conn:
         row = conn.execute(
@@ -251,6 +255,10 @@ def get_rate_count(bucket: str, window_seconds: int) -> tuple[int, int]:
 
 
 def bump_rate(bucket: str, window_seconds: int) -> tuple[int, int]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.bump_rate(bucket, window_seconds)
     start, retry = _window(window_seconds)
     with db.get_conn() as conn:
         row = conn.execute(
@@ -271,6 +279,11 @@ def bump_rate(bucket: str, window_seconds: int) -> tuple[int, int]:
 
 
 def clear_rate(bucket: str) -> None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.clear_rate(bucket)
+        return
     with db.get_conn() as conn:
         conn.execute("DELETE FROM rate_limits WHERE bucket = ?", (bucket,))
         conn.commit()
@@ -317,6 +330,11 @@ def _guest_available(conn: sqlite3.Connection, device_hash: str | None) -> bool:
 
 def expire_stale_pending() -> None:
     """Release pending-review holds that exceeded PENDING_REVIEW_TTL_HOURS."""
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.expire_stale_pending()
+        return
     cutoff = iso(utc_now() - timedelta(hours=PENDING_REVIEW_TTL_HOURS))
     with db.get_conn() as conn:
         rows = conn.execute(
@@ -342,6 +360,10 @@ def expire_stale_pending() -> None:
 
 
 def get_trial_status(device_hash: str | None = None) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.get_trial_status(device_hash)
     expire_stale_pending()
     with db.get_conn() as conn:
         cfg = _trial_config_row(conn)
@@ -436,11 +458,19 @@ def _fetch_account(conn: sqlite3.Connection, where: str, params: tuple[Any, ...]
 
 
 def get_account(account_id: str) -> dict[str, Any] | None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.get_account(account_id)
     with db.get_conn() as conn:
         return _fetch_account(conn, "a.id = ?", (account_id,))
 
 
 def find_account(identifier: str) -> dict[str, Any] | None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.find_account(identifier)
     ident = (identifier or "").strip()
     if not ident:
         return None
@@ -460,6 +490,10 @@ def find_account(identifier: str) -> dict[str, Any] | None:
 
 
 def issue_otp(email_canonical: str, purpose: str) -> str:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.issue_otp(email_canonical, purpose)
     code = f"{secrets.randbelow(1_000_000):06d}"
     now = utc_now()
     with db.get_conn() as conn:
@@ -534,6 +568,10 @@ def _validate_invite_conn(conn: sqlite3.Connection, invite_code: str) -> dict[st
 
 
 def request_signup_code(email: str, invite_code: str, ip_hash: str, device_hash: str) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.request_signup_code(email, invite_code, ip_hash, device_hash)
     clean_email, canon = canonicalize_email(email)
     db.init_db()
     with db.get_conn() as conn:
@@ -572,6 +610,10 @@ def redeem_signup(
     ua_hash: str = "",
 ) -> dict[str, Any]:
     """Atomically verify OTP, claim a seat, create the account & store the gesture."""
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.redeem_signup(email, invite_code, code, gesture, ip_hash, device_hash, ua_hash)
     clean_email, canon = canonicalize_email(email)
     gesture_hash, gesture_salt = make_gesture_credentials(gesture)
     now = utc_now()
@@ -677,6 +719,10 @@ def _login_guard_key(account: dict[str, Any] | None, identifier: str) -> str:
 
 def _login_guard_status(guard_key: str) -> tuple[bool, int]:
     """Return ``(locked, retry_after_seconds)`` for a login guard key."""
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth._login_guard_status(guard_key)
     now = utc_now()
     now_s = iso(now)
     with db.get_conn() as conn:
@@ -703,6 +749,10 @@ def _login_guard_status(guard_key: str) -> tuple[bool, int]:
 
 def _record_login_failure(guard_key: str) -> tuple[bool, int]:
     """Record one failed login try. Returns ``(locked, retry_after_seconds)``."""
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth._record_login_failure(guard_key)
     now = utc_now()
     now_s = iso(now)
     with db.get_conn() as conn:
@@ -741,6 +791,11 @@ def _record_login_failure(guard_key: str) -> tuple[bool, int]:
 
 
 def _clear_login_guard(guard_key: str) -> None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth._clear_login_guard(guard_key)
+        return
     with db.get_conn() as conn:
         conn.execute("DELETE FROM login_guards WHERE guard_key = ?", (guard_key,))
         conn.commit()
@@ -794,6 +849,7 @@ def login(identifier: str, gesture: Any, ip_hash: str) -> dict[str, Any]:
     admin_challenge: ...}`` and the caller must call ``verify_admin_token``.
     Wrong attempts (gesture OR admin token) share one 2-try / 60s guard.
     """
+    ensure_admin_jz_once()
     account = find_account(identifier)
     guard_key = _login_guard_key(account, identifier)
     locked, retry = _login_guard_status(guard_key)
@@ -823,9 +879,14 @@ def login(identifier: str, gesture: Any, ip_hash: str) -> dict[str, Any]:
         if not _admin_token_value():
             raise ApiError("管理员二步验证尚未配置。", 503, "ADMIN_TOKEN_UNCONFIGURED")
         challenge = _make_admin_challenge(account["id"])
-        with db.get_conn() as conn:
-            _audit(conn, account["id"], "admin_2fa_challenge", ip_hash, {})
-            conn.commit()
+        if db.is_pg_backend():
+            from . import pg_auth
+
+            pg_auth._audit(account["id"], "admin_2fa_challenge", ip_hash, {})
+        else:
+            with db.get_conn() as conn:
+                _audit(conn, account["id"], "admin_2fa_challenge", ip_hash, {})
+                conn.commit()
         return {
             "requires_admin_token": True,
             "admin_challenge": challenge,
@@ -833,9 +894,14 @@ def login(identifier: str, gesture: Any, ip_hash: str) -> dict[str, Any]:
         }
 
     _clear_login_guard(guard_key)
-    with db.get_conn() as conn:
-        conn.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (iso(), account["id"]))
-        conn.commit()
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.mark_last_login(account["id"])
+    else:
+        with db.get_conn() as conn:
+            conn.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (iso(), account["id"]))
+            conn.commit()
     refreshed = get_account(account["id"])
     return refreshed or account
 
@@ -860,19 +926,30 @@ def verify_admin_token(challenge: str, token: str, ip_hash: str) -> dict[str, An
 
     supplied = (token or "").strip()
     if not hmac.compare_digest(expected, supplied):
-        with db.get_conn() as conn:
-            _audit(conn, account["id"], "admin_token_fail", ip_hash, {})
-            conn.commit()
+        if db.is_pg_backend():
+            from . import pg_auth
+
+            pg_auth._audit(account["id"], "admin_token_fail", ip_hash, {})
+        else:
+            with db.get_conn() as conn:
+                _audit(conn, account["id"], "admin_token_fail", ip_hash, {})
+                conn.commit()
         locked, retry = _record_login_failure(guard_key)
         if locked:
             raise _login_locked_error(retry)
         raise ApiError("ADMIN_TOKEN 不正确。", 401, "ADMIN_TOKEN_INVALID")
 
     _clear_login_guard(guard_key)
-    with db.get_conn() as conn:
-        conn.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (iso(), account["id"]))
-        _audit(conn, account["id"], "admin_2fa_success", ip_hash, {})
-        conn.commit()
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.mark_last_login(account["id"])
+        pg_auth._audit(account["id"], "admin_2fa_success", ip_hash, {})
+    else:
+        with db.get_conn() as conn:
+            conn.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (iso(), account["id"]))
+            _audit(conn, account["id"], "admin_2fa_success", ip_hash, {})
+            conn.commit()
     refreshed = get_account(account["id"])
     assert refreshed is not None
     return refreshed
@@ -887,8 +964,13 @@ def request_login_code(email: str, ip_hash: str) -> dict[str, Any]:
     if count > 0:
         raise ApiError(f"验证码发送太频繁，请 {retry} 秒后再试。", 429, "RATE_LIMITED", retry_after=retry)
 
-    with db.get_conn() as conn:
-        account = _fetch_account(conn, "a.email_canonical = ?", (canon,))
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        account = pg_auth.find_account(canon)
+    else:
+        with db.get_conn() as conn:
+            account = _fetch_account(conn, "a.email_canonical = ?", (canon,))
     out: dict[str, Any] = {"ok": True, "resend_after_s": OTP_RESEND_COOLDOWN_S}
     if account is not None and account["status"] != "disabled" and account.get("role") != "admin":
         code = issue_otp(canon, "reset")
@@ -901,6 +983,10 @@ def request_login_code(email: str, ip_hash: str) -> dict[str, Any]:
 
 def reset_gesture_via_code(email: str, code: str, gesture: Any, ip_hash: str) -> dict[str, Any]:
     """Verify reset OTP → set a new gesture → revoke old sessions → return account."""
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.reset_gesture_via_code(email, code, gesture, ip_hash)
     _, canon = canonicalize_email(email)
     gesture_hash, gesture_salt = make_gesture_credentials(gesture)
     enforce_rate(f"reset-verify:ip:{ip_hash}", 15, 600, "验证码校验过于频繁，请稍后再试。")
@@ -946,6 +1032,10 @@ def reset_gesture_via_code(email: str, code: str, gesture: Any, ip_hash: str) ->
 
 
 def create_session(account_id: str, ip_hash: str = "") -> tuple[str, str]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.create_session(account_id, ip_hash)
     token = secrets.token_urlsafe(32)
     now = utc_now()
     ttl_days = max(1, _env_int("ITALK_SESSION_TTL_DAYS", 30))
@@ -961,6 +1051,10 @@ def create_session(account_id: str, ip_hash: str = "") -> tuple[str, str]:
 
 
 def get_session_account(token: str | None) -> dict[str, Any] | None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.get_session_account(token)
     if not token:
         return None
     now_s = iso()
@@ -981,6 +1075,11 @@ def get_session_account(token: str | None) -> dict[str, Any] | None:
 
 
 def touch_session(token: str | None) -> None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.touch_session(token)
+        return
     if not token:
         return
     with db.get_conn() as conn:
@@ -992,6 +1091,11 @@ def touch_session(token: str | None) -> None:
 
 
 def revoke_session(token: str | None) -> None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.revoke_session(token)
+        return
     if not token:
         return
     with db.get_conn() as conn:
@@ -1003,6 +1107,11 @@ def revoke_session(token: str | None) -> None:
 
 
 def revoke_all_sessions(account_id: str) -> None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.revoke_all_sessions(account_id)
+        return
     with db.get_conn() as conn:
         conn.execute(
             "UPDATE auth_sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL",
@@ -1017,12 +1126,20 @@ def revoke_all_sessions(account_id: str) -> None:
 
 
 def guest_status(device_hash: str | None) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.guest_status(device_hash)
     with db.get_conn() as conn:
         available = _guest_available(conn, device_hash)
     return {"available": available, "trial": get_trial_status(device_hash)}
 
 
 def start_guest(device_hash: str, ip_hash: str) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.start_guest(device_hash, ip_hash)
     if not device_hash:
         raise ApiError("缺少设备标识，请刷新页面后重试。", 400, "DEVICE_MISSING")
     max_per_ip = max(1, _env_int("ITALK_GUEST_MAX_PER_IP_DAY", 5))
@@ -1052,6 +1169,11 @@ def start_guest(device_hash: str, ip_hash: str) -> dict[str, Any]:
 
 
 def complete_guest(device_hash: str) -> None:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.complete_guest(device_hash)
+        return
     with db.get_conn() as conn:
         conn.execute(
             "UPDATE guest_trials SET completed_at = ? WHERE device_hash = ? AND completed_at IS NULL",
@@ -1065,20 +1187,50 @@ def complete_guest(device_hash: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+_admin_bootstrapped = False
+
+
+def _is_strong_admin_token(token: str) -> bool:
+    return bool(token) and len(token) >= 16 and not token.lower().startswith("change-me")
+
+
 def _local_admin_bootstrap_enabled() -> bool:
-    if os.getenv("ITALK_ENV", "").strip().lower() == "production":
-        return False
-    return _truthy("ITALK_LOCAL_ADMIN_BOOTSTRAP")
+    is_prod = os.getenv("ITALK_ENV", "").strip().lower() == "production"
+    if is_prod:
+        return _truthy("ITALK_ADMIN_JZ_BOOTSTRAP") and _is_strong_admin_token(_admin_token_value())
+    return _truthy("ITALK_LOCAL_ADMIN_BOOTSTRAP") or _truthy("ITALK_ADMIN_JZ_BOOTSTRAP")
+
+
+def ensure_admin_jz_once() -> None:
+    """Best-effort once-per-process bootstrap for serverless cold starts."""
+    global _admin_bootstrapped
+    if _admin_bootstrapped or not _local_admin_bootstrap_enabled():
+        return
+    try:
+        ensure_local_admin()
+        _admin_bootstrapped = True
+    except Exception:
+        # Leave flag false so the next request can retry if transient.
+        pass
 
 
 def ensure_local_admin() -> None:
-    """Seed/migrate the local-only ADMIN_JZ account with the fixed Z gesture.
+    """Seed/migrate the ADMIN_JZ account with the fixed Z gesture.
 
-    Old ``ADMIN`` rows from the previous iteration are migrated in place.
-    The gesture is intentionally fixed (1→2→3→5→7→8→9); it cannot be changed
-    from the UI. Admin login additionally requires the ADMIN_TOKEN 2-step.
+    In production (``ITALK_ENV=production``), ``ITALK_LOCAL_ADMIN_BOOTSTRAP`` is
+    ignored; opt-in requires ``ITALK_ADMIN_JZ_BOOTSTRAP=1`` plus a strong
+    non-placeholder ``ADMIN_TOKEN`` (>=16 chars).
     """
+    global _admin_bootstrapped
     if not _local_admin_bootstrap_enabled():
+        return
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        pg_auth.ensure_admin_jz(
+            is_production=(os.getenv("ITALK_ENV", "").strip().lower() == "production")
+        )
+        _admin_bootstrapped = True
         return
     db.init_db()
     z_hash, z_salt = make_gesture_credentials(ADMIN_Z_GESTURE)
@@ -1150,6 +1302,10 @@ def set_admin_first_gesture(gesture: Any, ip_hash: str) -> dict[str, Any]:
 
 
 def admin_overview() -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_overview()
     expire_stale_pending()
     with db.get_conn() as conn:
         cfg = _trial_config_row(conn)
@@ -1210,6 +1366,10 @@ def _usage_today() -> dict[str, Any]:
 
 
 def admin_rotate_invite(expires_in_days: int | None = None) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_rotate_invite(expires_in_days)
     code = generate_invite_code()
     now = utc_now()
     expires_at = iso(now + timedelta(days=int(expires_in_days))) if expires_in_days else None
@@ -1227,6 +1387,10 @@ def admin_update_settings(
     signup_open: bool | None = None,
     invite_expires_in_days: int | None = None,
 ) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_update_settings(signup_open, invite_expires_in_days)
     with db.get_conn() as conn:
         cfg = _trial_config_row(conn)
         updates: list[str] = []
@@ -1256,6 +1420,10 @@ def _release_seat(conn: sqlite3.Connection, account_id: str) -> None:
 
 
 def admin_approve_account(account_id: str) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_approve_account(account_id)
     with db.get_conn() as conn:
         row = _fetch_account(conn, "a.id = ?", (account_id,))
         if row is None:
@@ -1269,6 +1437,10 @@ def admin_approve_account(account_id: str) -> dict[str, Any]:
 
 
 def admin_reject_account(account_id: str) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_reject_account(account_id)
     with db.get_conn() as conn:
         row = _fetch_account(conn, "a.id = ?", (account_id,))
         if row is None:
@@ -1287,6 +1459,10 @@ def admin_reject_account(account_id: str) -> dict[str, Any]:
 
 
 def admin_disable_account(account_id: str) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_disable_account(account_id)
     with db.get_conn() as conn:
         row = _fetch_account(conn, "a.id = ?", (account_id,))
         if row is None:
@@ -1306,6 +1482,10 @@ def admin_disable_account(account_id: str) -> dict[str, Any]:
 
 
 def admin_enable_account(account_id: str) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_enable_account(account_id)
     with db.get_conn() as conn:
         row = _fetch_account(conn, "a.id = ?", (account_id,))
         if row is None:
@@ -1333,6 +1513,10 @@ def admin_enable_account(account_id: str) -> dict[str, Any]:
 
 
 def admin_revoke_sessions(account_id: str) -> dict[str, Any]:
+    if db.is_pg_backend():
+        from . import pg_auth
+
+        return pg_auth.admin_revoke_sessions(account_id)
     with db.get_conn() as conn:
         if _fetch_account(conn, "a.id = ?", (account_id,)) is None:
             raise ApiError("账号不存在。", 404, "ACCOUNT_NOT_FOUND")

@@ -8,7 +8,7 @@ import os
 import sqlite3
 import uuid
 from contextlib import contextmanager
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -77,7 +77,21 @@ def _ensure_profile(conn: sqlite3.Connection, user_id: str, today: date | None =
     )
 
 
+def is_pg_backend() -> bool:
+    """Return True when persistence should use EdgeOne Makers PostgreSQL Data API."""
+    mode = os.getenv("ITALK_DB_BACKEND", "").strip().lower()
+    if mode == "sqlite":
+        return False
+    if mode in ("pg", "postgres", "postgresql"):
+        return True
+    from . import pg_client
+
+    return pg_client.is_configured()
+
+
 def ensure_dirs() -> None:
+    if is_pg_backend():
+        return
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     CLIPS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -94,6 +108,8 @@ def get_conn() -> Iterator[sqlite3.Connection]:
 
 
 def init_db() -> None:
+    if is_pg_backend():
+        return
     with get_conn() as conn:
         conn.executescript(
             """
@@ -539,6 +555,10 @@ def get_profile(
     *,
     today: date | None = None,
 ) -> dict[str, Any]:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.get_profile(user_id, today=today)
     init_db()
     with get_conn() as conn:
         profile = _reconcile_daily_state(conn, user_id, today=today)
@@ -552,6 +572,10 @@ def update_user_settings(
     practice_language: str | None = None,
 ) -> dict[str, Any]:
     """Update persisted user preferences (currently practice_language: zh | random | en)."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.update_user_settings(user_id, practice_language=practice_language)
     init_db()
     if practice_language is not None:
         norm = str(practice_language).strip().lower()
@@ -608,6 +632,10 @@ def consume_practice_energy(
     today: date | None = None,
 ) -> dict[str, Any]:
     """Atomically deduct energy when the user clicks Start on a 3-minute practice."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.consume_practice_energy(user_id, cost=cost, today=today)
     init_db()
     with get_conn() as conn:
         p = _reconcile_daily_state(conn, user_id, today=today)
@@ -639,6 +667,10 @@ def purchase_item(
     today: date | None = None,
 ) -> dict[str, Any]:
     """Purchase energy (1:1) or streak shield (5 amethysts, max 2) using amethysts."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.purchase_item(item_key, quantity, user_id=user_id, today=today)
     init_db()
     qty = int(quantity)
     if qty < 1:
@@ -709,6 +741,17 @@ def tune_profile_economy(
     xp_delta: int | None = None,
 ) -> dict[str, Any]:
     """Sandbox helper for Test Mode to quickly inspect energy, amethyst, shield, and ability level-up states."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.tune_profile_economy(
+            user_id=user_id,
+            energy=energy,
+            amethysts=amethysts,
+            amethysts_delta=amethysts_delta,
+            streak_freeze_left=streak_freeze_left,
+            xp_delta=xp_delta,
+        )
     init_db()
     amethyst_reward: dict[str, Any] = {"amethyst_gained": 0, "ability_level_up": False}
     with get_conn() as conn:
@@ -763,6 +806,21 @@ def save_practice_session(
     warmup_metrics: dict[str, Any] | None = None,
     user_id: str = DEFAULT_USER_ID,
 ) -> dict[str, Any]:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.save_practice_session(
+            practice_type=practice_type,
+            prompt_payload=prompt_payload,
+            transcript_segments=transcript_segments,
+            acoustic_summary=acoustic_summary,
+            ai_feedback=ai_feedback,
+            highlight_clip_url=highlight_clip_url,
+            improve_clip_url=improve_clip_url,
+            warmup_type=warmup_type,
+            warmup_metrics=warmup_metrics,
+            user_id=user_id,
+        )
     session_id = str(uuid.uuid4())
     today = date.today()
     today_str = today.isoformat()
@@ -891,6 +949,10 @@ def save_reflection(
     user_id: str | None = None,
 ) -> dict[str, Any] | None:
     """Save the micro-reflection (optionally scoped to its owner via user_id)."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.save_reflection(session_id, reflection_good, reflection_next_focus, user_id=user_id)
     with get_conn() as conn:
         sql = """
             UPDATE practice_sessions
@@ -914,6 +976,10 @@ def save_reflection(
 
 def update_session_summary_title(session_id: str, summary_title: str) -> bool:
     """Persist an AI-summarized short title into a session's ai_feedback JSON."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.update_session_summary_title(session_id, summary_title)
     clean = (summary_title or "").strip()
     if not clean:
         return False
@@ -941,6 +1007,10 @@ def list_recent_sessions(
     limit: int = 14,
     user_id: str = DEFAULT_USER_ID,
 ) -> list[dict[str, Any]]:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.list_recent_sessions(limit=limit, user_id=user_id)
     with get_conn() as conn:
         rows = conn.execute(
             """
@@ -955,6 +1025,10 @@ def list_recent_sessions(
 
 
 def get_week_sessions(user_id: str = DEFAULT_USER_ID) -> tuple[str, list[dict[str, Any]]]:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.get_week_sessions(user_id=user_id)
     today = date.today()
     week_start = today - timedelta(days=today.weekday())
     week_start_str = week_start.isoformat()
@@ -971,6 +1045,10 @@ def get_week_sessions(user_id: str = DEFAULT_USER_ID) -> tuple[str, list[dict[st
 
 
 def get_cached_weekly_report(week_start: str, user_id: str = DEFAULT_USER_ID) -> dict[str, Any] | None:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.get_cached_weekly_report(week_start, user_id=user_id)
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM weekly_reports WHERE user_id = ? AND week_start = ?",
@@ -992,6 +1070,16 @@ def upsert_weekly_report(
     ai_weekly_advice: str,
     user_id: str = DEFAULT_USER_ID,
 ) -> dict[str, Any]:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.upsert_weekly_report(
+            week_start=week_start,
+            summary_metrics=summary_metrics,
+            highlight_compare=highlight_compare,
+            ai_weekly_advice=ai_weekly_advice,
+            user_id=user_id,
+        )
     report_id = str(uuid.uuid4())
     with get_conn() as conn:
         conn.execute(
@@ -1037,6 +1125,10 @@ def get_daily_combo_override(
     combo_date: str | None = None,
     user_id: str = DEFAULT_USER_ID,
 ) -> dict[str, Any] | None:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.get_daily_combo_override(combo_date, user_id=user_id)
     d_str = combo_date or date.today().isoformat()
     with get_conn() as conn:
         row = conn.execute(
@@ -1058,6 +1150,16 @@ def save_daily_combo_override(
     combo: dict[str, Any],
     user_id: str = DEFAULT_USER_ID,
 ) -> dict[str, Any]:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.save_daily_combo_override(
+            combo_date=combo_date,
+            warmup_code=warmup_code,
+            practice_code=practice_code,
+            combo=combo,
+            user_id=user_id,
+        )
     with get_conn() as conn:
         existing = conn.execute(
             "SELECT reroll_count FROM daily_combo_overrides WHERE user_id = ? AND combo_date = ?",
@@ -1098,6 +1200,17 @@ def set_daily_combo_override(
     user_id: str = DEFAULT_USER_ID,
 ) -> dict[str, Any]:
     """Explicitly set a daily combo override (used by Test Mode without burning reroll quota)."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.set_daily_combo_override(
+            combo_date=combo_date,
+            warmup_code=warmup_code,
+            practice_code=practice_code,
+            combo=combo,
+            reroll_count=reroll_count,
+            user_id=user_id,
+        )
     init_db()
     with get_conn() as conn:
         conn.execute(
@@ -1129,6 +1242,11 @@ def reset_daily_reroll(
     user_id: str = DEFAULT_USER_ID,
 ) -> None:
     """Clear today's daily combo override so the user can test daily reroll again."""
+    if is_pg_backend():
+        from . import pg_db
+
+        pg_db.reset_daily_reroll(combo_date, user_id=user_id)
+        return
     init_db()
     d_str = combo_date or date.today().isoformat()
     with get_conn() as conn:
@@ -1145,11 +1263,16 @@ def get_user_stats_summary(user_id: str = DEFAULT_USER_ID) -> dict[str, Any]:
     today_str = date.today().isoformat()
     override = get_daily_combo_override(today_str, user_id=user_id)
     reroll_remaining = max(0, 1 - int(override.get("reroll_count") or 0)) if override else 1
-    with get_conn() as conn:
-        total_sessions = conn.execute(
-            "SELECT COUNT(*) FROM practice_sessions WHERE user_id = ?",
-            (user_id,),
-        ).fetchone()[0]
+    if is_pg_backend():
+        from . import pg_db
+
+        total_sessions = pg_db.count_user_sessions(user_id)
+    else:
+        with get_conn() as conn:
+            total_sessions = conn.execute(
+                "SELECT COUNT(*) FROM practice_sessions WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()[0]
     achievements = list_achievements(user_id)
     unlocked_count = sum(1 for a in achievements if a.get("unlocked"))
     return {
@@ -1169,6 +1292,10 @@ def reset_local_data(
     clear_timings: bool | None = None,
 ) -> dict[str, Any]:
     """Clear practice sessions, weekly reports, overrides, achievements, clips, and reset XP/streak for user_id."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.reset_local_data(user_id=user_id, clear_timings=clear_timings)
     init_db()
     should_clear_timings = (user_id == DEFAULT_USER_ID) if clear_timings is None else bool(clear_timings)
     clip_names_to_remove: set[str] = set()
@@ -1696,6 +1823,10 @@ def record_twister_3rep_best(
     user_id: str = DEFAULT_USER_ID,
 ) -> float | None:
     """Persist fastest verified 3-rep >=99% M02 tongue-twister completion time (seconds)."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.record_twister_3rep_best(completion_s, user_id=user_id)
     val = round(float(completion_s), 2)
     if val <= 0:
         return None
@@ -1924,6 +2055,10 @@ def award_warmup_xp(
     user_id: str = DEFAULT_USER_ID,
 ) -> dict[str, Any]:
     """Grant immediate XP for completing a 30s warm-up."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.award_warmup_xp(warmup_type, score, user_id=user_id)
     gain = max(5, min(10, round(int(score) / 12)))
     is_composure = warmup_type.upper() == "M24"
     col = "xp_composure" if is_composure else "xp_agility"
@@ -1959,6 +2094,10 @@ def list_achievements(
     *,
     profile: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.list_achievements(user_id=user_id, profile=profile)
     init_db()
     prof = profile if profile is not None else get_profile(user_id)
     with get_conn() as conn:
@@ -1999,6 +2138,10 @@ def evaluate_and_unlock_achievements(
     user_id: str = DEFAULT_USER_ID,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Check all 28 tree milestones after a practice/warmup and persist newly unlocked achievements."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.evaluate_and_unlock_achievements(session_id=session_id, user_id=user_id)
     del session_id  # Evaluated holistically across all user sessions + current profile
     init_db()
     profile = get_profile(user_id)
@@ -2063,6 +2206,16 @@ def record_analysis_timing(
     audio_duration_s: float,
     total_ms: int,
 ) -> None:
+    if is_pg_backend():
+        from . import pg_db
+
+        pg_db.record_analysis_timing(
+            task_type=task_type,
+            asr_engine=asr_engine,
+            audio_duration_s=audio_duration_s,
+            total_ms=total_ms,
+        )
+        return
     if task_type not in ("warmup", "practice"):
         return
     if "fallback" in (asr_engine or "").lower():
@@ -2099,6 +2252,10 @@ def record_analysis_timing(
 
 def get_latency_model(active_engine: str | None = None) -> dict[str, Any]:
     """Return calibrated latency linear priors + EWMA scale factors per task_type."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.get_latency_model(active_engine=active_engine)
     norm_engine = normalize_asr_engine(active_engine)
     priors = _LATENCY_PRIORS[norm_engine]
     init_db()
@@ -2147,15 +2304,21 @@ def record_llm_usage(engine: str | None = None, usage: dict[str, Any] | None = N
     Called from ``ai_clients`` right after each model response.  Never raises:
     usage accounting must not break the user-facing evaluation pipeline.
     """
+    if is_pg_backend():
+        from . import pg_db
+
+        pg_db.record_llm_usage(engine=engine, usage=usage)
+        return
     try:
-        day = (datetime.utcnow() + timedelta(hours=8)).date().isoformat()
+        now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        day = (now + timedelta(hours=8)).date().isoformat()
         usage = usage if isinstance(usage, dict) else {}
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         completion_tokens = int(usage.get("completion_tokens") or 0)
         with get_conn() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO llm_usage_daily(day, updated_at) VALUES(?, ?)",
-                (day, datetime.utcnow().isoformat(timespec="seconds")),
+                (day, now.isoformat(timespec="seconds")),
             )
             conn.execute(
                 """
@@ -2169,10 +2332,31 @@ def record_llm_usage(engine: str | None = None, usage: dict[str, Any] | None = N
                 (
                     prompt_tokens,
                     completion_tokens,
-                    datetime.utcnow().isoformat(timespec="seconds"),
+                    now.isoformat(timespec="seconds"),
                     day,
                 ),
             )
             conn.commit()
     except Exception:
         return
+
+
+def user_owns_clip(user_id: str, safe_name: str) -> bool:
+    """Return True if ``safe_name`` belongs to a practice session owned by ``user_id``."""
+    if is_pg_backend():
+        from . import pg_db
+
+        return pg_db.user_owns_clip(user_id, safe_name)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM practice_sessions WHERE user_id = ? AND "
+            "(highlight_clip_url IN (?, ?) OR improve_clip_url IN (?, ?)) LIMIT 1",
+            (
+                user_id,
+                f"/api/clips/{safe_name}",
+                f"/clips/{safe_name}",
+                f"/api/clips/{safe_name}",
+                f"/clips/{safe_name}",
+            ),
+        ).fetchone()
+    return row is not None

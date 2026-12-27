@@ -52,9 +52,9 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **前端应用** | **Mobile-First Web PWA**（单页移动端原型，由本地 FastAPI 静态托管，支持 390px 移动视口与桌面手机预览框） | **React / Next.js + TypeScript + Tailwind CSS (PWA)** | **Turborepo Monorepo**：Web 轻量化版 + **Expo (React Native)** iOS/Android 原生壳 | 第一阶段零构建依赖快速验证 3 分钟完整交互；样式令牌统一沉淀于 `design.md`，平滑迁移至 React/RN |
 | **音频采集与 DSP** | 浏览器 `AudioWorklet`（`pcm-recorder-worklet.js`，含 `ScriptProcessor` 兜底）+ `OfflineAudioContext` 直录 **16kHz Mono WAV**；后端纯 Python `wave` + `numpy` 声学分析与帧精确 WAV 切片（**零 `ffmpeg` 依赖**） | 同左（完全复用，直接跑在 EdgeOne Makers Cloud Functions，无需额外系统二进制） | `expo-audio` / 原生 AudioEngine + 硬件回声消除（AEC） | 彻底消除浏览器容器差异（WebM/MP4）与云函数缺失 `ffmpeg` 的部署障碍，90s WAV 仅 `2.88MB`（远低于 `6MB` 上限） |
-| **后端服务** | **本地 Python 3.11 + FastAPI + Uvicorn**（`prototype-py/`，通过 `uv` 管理环境） | **腾讯云 EdgeOne Makers Cloud Functions（Python 3.10）**（或轻量容器 FastAPI） | 独立容器网关 / Serverless | 阶段一本地毫秒级调试 Prompt、DSP 与真实录音；API 契约完全 REST 化，零成本切换托管层 |
-| **数据持久化** | **本地 SQLite（`prototype-py/data/italk.db`）** + 本地切片文件目录（**当前唯一实现**） | **EdgeOne Makers PostgreSQL (Beta)** + COS / EdgeOne Blob（**待实施**；早期 Supabase 方案已被取代） | 同上 + CDN 加速 | 阶段一 SQLite 表结构按 PostgreSQL 语义设计（含用户系统 12 张新表），支持打卡连胜、三维雷达、微自省、周报与账号/席位/配额真落库 |
-| **用户系统与访问控制（v1）** | **本地 SQLite + Cookie 会话**：`auth.py`（账号/9 宫格手势/邮箱 OTP/20 席/游客/管理员）、`llm_guard.py`（attempt/并发槽/日预算/每用户上限）、`mailer.py`（dev echo + 可选 SMTP）；详见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) | 同语义迁移至 EdgeOne Makers PostgreSQL + 腾讯云 SES + 生产管理员开通（**待实施**） | 独立容器网关 / Serverless + 统一账号体系 | 本地可直接验证邀请制、游客与模型护栏；规则/表/API 以用户系统 SSOT 为准 |
+| **后端服务** | **本地 Python 3.11 + FastAPI + Uvicorn**（`prototype-py/`，通过 `uv` 管理环境） | **腾讯云 EdgeOne Makers Cloud Functions（Python 3.10 ASGI `[[default]].py` + Node Blob 函数）** | 独立容器网关 / Serverless | 阶段一本地毫秒级调试 Prompt、DSP 与真实录音；阶段二部署代码与 SQL 迁移已就绪，待控制台实测 |
+| **数据持久化** | **本地 SQLite（`prototype-py/data/italk.db`）** + 本地切片文件目录 | **EdgeOne Makers PostgreSQL（`ap-singapore`，HTTPS Data API + 16 个 `plpgsql` RPC + 全表 RLS）** + **EdgeOne Blob（`@edgeone/pages-blob`）** | 同上 + CDN 加速 | KV 不可用零影响；全部 18 张表 1:1 映射，音频切片走 Node Function 桥接与直出 |
+| **用户系统与访问控制（v1）** | **本地 SQLite + Cookie 会话**：`auth.py`、`llm_guard.py`、`mailer.py`（dev echo / Resend / SMTP）；详见 [iTALK_User_System_Design.md](./iTALK_User_System_Design.md) | **EdgeOne PostgreSQL + Resend REST API（`mail.italk.junnianzheng.cc`）+ 生产 `ADMIN_JZ`（`ITALK_ADMIN_JZ_BOOTSTRAP=1` + 强随机 `ADMIN_TOKEN`）** | 独立容器网关 / Serverless + 统一账号体系 | 本地与线上共用同一套 FastAPI 业务逻辑，存储与邮件自动切换 |
 | **语音识别 (ASR)** | `ASRAdapter`：优先 **`stepaudio-2.5-asr`**，当前自动直通 **`qwen3.8-omni-flash`** | **`stepaudio-2.5-asr`**（填入密钥即生效） | 同上（高并发可切私有化 `FunASR`） | 不因单一密钥缺位阻塞开发，同时保留专用 ASR 扩展位 |
 | **多模态音频诊断 (OMNI)** | **`qwen3.8-omni-flash`**（`OMNI_BASE_URL`） | **`qwen3.8-omni-flash`** | 同上 | 已实测可用，在阶段一即解锁原生听觉语气/真诚度评估能力 |
 | **文本评估 LLM (TEXT)** | **`deepseek-v4.1-flash`**（`TEXT_BASE_URL`） | **`deepseek-v4.1-flash`** | 同上 | 已实测可用，支持严格 JSON 输出，逻辑结构拆解锐利、成本低 |
@@ -95,7 +95,12 @@ iTALK_app/
 │   ├── tests/                    # 自动化测试（test_mvp_e2e.py 16 项 + test_user_system.py 40 项 + conftest/qa_helpers；v1.1 本轮共 56 项）
 │   └── data/                     # 运行时 SQLite 数据库与自适应 .wav 音频切片（已忽略不提交）
 ├── apps/                         # [阶段二预留] Next.js PWA / Expo RN
-└── migrations/                   # [阶段二预留] PostgreSQL（EdgeOne Makers Beta）迁移脚本；当前尚未创建
+├── migrations/                   # [阶段二] EdgeOne Makers PostgreSQL 迁移脚本（001_init_pg.sql + 002_rpc_functions.sql）
+├── cloud-functions/              # [阶段二] EdgeOne Functions（api/[[default]].py ASGI、api/clips/[filename].js Blob直出、_internal/blob.js 内部桥接）
+├── scripts/build_edgeone.mjs     # [阶段二] 静态构建脚本（复制 prototype-py/app/static -> dist/）
+├── edgeone.json                  # [阶段二] EdgeOne 部署配置（ap-singapore、rewrite /admin、安全响应头）
+├── package.json                  # [阶段二] Node Function 依赖（@edgeone/makers-pg、@edgeone/pages-blob）
+└── requirements.txt              # [阶段二] Python 3.10 云函数依赖清单
 ```
 
 ---
@@ -172,10 +177,10 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | **Cloud Functions** | 支持 Python 3.10 / Node 24；代码包 `≤ 128MB`；请求体 `≤ 6MB`；超时可配至 `120s` | ① 后端已彻底去 `ffmpeg`，仅依赖标准库 `wave` + `numpy`，轻松落在 `128MB` 包体配额内；<br>② 浏览器直录 16kHz Mono WAV（30s ≈ `960KB`、90s ≈ `2.88MB`），天然满足 `≤ 6MB` 请求体上限；<br>③ 路由函数配置合理超时以覆盖多模态评估链路 |
 | **Edge Functions** | JS 运行时；代码包 `≤ 5MB`；CPU `≤ 200ms` | 可用于轻量鉴权、限流与同项目 Blob 预签名上传/读取桥接 |
-| **自定义域名与地域** | 免费自动 SSL（浏览器麦克风强依赖 HTTPS） | 绑定子域名 `italk.junnianzheng.cc`；后端直连 `openclaw.sany.com.cn` / `api.stepfun.com` 均为国内可访问端点 |
-| **PostgreSQL (Beta) & Blob** | PostgreSQL 托管关系表；Blob 默认可用（单对象 `≤ 25MB`、总量 `1GB`，当前仅提供 Node SDK `@edgeone/pages-blob`） | 结构化业务表（原有 6 表 + 用户系统 12 表，含 `login_guards`）接入 EdgeOne Makers PostgreSQL；自适应 `.wav` 切片（~`120~450KB`/段）可通过同项目轻量 Node Function 接入 `@edgeone/pages-blob` 或 COS 存储；切片访问须保持“仅本人可取”（签名 URL 或受控代理） |
-| **用户系统迁移（待实施）** | 当前仅本地 SQLite + 本地进程内 `BEGIN IMMEDIATE` / `asyncio.wait_for` | 全量迁移 `accounts`、`trial_seats`、`trial_config`、`email_otps`、`auth_sessions`、`rate_limits`、**`login_guards`**、`practice_attempts`、`llm_slots`、`llm_usage_daily`、`guest_trials`、`audit_events`；用 PostgreSQL 事务 + 行锁/唯一约束/原子条件更新替代 SQLite 事务；多实例下并发槽、固定窗口频控与登录守卫需原子化；`admin_challenge` 无状态（HMAC + 5 分钟 TTL），`ADMIN_TOKEN` 走生产密钥管理；详见 SSOT 第 15 节 |
-| **邮件与生产管理员（待实施）** | `mailer.py`：本地 dev echo + 可选 SMTP；本地管理员为 `ADMIN_JZ` + `ADMIN_TOKEN`；无生产管理员开通 | 接入腾讯云 SES（模板、发件域名验证、失败重试）；实现 `ITALK_ADMIN_EMAIL` 邮箱验证码开通管理员；生产强制 `ITALK_ENV=production` 关闭 dev echo、测试模式、本地 ADMIN_JZ seed 并强制 Secure Cookie（代码已就绪），`ADMIN_TOKEN` 使用生产长随机值 |
+| **自定义域名与地域** | 免费自动 SSL（浏览器麦克风强依赖 HTTPS）；全球可用区（不含中国大陆，无 ICP 备案） | 绑定子域名 `italk.junnianzheng.cc`；PostgreSQL 与海外函数区域统一选 `ap-singapore` |
+| **PostgreSQL & Blob** | PostgreSQL 无 `postgres://` 直连串，仅提供 PostgREST 兼容 HTTPS Data API（免费版 100 MB）；Blob 仅提供 Node SDK `@edgeone/pages-blob`（单对象 ≤ 25 MB、总量 1 GB） | 新增 `pg_client.py` / `pg_db.py` / `pg_auth.py` / `pg_llm_guard.py` 与 `migrations/001_init_pg.sql` + `002_rpc_functions.sql`（18 表全开 RLS + 16 个原子 RPC）；新增 `storage.py` + `cloud-functions/_internal/blob.js`（写入桥接）+ `cloud-functions/api/clips/[filename].js`（鉴权直出）；KV 不可用零影响 |
+| **用户系统迁移（代码就绪）** | 全量 12 张用户/配额表（含 `login_guards`）+ `POST /api/admin/diagnostics` 探针 | `ITALK_DB_BACKEND=pg` 自动走 PostgREST HTTPS Data API + `plpgsql` 原子 RPC（`FOR UPDATE SKIP LOCKED` 抢席/抢槽、固定窗口频控、2 次/60 秒登录锁、OTP 原子计数防回滚）；本地未配置时仍默认 SQLite |
+| **邮件与生产管理员（代码就绪）** | `mailer.py` 接入 **Resend REST API**（`POST https://api.resend.com/emails`，强制带 `User-Agent`）；生产沿用 `ADMIN_JZ` 固定 Z + `ADMIN_TOKEN` 二步 | 邮件优先级：`dev_echo`（非生产）→ Resend（`RESEND_API_KEY` + `ITALK_MAIL_FROM`）→ SMTP 兜底；发信域推荐 `mail.italk.junnianzheng.cc`。`ITALK_ENV=production` 继续强关 `ITALK_LOCAL_ADMIN_BOOTSTRAP` / `/test` / `dev_code`，需显式 `ITALK_ADMIN_JZ_BOOTSTRAP=1` + 强随机 `ADMIN_TOKEN`（≥16 位非占位）方启用 `ADMIN_JZ` |
 
 ---
 

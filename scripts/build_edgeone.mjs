@@ -3,13 +3,15 @@
  *
  * 1. Copies the single-source-of-truth frontend from `prototype-py/app/static/`
  *    into `./dist/` so EdgeOne CDN serves HTML/CSS/JS/SVG with zero cold start.
- * 2. Packages `model_selection.py` and `prototype-py/app/*.py` into
- *    `cloud-functions/api/_italk_bundle.zip` (STORE mode, zero dependencies) so
- *    Python Cloud Functions can import `app.*` via built-in `zipimport` even if
- *    EdgeOne isolates `./cloud-functions/` from the rest of the repo.
+ * 2. Packages `model_selection.py` and `prototype-py/app/*.py` into a
+ *    DEFLATE-compressed base64 data module
+ *    `cloud-functions/api/_italk_bundle_data.py` (pure string constant, no web
+ *    framework imports) so EdgeOne's Python bundler always ships the backend
+ *    code alongside `[[default]].py` even if `../prototype-py/` is excluded.
  */
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -29,7 +31,7 @@ fs.copyFileSync(path.join(srcStatic, "index.html"), path.join(distDir, "index.ht
 fs.copyFileSync(path.join(srcStatic, "admin.html"), path.join(distDir, "admin.html"));
 fs.copyFileSync(path.join(srcStatic, "admin.html"), path.join(distAdminDir, "index.html"));
 
-// 2. Pure-Node CRC32 + STORE-mode ZIP writer for Python backend bundle
+// 2. Pure-Node CRC32 + DEFLATE ZIP writer
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
   let c = n;
@@ -47,7 +49,7 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function buildStoreZip(entries) {
+function buildDeflateZip(entries) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -55,18 +57,21 @@ function buildStoreZip(entries) {
   for (const { name, data } of entries) {
     const nameBuf = Buffer.from(name, "utf8");
     const sum = crc32(data);
-    const size = data.length;
+    const compressed = zlib.deflateRawSync(data, { level: 9 });
+    const useDeflate = compressed.length < data.length;
+    const body = useDeflate ? compressed : data;
+    const method = useDeflate ? 8 : 0;
 
     const lfh = Buffer.alloc(30 + nameBuf.length);
     lfh.writeUInt32LE(0x04034b50, 0);
     lfh.writeUInt16LE(20, 4); // version needed
     lfh.writeUInt16LE(0, 6); // flags
-    lfh.writeUInt16LE(0, 8); // method: STORE
+    lfh.writeUInt16LE(method, 8);
     lfh.writeUInt16LE(0, 10); // mod time
     lfh.writeUInt16LE(0, 12); // mod date
     lfh.writeUInt32LE(sum, 14);
-    lfh.writeUInt32LE(size, 18);
-    lfh.writeUInt32LE(size, 22);
+    lfh.writeUInt32LE(body.length, 18);
+    lfh.writeUInt32LE(data.length, 22);
     lfh.writeUInt16LE(nameBuf.length, 26);
     lfh.writeUInt16LE(0, 28);
     nameBuf.copy(lfh, 30);
@@ -76,12 +81,12 @@ function buildStoreZip(entries) {
     cdh.writeUInt16LE(20, 4);
     cdh.writeUInt16LE(20, 6);
     cdh.writeUInt16LE(0, 8);
-    cdh.writeUInt16LE(0, 10);
+    cdh.writeUInt16LE(method, 10);
     cdh.writeUInt16LE(0, 12);
     cdh.writeUInt16LE(0, 14);
     cdh.writeUInt32LE(sum, 16);
-    cdh.writeUInt32LE(size, 20);
-    cdh.writeUInt32LE(size, 24);
+    cdh.writeUInt32LE(body.length, 20);
+    cdh.writeUInt32LE(data.length, 24);
     cdh.writeUInt16LE(nameBuf.length, 28);
     cdh.writeUInt16LE(0, 30);
     cdh.writeUInt16LE(0, 32);
@@ -91,9 +96,9 @@ function buildStoreZip(entries) {
     cdh.writeUInt32LE(offset, 42);
     nameBuf.copy(cdh, 46);
 
-    localParts.push(lfh, data);
+    localParts.push(lfh, body);
     centralParts.push(cdh);
-    offset += lfh.length + size;
+    offset += lfh.length + body.length;
   }
 
   const centralBuf = Buffer.concat(centralParts);
@@ -117,19 +122,40 @@ const zipEntries = [
     data: fs.readFileSync(path.join(repoRoot, "model_selection.py")),
   },
 ];
-for (const entry of fs.readdirSync(pyAppDir, { withFileTypes: true })) {
-  if (entry.isFile() && entry.name.endsWith(".py")) {
-    zipEntries.push({
-      name: `app/${entry.name}`,
-      data: fs.readFileSync(path.join(pyAppDir, entry.name)),
-    });
-  }
+const appFiles = fs
+  .readdirSync(pyAppDir, { withFileTypes: true })
+  .filter((e) => e.isFile() && e.name.endsWith(".py"))
+  .sort((a, b) => a.name.localeCompare(b.name));
+
+for (const entry of appFiles) {
+  zipEntries.push({
+    name: `app/${entry.name}`,
+    data: fs.readFileSync(path.join(pyAppDir, entry.name)),
+  });
 }
 
-const bundlePath = path.join(repoRoot, "cloud-functions", "api", "_italk_bundle.zip");
-fs.mkdirSync(path.dirname(bundlePath), { recursive: true });
-const zipBuf = buildStoreZip(zipEntries);
-fs.writeFileSync(bundlePath, zipBuf);
+const oldZipPath = path.join(repoRoot, "cloud-functions", "api", "_italk_bundle.zip");
+if (fs.existsSync(oldZipPath)) {
+  fs.rmSync(oldZipPath, { force: true });
+}
+
+const zipBuf = buildDeflateZip(zipEntries);
+const b64 = zipBuf.toString("base64");
+const wrappedLines = b64.match(/.{1,100}/g) || [];
+const pyModule =
+  '"""Auto-generated by scripts/build_edgeone.mjs — DO NOT EDIT.\n\n' +
+  "Pure base64-encoded DEFLATE ZIP archive containing model_selection.py and\n" +
+  "prototype-py/app/*.py for EdgeOne Makers Python Cloud Functions.\n" +
+  '"""\n\n' +
+  "BUNDLE_ZIP_B64 = (\n" +
+  wrappedLines.map((line) => `    "${line}"`).join("\n") +
+  "\n)\n";
+
+const bundlePyPath = path.join(repoRoot, "cloud-functions", "api", "_italk_bundle_data.py");
+fs.mkdirSync(path.dirname(bundlePyPath), { recursive: true });
+fs.writeFileSync(bundlePyPath, pyModule, "utf8");
 
 console.log(`Built EdgeOne static output in ${distDir}`);
-console.log(`Bundled ${zipEntries.length} Python files (${zipBuf.length} bytes) -> ${bundlePath}`);
+console.log(
+  `Bundled ${zipEntries.length} Python files (${zipBuf.length} bytes zip, ${pyModule.length} chars py) -> ${bundlePyPath}`
+);

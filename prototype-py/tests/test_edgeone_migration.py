@@ -317,10 +317,17 @@ def test_admin_diagnostics_requires_valid_admin_token(isolated_db, monkeypatch):
 
 
 def test_edgeone_python_entry_normalizes_stripped_and_unstripped_api_paths(isolated_db, monkeypatch):
+    import asyncio
     import importlib.util
     from pathlib import Path
 
     entry_path = Path(__file__).resolve().parents[2] / "cloud-functions" / "api" / "[[default]].py"
+    bundle_data_path = entry_path.with_name("_italk_bundle_data.py")
+    assert bundle_data_path.is_file(), "Run node scripts/build_edgeone.mjs first"
+    bundle_text = bundle_data_path.read_text(encoding="utf-8")
+    for forbidden in ("FastAPI", "BaseHTTPRequestHandler", "Flask", "Django"):
+        assert forbidden not in bundle_text, f"Forbidden route-scanner token {forbidden} in _italk_bundle_data.py"
+
     spec = importlib.util.spec_from_file_location("edgeone_api_entry", entry_path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -342,13 +349,17 @@ def test_edgeone_python_entry_normalizes_stripped_and_unstripped_api_paths(isola
     with TestClient(mod.app) as client:
         assert client.get("/api/health").status_code == 200
         assert client.get("/health").status_code == 200
+        probe = client.get("/api/_edgeone_probe")
+        assert probe.status_code == 200 and probe.json()["import_ok"] is True
+        probe2 = client.get("/_edgeone_probe")
+        assert probe2.status_code == 200 and probe2.json()["ok"] is True
+        boot = client.get("/api/bootstrap")
+        assert boot.status_code == 401 and boot.json()["code"] == "AUTH_REQUIRED"
         assert client.post("/api/admin/diagnostics", headers={"X-Admin-Token": "entry-diag-token-12345678"}).status_code == 200
         assert client.post("/admin/diagnostics", headers={"X-Admin-Token": "entry-diag-token-12345678"}).status_code == 200
 
     # Verify all raw ASGI (path, root_path) combinations including EdgeOne's
     # path="/api/..." + root_path="/api" case.
-    import asyncio
-
     async def _raw_call(path: str, root_path: str) -> int:
         sent: list[dict[str, Any]] = []
         scope = {
@@ -379,5 +390,7 @@ def test_edgeone_python_entry_normalizes_stripped_and_unstripped_api_paths(isola
         ("/api/health", "/api"),
         ("/health", "/api"),
         ("/api/api/health", "/api"),
+        ("/api/_edgeone_probe", "/api"),
+        ("/_edgeone_probe", "/api"),
     ):
         assert asyncio.run(_raw_call(p, rp)) == 200, (p, rp)

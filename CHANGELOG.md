@@ -21,7 +21,8 @@
   - `node scripts/test_clip_handler.mjs`：**17 passed, 0 failed**（归属与 `/clips/` 旧前缀、206/416/200 全矩阵、无 Cookie 401、非本人 404、非法文件名、缺 blob、孤儿 blob、HEAD、`consistency:"strong"`）。对旧版 handler 快照（含 `.or()`）为 2 passed / 15 failed（`TypeError: ...or is not a function`）；变异测试（去掉 `user_id` 过滤 / 只查 highlight 列 / 去掉 strong）均触发对应断言失败。
   - `cd prototype-py && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q`：**`84 passed, 1 warning in 22.33s`**（无 skip/xfail；含新增 4 项与 Node 契约脚本运行）。`npm run build` 重建 `dist/` 与 `cloud-functions/api/_italk_bundle_data.py`（19 个 Python 文件）。
   - Headless Chrome `159.0.8154.113` + 本地镜像服务（`/tmp/browser_verify`，非仓库自动化）：真实 `slice_hi.mp3`（13.716s，54864B）在 Range 语义下（Chrome 自动发 `Range: bytes=0-` → `206 bytes 0-54863/54864`）`audio.error=null`、`duration=13.716s`、`readyState=4`，`play()` 后 `currentTime 0→2.2307s`，seek 6s 后继续播放到 `7.9432s`；WAV 切片（10.048s）同样通过；HTTP 矩阵 280/280、当前路由纯响应逻辑提取对照 13/13 通过。对照 full 模式（Range 被忽略、返回 200 全量）桌面 Chrome 仍可播（因此 Chrome 不能代表 Safari 的 206 要求）。
-  - **未覆盖/待上线**：Safari/WebKit 未实测（`safaridriver` 未启用，未做桌面自动化）；真实 EdgeOne 部署、登录态、PG 归属与 Blob 强一致读取需**重新部署后**复验。部署后请在真实反馈页确认两个切片可播放，并用 iPhone Safari 复验一次。
+  - **上线状态**：修复已提交 `d8cc21a` 并推送 `main`，EdgeOne 重新部署完成（2026-12-27 23:44 +08:00）——未登录探针 `HEAD /api/clips/hi_test.mp3` 已由旧函数的 `405` 变为新函数的 `401 AUTH_REQUIRED`（仅新 handler 导出 `onRequestHead`），`GET` 无 Cookie 返回 401、非法扩展名返回 404、`/api/health` 正常。
+  - **未覆盖/待复验**：Safari/WebKit 未实测（`safaridriver` 未启用，未做桌面自动化）；真实登录态的 PG 归属、Blob 强一致读取与反馈页播放需在真机复验——请在真实反馈页确认两个切片可播放，并用 iPhone Safari 复验一次。
 
 ### Fixed（约 60s 客户端/链路断连丢失评分结果 + 长音频 ASR 回退超时叠加 · 2026-12-27）
 - **问题 1：约 61s 触发「网络或网关连接中断」，后端 85s 完成却无法在 App 显示结果**

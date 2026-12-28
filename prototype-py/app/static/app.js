@@ -7,6 +7,7 @@ const state = {
   tab: "home",          // home | weekly | mine
   view: "home",         // home | weekly | mine | warmup | practice | feedback
   bootstrap: null,
+  lastBootstrapAt: 0,
   weekly: null,
   activeCombo: null,    // { warmup, practice }
   warmupResult: null,
@@ -633,7 +634,10 @@ function resetAppForAuthGate() {
   clearRetryCountdown();
   state.tab = "home";
   state.view = "home";
+  _bootstrapSeq += 1;
+  _bootstrapPromise = null;
   state.bootstrap = null;
+  state.lastBootstrapAt = 0;
   state.weekly = null;
   state.activeCombo = null;
   state.warmupResult = null;
@@ -2176,9 +2180,27 @@ function renderTopStatusBar() {
    NAVIGATION & BOOTSTRAP
    ========================================================================== */
 
-async function loadBootstrap(syncCombo = false) {
-  state.bootstrap = await apiGet("/api/bootstrap");
+let _bootstrapPromise = null;
+let _bootstrapSeq = 0;
+const BOOTSTRAP_STALE_MS = 15000;
+
+function _mineDataSignature(b) {
+  if (!b) return "";
+  try {
+    return JSON.stringify({
+      p: b.profile || {},
+      s: b.shop_items || [],
+      a: (b.achievements || []).map((x) => [x.key, x.unlocked, x.progress_current, x.progress_pct]),
+    });
+  } catch {
+    return "";
+  }
+}
+
+function _applyBootstrapData(data, syncCombo) {
+  state.bootstrap = data;
   state.lastKnownDate = toLocalDateIso(new Date());
+  state.lastBootstrapAt = Date.now();
   if (!state.activeCombo || syncCombo) {
     state.activeCombo = {
       warmup: state.bootstrap.daily_combo.warmup,
@@ -2187,6 +2209,48 @@ async function loadBootstrap(syncCombo = false) {
   }
   renderTopStatusBar();
   emitAppEvent("bootstrap", { bootstrap: state.bootstrap });
+}
+
+async function loadBootstrap(syncCombo = false) {
+  if (_bootstrapPromise && !syncCombo) {
+    return _bootstrapPromise;
+  }
+  const seq = ++_bootstrapSeq;
+  const req = (async () => {
+    const data = await apiGet("/api/bootstrap");
+    if (seq !== _bootstrapSeq) return state.bootstrap;
+    _applyBootstrapData(data, syncCombo);
+    return data;
+  })();
+  _bootstrapPromise = req;
+  try {
+    return await req;
+  } finally {
+    if (_bootstrapPromise === req) _bootstrapPromise = null;
+  }
+}
+
+function _revalidateMineInBackground() {
+  const prevSig = _mineDataSignature(state.bootstrap);
+  loadBootstrap()
+    .then(() => {
+      if (state.view !== "mine") return;
+      if ($sheetRoot && !$sheetRoot.classList.contains("hidden")) return;
+      if ($modalRoot && !$modalRoot.classList.contains("hidden")) return;
+      if (_mineDataSignature(state.bootstrap) === prevSig) return;
+      const scrollTop = $root ? $root.scrollTop : 0;
+      const itemsRow = document.getElementById("mine-items-row");
+      const achRow = document.getElementById("mine-achievements-row");
+      const itemsLeft = itemsRow ? itemsRow.scrollLeft : 0;
+      const achLeft = achRow ? achRow.scrollLeft : 0;
+      renderMine();
+      if ($root) $root.scrollTop = scrollTop;
+      const nextItemsRow = document.getElementById("mine-items-row");
+      const nextAchRow = document.getElementById("mine-achievements-row");
+      if (nextItemsRow) nextItemsRow.scrollLeft = itemsLeft;
+      if (nextAchRow) nextAchRow.scrollLeft = achLeft;
+    })
+    .catch(() => {});
 }
 
 function syncShellView(view) {
@@ -2222,9 +2286,25 @@ async function switchTab(tab) {
       showToast(`加载周报失败：${e.message}`);
     }
   } else if (tab === "mine") {
-    try {
-      await loadBootstrap();
-    } catch {}
+    if (!state.bootstrap) {
+      $root.innerHTML = `<div class="empty-state"><div class="spinner"></div><div class="muted">加载我的页面…</div></div>`;
+      try {
+        await loadBootstrap();
+      } catch (e) {
+        showToast(`加载失败：${e.message}`);
+      }
+    } else {
+      render();
+      const nowIso = toLocalDateIso(new Date());
+      const isStale =
+        !state.lastBootstrapAt ||
+        Date.now() - state.lastBootstrapAt >= BOOTSTRAP_STALE_MS ||
+        state.lastKnownDate !== nowIso;
+      if (isStale) {
+        _revalidateMineInBackground();
+      }
+      return;
+    }
   }
   render();
 }

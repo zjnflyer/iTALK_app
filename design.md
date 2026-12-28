@@ -1,6 +1,6 @@
 # 即席（iTALK）移动端 MVP 界面设计规范（`design.md`）
 
-> **文档角色**：UI/UX 设计系统单一事实源（SSOT） | **最后更新**：`2026-12-27` | **设计版本**：`v3.8`
+> **文档角色**：UI/UX 设计系统单一事实源（SSOT） | **最后更新**：`2026-12-28` | **设计版本**：`v3.8.1`
 > **Figma 设计源**：[iTALK — MVP Mobile UI v3.0](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ?node-id=8-36)（File Key：`PkdHtlqxR0W29XvOcP9EkQ`，Page：`MVP Mobile UI v3.0` / `8:36`；`MVP Mobile UI v1` / `0:1` 保留为归档。*注：`v3.0` 变量集合、组件与 12 张画框 + 4 张弹窗初版已写入；因 Starter 计划 MCP 调用限额，尚余 1 次渲染收尾待补跑；`v3.5`/`v3.6` 登录门/landing/手势盘/管理员验证/游客/管理台尚未同步 Figma，按本文件代码实现规范验收*）  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [用户系统设计](./iTALK_User_System_Design.md) | [成就树系统](./iTALK_Achievement_System_Design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [技术架构文档](./iTALK_MVP_Tech_Architecture.md) | [变更日志](./CHANGELOG.md)
 
@@ -209,6 +209,7 @@
 
 | 版本 | 日期 | 变更内容 |
 | :--- | :--- | :--- |
+| `v3.8.1` | 2026-12-28 | **「我的」页面秒开优化**：切换至「我的」Tab 时若内存已有 `bootstrap` 数据则立即渲染，不再阻塞等待 `/api/bootstrap`；配合请求去重与 15s 新鲜度判断在后台静默刷新，仅在资产/成就数据变化且无弹窗打开时局部重绘并保留横向滚动位置。 |
 | `v3.8` | 2026-12-27 | **约 60s 断连自动取回评分**：新增分析中「网络波动，正在取回评分结果… / 正在取回热身评分…」等待态（保留录音与 `attempt_id`，后台每 1.5s 轮询结果最长约 55s；成功后直接进入热身奖励弹窗/实战反馈页，失败回退重试卡）；重试卡新增 `409 ANALYSIS_RUNNING`「AI 仍在后台生成，你的…已保留」态；不可重试 409 明确定义不含 `ANALYSIS_RUNNING`；成功图标/页面布局不变。Figma 待同步。 |
 | `v3.7` | 2026-12-27 | **登录/注册/landing 现代移动端 UI 优化**：① `landing` 升级为竖屏手机等高三段式布局（顶部品牌+副标、中部极简呼吸声波 SVG/CSS 动效配暂停/播放按钮且遵循 `prefers-reduced-motion: no-preference`、底部拇指热区「登录 / 注册 / 游客试玩」按钮）；② 登录/注册/找回/管理员验证统一单行顶栏 `.auth-topbar`，**返回按钮移至右上角**，长表单在 `.auth-card-body` 内滚动；③ 全面隐藏可见的 `ADMIN_JZ` 文案（登录页改「邮箱 / `you@example.com`」、校验错误去内部名、`/admin` 拒绝文案与「我的 → 账号」去外显，后端与登录静默识别不变）；④ 表单细节对齐现代移动端规范（记住邮箱与忘记手势同行、登录↔注册轻切换、找回返回登录、管理员令牌显隐按钮、触屏隐藏键盘提示、`enterkeyhint`/`autocapitalize="none"`/`aria-invalid`）。 |
 | `v3.6` | 2026-12-27 | **用户系统 UX 迭代**：未登录默认改为**极简 landing**（仅品牌 +「登录 / 注册 / 游客」三按钮；移除 20 席刻度、双 Tab、长 lead/footnote、游客卡片与 ADMIN 首设入口；`?invite=` 开放报名时直达注册）；**登录页**改为账号（邮箱/`ADMIN_JZ`，本地空值/格式校验）+「记住邮箱」+ 手势**画完即自动验证（无登录按钮）**；登录失败改为 **2 次/60 秒 `LOGIN_LOCKED` 倒计时**（禁用输入/手势盘，倒计时后重置）；新增**管理员验证（ADMIN_TOKEN）**二步页（密码输入/验证/返回登录/429 倒计时/失效回登录，不展示 token 或 challenge）；**删除首次设置 ADMIN 手势**视图与引导卡；注册标题「注册」、找回标题「找回手势」及各页文案精简；游客改由 landing「游客」直接进入、结束「注册 / 返回首页」，页内去重复免责声明；管理台未登录/非管理员拒绝文案指向 `ADMIN_JZ` + 管理员验证；「我的 → 账号」显示 `admin@italk.local / 用户名 ADMIN_JZ`，退出回 landing；测试模式需先以 `ADMIN_JZ` + `ADMIN_TOKEN` 登录、测试台自动带 `X-iTALK-Test-Bypass`。Figma 待同步。 |

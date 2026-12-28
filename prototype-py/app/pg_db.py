@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -48,11 +49,19 @@ def _ensure_profile_pg(user_id: str, today: date | None = None) -> None:
     )
 
 
-def _reconcile_daily_state_pg(user_id: str, today: date | None = None) -> dict[str, Any]:
+def _reconcile_daily_state_pg(
+    user_id: str,
+    today: date | None = None,
+    *,
+    row: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     now_date = today or date.today()
     today_str = now_date.isoformat()
-    _ensure_profile_pg(user_id, today=now_date)
-    row = pg_client.select("profiles", {"id": f"eq.{user_id}"}, single=True)
+    if row is None:
+        row = pg_client.select("profiles", {"id": f"eq.{user_id}"}, single=True)
+    if not row:
+        _ensure_profile_pg(user_id, today=now_date)
+        row = pg_client.select("profiles", {"id": f"eq.{user_id}"}, single=True)
     if not row:
         raise RuntimeError(f"Failed to load profile for {user_id}")
     p = dict(row)
@@ -161,15 +170,22 @@ def _apply_ability_amethyst_reward_pg(user_id: str) -> dict[str, Any]:
     }
 
 
-def _enrich_profile_pg(profile: dict[str, Any], user_id: str, today: date | None = None) -> dict[str, Any]:
+def _enrich_profile_pg(
+    profile: dict[str, Any],
+    user_id: str,
+    today: date | None = None,
+    *,
+    completed_today: bool | None = None,
+) -> dict[str, Any]:
     today_str = (today or date.today()).isoformat()
-    completed_today = (
-        pg_client.count(
-            "practice_sessions",
-            {"user_id": f"eq.{user_id}", "session_date": f"eq.{today_str}"},
+    if completed_today is None:
+        completed_today = (
+            pg_client.count(
+                "practice_sessions",
+                {"user_id": f"eq.{user_id}", "session_date": f"eq.{today_str}"},
+            )
+            > 0
         )
-        > 0
-    )
     ab = _db.compute_ability_metrics(
         profile.get("xp_agility") or 0,
         profile.get("xp_structure") or 0,
@@ -516,6 +532,14 @@ def upsert_weekly_report(
     }
 
 
+def _parse_combo_override_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not row:
+        return None
+    d = dict(row)
+    d["combo"] = json.loads(d["combo_json"]) if isinstance(d["combo_json"], str) else d["combo_json"]
+    return d
+
+
 def get_daily_combo_override(combo_date: str | None = None, user_id: str = _db.DEFAULT_USER_ID) -> dict[str, Any] | None:
     d_str = combo_date or date.today().isoformat()
     row = pg_client.select(
@@ -523,11 +547,7 @@ def get_daily_combo_override(combo_date: str | None = None, user_id: str = _db.D
         {"user_id": f"eq.{user_id}", "combo_date": f"eq.{d_str}"},
         single=True,
     )
-    if not row:
-        return None
-    d = dict(row)
-    d["combo"] = json.loads(d["combo_json"]) if isinstance(d["combo_json"], str) else d["combo_json"]
-    return d
+    return _parse_combo_override_row(row)
 
 
 def save_daily_combo_override(
@@ -648,14 +668,30 @@ def record_twister_3rep_best(completion_s: float, *, user_id: str = _db.DEFAULT_
     return round(best, 2)
 
 
-def _compute_achievement_stats_pg(user_id: str, profile: dict[str, Any]) -> dict[str, Any]:
-    rows = pg_client.select(
+_ACHIEVEMENT_SESSION_SELECT = (
+    "session_date,warmup_type,warmup_metrics,practice_type,"
+    "acoustic_summary,ai_feedback,reflection_good,reflection_next_focus"
+)
+
+
+def _fetch_achievement_sessions_pg(user_id: str) -> list[dict[str, Any]]:
+    return pg_client.select(
         "practice_sessions",
         {
             "user_id": f"eq.{user_id}",
-            "select": "warmup_type,warmup_metrics,practice_type,acoustic_summary,ai_feedback,reflection_good,reflection_next_focus",
+            "select": _ACHIEVEMENT_SESSION_SELECT,
+            "order": "session_date.desc",
         },
     ) or []
+
+
+def _compute_achievement_stats_pg(
+    user_id: str,
+    profile: dict[str, Any],
+    *,
+    session_rows: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    rows = _fetch_achievement_sessions_pg(user_id) if session_rows is None else session_rows
 
     total_sessions = len(rows)
     zero_apology_sessions = 0
@@ -795,13 +831,23 @@ def award_warmup_xp(warmup_type: str, score: int, user_id: str = _db.DEFAULT_USE
     }
 
 
-def list_achievements(user_id: str = _db.DEFAULT_USER_ID, *, profile: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def list_achievements(
+    user_id: str = _db.DEFAULT_USER_ID,
+    *,
+    profile: dict[str, Any] | None = None,
+    unlocked_rows: list[dict[str, Any]] | None = None,
+    session_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     prof = profile if profile is not None else get_profile(user_id)
-    rows = pg_client.select(
-        "user_achievements",
-        {"user_id": f"eq.{user_id}", "select": "achievement_key,unlocked_at"},
-    ) or []
-    stats = _compute_achievement_stats_pg(user_id, prof)
+    rows = (
+        pg_client.select(
+            "user_achievements",
+            {"user_id": f"eq.{user_id}", "select": "achievement_key,unlocked_at"},
+        ) or []
+        if unlocked_rows is None
+        else unlocked_rows
+    )
+    stats = _compute_achievement_stats_pg(user_id, prof, session_rows=session_rows)
     unlocked_map = {r["achievement_key"]: r["unlocked_at"] for r in rows}
     items: list[dict[str, Any]] = []
     for item in _db.ACHIEVEMENT_CATALOG:
@@ -874,39 +920,114 @@ def record_analysis_timing(*, task_type: str, asr_engine: str, audio_duration_s:
     )
 
 
+def _fetch_latency_rows_pg(task_type: str, norm_engine: str) -> list[dict[str, Any]]:
+    return pg_client.select(
+        "analysis_timings",
+        {
+            "task_type": f"eq.{task_type}",
+            "asr_engine": f"eq.{norm_engine}",
+            "select": "audio_duration_s,total_ms",
+            "order": "created_at.desc",
+            "limit": "20",
+        },
+    ) or []
+
+
+def _compute_latency_entry(p: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any]:
+    k_prior = 2.0
+    weighted_sum = k_prior * 1.0
+    weight_total = k_prior
+    for age, row in enumerate(rows):
+        audio_s = max(1.0, float(row["audio_duration_s"]))
+        actual_s = max(0.5, float(row["total_ms"]) / 1000.0)
+        prior_pred_s = max(1.0, p["base_s"] + p["per_audio_s"] * audio_s)
+        ratio = max(0.45, min(2.5, actual_s / prior_pred_s))
+        w = 0.8 ** age
+        weighted_sum += w * ratio
+        weight_total += w
+    return {
+        **p,
+        "scale_factor": round((weighted_sum / weight_total) * 1.08, 3),
+        "sample_count": len(rows),
+    }
+
+
 def get_latency_model(active_engine: str | None = None) -> dict[str, Any]:
     norm_engine = _db.normalize_asr_engine(active_engine)
     priors = _db._LATENCY_PRIORS[norm_engine]
-    result: dict[str, Any] = {"engine": norm_engine}
-    for task_type in ("warmup", "practice"):
-        p = priors[task_type]
-        rows = pg_client.select(
-            "analysis_timings",
-            {
-                "task_type": f"eq.{task_type}",
-                "asr_engine": f"eq.{norm_engine}",
-                "select": "audio_duration_s,total_ms",
-                "order": "created_at.desc",
-                "limit": "20",
-            },
-        ) or []
-        k_prior = 2.0
-        weighted_sum = k_prior * 1.0
-        weight_total = k_prior
-        for age, row in enumerate(rows):
-            audio_s = max(1.0, float(row["audio_duration_s"]))
-            actual_s = max(0.5, float(row["total_ms"]) / 1000.0)
-            prior_pred_s = max(1.0, p["base_s"] + p["per_audio_s"] * audio_s)
-            ratio = max(0.45, min(2.5, actual_s / prior_pred_s))
-            w = 0.8 ** age
-            weighted_sum += w * ratio
-            weight_total += w
-        result[task_type] = {
-            **p,
-            "scale_factor": round((weighted_sum / weight_total) * 1.08, 3),
-            "sample_count": len(rows),
-        }
-    return result
+    pg_client._get_client()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_warmup = pool.submit(_fetch_latency_rows_pg, "warmup", norm_engine)
+        f_practice = pool.submit(_fetch_latency_rows_pg, "practice", norm_engine)
+        warmup_rows = f_warmup.result()
+        practice_rows = f_practice.result()
+    return {
+        "engine": norm_engine,
+        "warmup": _compute_latency_entry(priors["warmup"], warmup_rows),
+        "practice": _compute_latency_entry(priors["practice"], practice_rows),
+    }
+
+
+def get_bootstrap_data(
+    user_id: str,
+    *,
+    active_engine: str | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Fetch all independent /api/bootstrap PG tables in a single parallel wave."""
+    now_date = today or date.today()
+    today_str = now_date.isoformat()
+    norm_engine = _db.normalize_asr_engine(active_engine)
+    priors = _db._LATENCY_PRIORS[norm_engine]
+
+    # Ensure shared httpx.Client pool exists before fanning out across threads.
+    pg_client._get_client()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        f_profile = pool.submit(pg_client.select, "profiles", {"id": f"eq.{user_id}"}, single=True)
+        f_override = pool.submit(
+            pg_client.select,
+            "daily_combo_overrides",
+            {"user_id": f"eq.{user_id}", "combo_date": f"eq.{today_str}"},
+            single=True,
+        )
+        f_unlocked = pool.submit(
+            pg_client.select,
+            "user_achievements",
+            {"user_id": f"eq.{user_id}", "select": "achievement_key,unlocked_at"},
+        )
+        f_sessions = pool.submit(_fetch_achievement_sessions_pg, user_id)
+        f_lat_warmup = pool.submit(_fetch_latency_rows_pg, "warmup", norm_engine)
+        f_lat_practice = pool.submit(_fetch_latency_rows_pg, "practice", norm_engine)
+
+        raw_profile = f_profile.result()
+        raw_override = f_override.result()
+        unlocked_rows = f_unlocked.result() or []
+        session_rows = f_sessions.result() or []
+        warmup_rows = f_lat_warmup.result()
+        practice_rows = f_lat_practice.result()
+
+    reconciled = _reconcile_daily_state_pg(user_id, today=now_date, row=raw_profile)
+    completed_today = any(r.get("session_date") == today_str for r in session_rows)
+    profile = _enrich_profile_pg(reconciled, user_id, today=now_date, completed_today=completed_today)
+    override = _parse_combo_override_row(raw_override)
+    achievements = list_achievements(
+        user_id,
+        profile=profile,
+        unlocked_rows=unlocked_rows,
+        session_rows=session_rows,
+    )
+    latency_model = {
+        "engine": norm_engine,
+        "warmup": _compute_latency_entry(priors["warmup"], warmup_rows),
+        "practice": _compute_latency_entry(priors["practice"], practice_rows),
+    }
+    return {
+        "profile": profile,
+        "override": override,
+        "achievements": achievements,
+        "latency_model": latency_model,
+    }
 
 
 def record_llm_usage(engine: str | None = None, usage: dict[str, Any] | None = None) -> None:

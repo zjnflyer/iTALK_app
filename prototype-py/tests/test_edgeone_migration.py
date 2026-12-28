@@ -1171,3 +1171,144 @@ def test_edgeone_clip_handler_contract_harness():
         timeout=90,
     )
     assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+
+
+def test_pg_get_bootstrap_data_skips_redundant_upsert_and_count(monkeypatch):
+    """PG bootstrap batches independent reads, skips upsert when profile exists, and avoids COUNT()."""
+    from datetime import date
+
+    from app import pg_db
+
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_x")
+
+    today = date(2026, 12, 28)
+    today_str = today.isoformat()
+    calls: list[tuple[str, str]] = []
+    upsert_calls: list[str] = []
+    count_calls: list[str] = []
+
+    def fake_select(table, params=None, single=False):
+        calls.append((table, str((params or {}).get("task_type") or "")))
+        if table == "profiles":
+            return {
+                "id": "u1",
+                "nickname": "即席练习者",
+                "current_streak": 3,
+                "longest_streak": 5,
+                "streak_freeze_left": 1,
+                "xp_agility": 20,
+                "xp_structure": 20,
+                "xp_composure": 20,
+                "amethysts": 8,
+                "energy": 5,
+                "energy_reset_date": today_str,
+                "ability_reward_level": 1,
+                "practice_language": "zh",
+            }
+        if table == "daily_combo_overrides":
+            return {
+                "user_id": "u1",
+                "combo_date": today_str,
+                "reroll_count": 1,
+                "combo_json": json.dumps({"warmup": {"code": "M01"}, "practice": {"code": "M07"}}),
+            }
+        if table == "user_achievements":
+            return [{"achievement_key": "first_loop", "unlocked_at": f"{today_str}T01:00:00"}]
+        if table == "practice_sessions":
+            return [
+                {
+                    "session_date": today_str,
+                    "warmup_type": "M01",
+                    "warmup_metrics": "{}",
+                    "practice_type": "M07",
+                    "acoustic_summary": json.dumps({"filler_words_count": 0, "duration_s": 12}),
+                    "ai_feedback": json.dumps({"scores": {"fluency": 88, "structure": 86, "presence": 85, "vocal_energy": 87}}),
+                    "reflection_good": "清晰",
+                    "reflection_next_focus": "停顿",
+                }
+            ]
+        if table == "analysis_timings":
+            return [{"audio_duration_s": 15.0, "total_ms": 4000}]
+        return None
+
+    def fake_upsert(table, *args, **kwargs):
+        upsert_calls.append(table)
+
+    def fake_count(table, *args, **kwargs):
+        count_calls.append(table)
+        return 1
+
+    monkeypatch.setattr(pg_client, "select", fake_select)
+    monkeypatch.setattr(pg_client, "upsert", fake_upsert)
+    monkeypatch.setattr(pg_client, "count", fake_count)
+    monkeypatch.setattr(pg_client, "update", lambda *args, **kwargs: None)
+
+    data = pg_db.get_bootstrap_data("u1", active_engine="qwen-omni", today=today)
+    assert upsert_calls == []
+    assert count_calls == []
+    assert data["profile"]["completed_today"] is True
+    assert data["override"]["reroll_count"] == 1
+    assert any(a["key"] == "first_loop" and a["unlocked"] for a in data["achievements"])
+    assert data["latency_model"]["warmup"]["sample_count"] == 1
+    assert data["latency_model"]["practice"]["sample_count"] == 1
+    assert sorted(t for t, _ in calls) == [
+        "analysis_timings",
+        "analysis_timings",
+        "daily_combo_overrides",
+        "practice_sessions",
+        "profiles",
+        "user_achievements",
+    ]
+
+
+def test_pg_get_bootstrap_data_creates_missing_profile(monkeypatch):
+    """When a profile row is missing, PG bootstrap falls back to _ensure_profile_pg once."""
+    from datetime import date
+
+    from app import pg_db
+
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    monkeypatch.setenv("ITALK_PG_URL", "https://demo.pg.edgeone.site")
+    monkeypatch.setenv("ITALK_PG_SECRET_KEY", "sk_x")
+
+    today = date(2026, 12, 28)
+    today_str = today.isoformat()
+    state = {"created": False, "upserts": 0}
+
+    def fake_upsert(table, row, **_kwargs):
+        if table == "profiles":
+            state["created"] = True
+            state["upserts"] += 1
+
+    def fake_select(table, params=None, single=False):
+        if table == "profiles":
+            if not state["created"]:
+                return None
+            return {
+                "id": "new-u",
+                "nickname": "即席练习者",
+                "current_streak": 0,
+                "longest_streak": 0,
+                "streak_freeze_left": 1,
+                "xp_agility": 0,
+                "xp_structure": 0,
+                "xp_composure": 0,
+                "amethysts": 5,
+                "energy": 5,
+                "energy_reset_date": today_str,
+                "ability_reward_level": 1,
+                "practice_language": "zh",
+            }
+        return [] if not single else None
+
+    monkeypatch.setattr(pg_client, "select", fake_select)
+    monkeypatch.setattr(pg_client, "upsert", fake_upsert)
+    monkeypatch.setattr(pg_client, "update", lambda *args, **kwargs: None)
+
+    data = pg_db.get_bootstrap_data("new-u", active_engine="qwen-omni", today=today)
+    assert state["upserts"] == 1
+    assert data["profile"]["completed_today"] is False
+    assert data["override"] is None
+    assert len(data["achievements"]) == len(db.ACHIEVEMENT_CATALOG)

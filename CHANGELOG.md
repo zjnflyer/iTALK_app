@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+### Performance（优化「我的」页面切换与 `/api/bootstrap` 加载耗时 · 2026-12-28）
+- **根因**：
+  1. 前端 `switchTab("mine")` 在调用 `render()` 前阻塞等待 `await loadBootstrap()`，导致切换 Tab 时旧页面停滞 2–3 秒且无反馈；
+  2. 后端 PostgreSQL 模式下，`/api/bootstrap` 每次顺序发起多轮 PostgREST HTTPS 请求（无条件 `UPSERT profiles`、`SELECT profiles`、`COUNT practice_sessions`、`SELECT daily_combo_overrides`、`SELECT user_achievements`、`SELECT practice_sessions` 以及 2 次 `analysis_timings` 查询）。
+- **改动**：
+  - `prototype-py/app/static/app.js`（`index.html` 同步更新至 `app.js?v=4.2`）：切换到「我的」Tab 时采用 Stale-While-Revalidate——若已有 `state.bootstrap` 则立即渲染；新增请求去重（`_bootstrapPromise`）、序列号防竞态（`_bootstrapSeq`，退出登录/重置时失效）与 15s 新鲜度检查；后台刷新完成后仅在仍停留「我的」页、无弹窗打开且资产/成就签名变化时局部重绘并保留 `#mine-items-row` / `#mine-achievements-row` 横向滚动位置与容器 `scrollTop`。首次无缓存时显示加载态。
+  - `prototype-py/app/pg_db.py`、`prototype-py/app/main.py`：`_reconcile_daily_state_pg()` 改为先读后建（仅在记录不存在时调用 `_ensure_profile_pg` 写入）；`get_latency_model()` 并发拉取 `warmup`/`practice` 样本；新增 `pg_db.get_bootstrap_data()` 在单轮 `ThreadPoolExecutor(max_workers=6)` 中并发读取 `profiles`、`daily_combo_overrides`、`user_achievements`、`practice_sessions`（按 `session_date.desc` 排序，同时推导 `completed_today` 与成就统计，省去 `COUNT()`）及 2 路 `analysis_timings`；`/api/bootstrap` 在 PG 模式下接入该并发聚合函数，SQLite 路径保持不变。
+  - `prototype-py/tests/test_edgeone_migration.py`：新增 2 项单元测试覆盖 `pg_db.get_bootstrap_data()` 跳过冗余 `upsert`/`count`、并发查询集合与缺失 profile 回退创建。
+- **Verified**：
+  - `node --check prototype-py/app/static/app.js` 通过；`npm run build` 已重建 `dist/` 与 `cloud-functions/api/_italk_bundle_data.py`（19 个 Python 文件）。
+  - `cd prototype-py; uv run pytest`：`85 passed, 1 failed, 1 warning`（新增 2 项 PG bootstrap 测试及 `test_edgeone_migration.py` 全部 29 项、`test_user_system.py` 全部 41 项通过；唯一失败为既有 Windows 环境 `.svg` MIME 类型返回 `image/svg` 导致的 `test_twister_speed_achievements_and_icon_assets` 断言失败）。
+
 ### Fixed（线上内嵌播放器 0:00 / 0:00 无法播放切片音频 · 2026-12-27）
 - **现象**：线上最近一次测试（practice/M09，19.2s）评分成功、高光/优化切片时间点正常（`00:00–00:13 13.7s`、`00:44–00:53 9.9s`），但反馈页两个 `<audio preload="metadata">` 播放器均停在 `0:00 / 0:00`，无法播放；后端日志显示切片已保存（切片阶段 1.6s）。
 - **根因（已用真实 SDK 复现）**：EdgeOne Node 切片直出路由 `cloud-functions/api/clips/[filename].js` 的归属校验调用 `db.from("practice_sessions")...or(...)`，但 `@edgeone/makers-pg@0.0.2` 的 Query 只实现 `eq/neq/gt/gte/lt/lte/like/ilike/is/in/order/limit/range/single/maybeSingle`，**没有 `.or()`**；请求在会话/账号校验通过后抛出 `TypeError: db.from(...).select(...).eq(...).or is not a function` → EdgeOne 函数异常（500）→ 浏览器音频 GET 失败 → 无元数据/时长 → 播放器停在 `0:00 / 0:00`。切片文件本身有效（真实 `lamejs` 16kHz/32kbps MP3 经纯 Python 帧切片得到 13.7s / 4.0s 文件，`ffprobe` 与 `ffmpeg -f null -` 解码零错误）。

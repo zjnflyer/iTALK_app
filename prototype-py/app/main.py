@@ -540,17 +540,35 @@ async def get_clip(
 
 @app.get("/api/bootstrap")
 async def bootstrap(user_id: str = Depends(_require_active_user_id)):
-    today_str = date.today().isoformat()
-    profile = db.get_profile(user_id=user_id)
+    today = date.today()
+    today_str = today.isoformat()
+    model_status = ai_clients.get_model_status()
+    active_engine = model_status["asr"]["active_engine"]
+    if db.is_pg_backend():
+        from . import pg_db
+
+        bundle = pg_db.get_bootstrap_data(
+            user_id=user_id,
+            active_engine=active_engine,
+            today=today,
+        )
+        profile = bundle["profile"]
+        override = bundle["override"]
+        achievements = bundle["achievements"]
+        latency_model = bundle["latency_model"]
+    else:
+        profile = db.get_profile(user_id=user_id)
+        override = db.get_daily_combo_override(today_str, user_id=user_id)
+        achievements = db.list_achievements(user_id=user_id, profile=profile)
+        latency_model = db.get_latency_model(active_engine)
+
     lang_pref = profile.get("practice_language", "zh")
-    override = db.get_daily_combo_override(today_str, user_id=user_id)
     if override:
         daily_combo = override["combo"]
         reroll_remaining = max(0, 1 - int(override.get("reroll_count") or 0))
     else:
         daily_combo = curriculum.get_daily_combo(lang_pref=lang_pref)
         reroll_remaining = 1
-    model_status = ai_clients.get_model_status()
     return {
         "profile": profile,
         "shop_items": db.list_shop_items(user_id=user_id, profile=profile),
@@ -558,9 +576,9 @@ async def bootstrap(user_id: str = Depends(_require_active_user_id)):
         "reroll_remaining": reroll_remaining,
         "studio": curriculum.get_studio_catalog(lang=lang_pref),
         "models": model_status,
-        "achievements": db.list_achievements(user_id=user_id, profile=profile),
+        "achievements": achievements,
         "achievement_branches": db.ACHIEVEMENT_BRANCHES,
-        "latency_model": db.get_latency_model(model_status["asr"]["active_engine"]),
+        "latency_model": latency_model,
         "test_mode": {
             "allowed": test_support.is_test_mode_allowed(),
             "default_enabled": test_support.is_test_mode_default(),

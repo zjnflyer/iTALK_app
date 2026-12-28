@@ -1,6 +1,6 @@
 # 即席（iTALK）MVP 技术架构文档
 
-> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-27` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、双语题库、28项成就树与原创徽章、道具经济体系；v1 用户系统（20席邀请制/手势/游客/attempt-并发槽-日预算-100s 超时）已落地本地 SQLite 原型；UX 迭代 v1.1：极简 landing、手势即验、2 次/60 秒登录锁（LOGIN_LOCKED）、ADMIN_JZ 固定 Z 手势 + ADMIN_TOKEN 二步验证；2026-12-27 修复线上音频切片播放（`/api/clips` Node 路由改用 `.in()` 双查询、Blob 强一致读取、单段 Range 206/416）`  
+> **文档角色**：技术架构与模型接入单一事实源（SSOT） | **最后更新**：`2026-12-28` | **状态**：`Stage 1 已去 ffmpeg、完成音文自适应切片、双语题库、28项成就树与原创徽章、道具经济体系；v1 用户系统（20席邀请制/手势/游客/attempt-并发槽-日预算-100s 超时）已落地本地 SQLite 原型；UX 迭代 v1.1：极简 landing、手势即验、2 次/60 秒登录锁（LOGIN_LOCKED）、ADMIN_JZ 固定 Z 手势 + ADMIN_TOKEN 二步验证；2026-12-27 修复线上音频切片播放（`/api/clips` Node 路由改用 `.in()` 双查询、Blob 强一致读取、单段 Range 206/416）；2026-12-28 优化「我的」页切换与 /api/bootstrap PG 并发读取（先读后建跳过冗余 upsert、6 路并发拉取并复用 practice_sessions 计算 completed_today）`  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [用户系统设计（SSOT）](./iTALK_User_System_Design.md) | [训练方法数据库](./iTALK_Training_Methods_DB.md) | [成就树系统](./iTALK_Achievement_System_Design.md) | [评分与等级系统](./iTALK_Scoring_XP_Level_Design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [界面设计规范](./design.md) | [模型配置](./model_selection.py) | [变更日志](./CHANGELOG.md)  
 > **架构定位**：以**最低研发与运维成本**快速上线并验证“3 分钟每日闭环”留存假设，基于当前实际可用的三段式模型配置（`ASR` / `OMNI` / `TEXT`）实现阶段一本地原型全链路闭环，同时保证后端 API 彻底解耦，为后续平滑扩展至 **EdgeOne Pages 全栈部署** 与 **iOS / Android 完整版 App** 留出清晰接口。
 

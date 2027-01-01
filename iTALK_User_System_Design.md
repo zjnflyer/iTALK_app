@@ -1,6 +1,6 @@
 # 即席（iTALK）用户系统与访问控制设计（`iTALK_User_System_Design.md`）
 
-> **文档角色**：用户系统、认证授权、邀请制试用、游客模式与模型配额保护单一事实源（SSOT） | **最后更新**：`2026-12-27` | **状态**：`Stage 1 本地原型已实现（SQLite + Cookie 会话 + 9 宫格手势 + 20 席邀请制 + 游客试玩 + LLM 并发/预算护栏）；UX 迭代 v1.1：极简 landing、手势即验、2 次/60 秒登录锁（LOGIN_LOCKED）、ADMIN_JZ 固定 Z 手势 + ADMIN_TOKEN 二步验证；EdgeOne Makers + PostgreSQL + SES + COS/Blob 迁移「待实施」`  
+> **文档角色**：用户系统、认证授权、邀请制试用、游客模式与模型配额保护单一事实源（SSOT） | **最后更新**：`2027-01-01` | **状态**：`Stage 1 本地原型已实现（SQLite + Cookie 会话 + 9 宫格手势 + 20 席邀请制 + 游客试玩 + LLM 并发/预算护栏）；UX 迭代 v1.1：极简 landing、手势即验、2 次/60 秒登录锁（LOGIN_LOCKED）、ADMIN_JZ 固定 Z 手势 + ADMIN_TOKEN 二步验证；EdgeOne Makers + PostgreSQL + SES + COS/Blob 迁移「待实施」`  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [技术架构文档](./iTALK_MVP_Tech_Architecture.md) | [界面设计规范](./design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [变更日志](./CHANGELOG.md)  
 > **代码对应**：`prototype-py/app/auth.py`（账号/手势/OTP/会话/席位/游客/登录守卫/管理员 ADMIN_JZ + ADMIN_TOKEN 二步）、`prototype-py/app/llm_guard.py`（attempt/并发槽/日预算/每用户日上限）、`prototype-py/app/mailer.py`（验证码投递）、`prototype-py/app/errors.py`（`ApiError`）、`prototype-py/app/main.py`（路由与鉴权依赖）、`prototype-py/app/db.py`（表结构与原子写入）、`prototype-py/scripts/local_admin.py`（本地 ADMIN_JZ 辅助脚本：`status|seed|reset-gesture|reset-guest`）。
 
@@ -40,6 +40,8 @@ iTALK 的 3 分钟闭环依赖真实 LLM 调用（OMNI / TEXT），在“每天 
 - 只有**本地测试模式**（`ITALK_ALLOW_TEST_MODE=1` 且 `ITALK_ENV != production`）下，请求头 `X-iTALK-User-Id: test-sandbox-user` 可映射为隔离沙盒账号（`role=user`，可访问用户接口与测试接口，**不可**访问管理接口）；该模式默认关闭（见第 13 节）。
 - `/admin` 页面 HTML 本身公开展示静态壳，但管理 API 全部要求管理员会话；页面由前端再根据 `GET /api/auth/session` 的 `is_admin` 决定是否可操作。
 - `/test` 测试入口与 `/api/test/*` 另受测试模式开关约束；生产（`ITALK_ENV=production`）强制关闭。
+- **本地沙盒免登录（`ITALK_LOCAL_AUTO_LOGIN=1`，仅本地 SQLite）**：在本地 `.env` 显式设置该开关后，无需会话 Cookie 即自动以 `test-sandbox-user` 身份解析请求（`GET /api/auth/session` 返回 `authenticated:true / is_sandbox:true / local_auto_login:true`，`GET /api/bootstrap` 直接 200），前端启动不再显示 landing/登录门，直达主界面；不创建 `accounts` 行、不占席位、不签发会话 Cookie，仍受并发槽/每日预算约束，`/api/admin/*` 仍 `403 ADMIN_REQUIRED`。显式 `POST /api/auth/logout` 会写入浏览器会话级 `italk_sandbox_optout` 标记：此后回调 landing（`local_auto_login_suppressed:true`、业务接口回 401），landing 显示「进入本地沙盒」按钮（`POST /api/auth/local-auto-login` 清除标记并回到主界面），关闭标签页/新会话后再次免登录进入。**四层护栏**：`ITALK_ENV=production`、`ITALK_ALLOW_TEST_MODE=0`、PostgreSQL 后端（`ITALK_DB_BACKEND=pg` 或 EdgeOne PG 环境）任一命中即强制无效，因此任何线上部署（EdgeOne + PG + production）都不可能启用；`ITALK_LOCAL_AUTO_LOGIN` 默认 `0`。
+- **本地沙盒管理员（`ITALK_LOCAL_SANDBOX_ADMIN=1`，仅本地 SQLite）**：虚拟沙盒账号 `test-sandbox-user` 直接具备 `role=admin`（`flags.local_sandbox_admin=true`），`GET /api/auth/session` 返回 `is_admin:true / account.role:'admin'`，`/api/admin/*` 全部可用，`/admin` 可直接打开；同样**不写 `accounts`、不占 20 席**，账号列表里不会出现沙盒，管理台仍只列出真实 `accounts` 行（本地默认仅有 `ADMIN_JZ`）。`POST /api/auth/local-auto-login` 重入时同样返回 `is_admin:true`。护栏与免登录完全相同：`ITALK_ENV=production`、`ITALK_ALLOW_TEST_MODE=0`、PG 后端任一命中即强制退回 `role=user`；默认 `0`。原有 `ADMIN_JZ` + 固定 Z 手势 + `ADMIN_TOKEN` 二步登录链路不变，可继续用于验证真实管理员流程。
 - **兼容字段与已移除流程**：`admin_setup_available` 仍在 `GET /api/auth/session` 与登录成功响应中返回，但**恒为 `false`**；旧 `POST /api/auth/admin/first-gesture` 已删除（实测 404）；管理员不再有“首次设置手势”流程，也不能通过邮箱 OTP 重置手势。管理员登录为「`ADMIN_JZ` + 固定 Z 手势 → `ADMIN_TOKEN` 二步」。
 
 ---
@@ -829,6 +831,8 @@ create index idx_analysis_results_user_updated
 | `ITALK_BLOB_BRIDGE_URL` | 空 | 可选，Blob 内部桥接基础地址；缺省回退至 `ITALK_PUBLIC_ORIGIN` |
 | `ITALK_ADMIN_JZ_BOOTSTRAP` | `0` | 生产 opt-in 启用 `ADMIN_JZ` 固定 Z 手势 bootstrap；`ITALK_ENV=production` 下**必须同时配置**长度 ≥ 16 且非 `change-me` 开头的强随机 `ADMIN_TOKEN` |
 | `ITALK_TEST_MODE` | `0` | 测试台前端默认入口（仅当测试模式被允许且非 production）；`.env.example` 已列（`ITALK_TEST_MODE=0`） |
+| `ITALK_LOCAL_AUTO_LOGIN` | `0` | 本地沙盒便捷开关（**仅本地 SQLite**）：`1` 时跳过登录门直接以 `test-sandbox-user` 进入主界面；显式退出后回 landing 并显示「进入本地沙盒」（`/api/auth/local-auto-login` 重入）。`ITALK_ENV=production`、`ITALK_ALLOW_TEST_MODE=0` 或 PG 后端任一命中时强制无效；`.env.example` 已列（`ITALK_LOCAL_AUTO_LOGIN=0`） |
+| `ITALK_LOCAL_SANDBOX_ADMIN` | `0` | 本地沙盒管理员（**仅本地 SQLite**）：`1` 时虚拟沙盒 `test-sandbox-user` 具备 `role=admin`（`local_sandbox_admin` 标记），可直接打开 `/admin` 与调用 `/api/admin/*`；不写 `accounts`、不占席位。护栏同 `ITALK_LOCAL_AUTO_LOGIN`；`.env.example` 已列（`ITALK_LOCAL_SANDBOX_ADMIN=0`） |
 
 ### 13.2 模型并发与预算
 

@@ -348,6 +348,20 @@ html.auth-locked body {
   overflow-wrap: anywhere;
 }
 
+/* Local sandbox only: skip-login entry shown on the landing view */
+.auth-landing-sandbox-btn {
+  gap: 4px;
+}
+
+.auth-landing-hint {
+  margin: -2px 0 2px;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
 /* Remember-email checkbox & utility row on the login view */
 .auth-utility-row {
   display: flex;

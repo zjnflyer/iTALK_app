@@ -6,6 +6,37 @@
 
 ## [Unreleased]
 
+### Added（本地沙盒管理员：免登录沙盒可直接进 `/admin` · 2027-01-01）
+- **目的**：本地沙盒测试时省去每次用 `ADMIN_JZ` + 固定 Z 手势 + `ADMIN_TOKEN` 二步登录管理台，直接用 `sandbox@italk.local` 虚拟沙盒身份进 `/admin`。
+- **改动（全部仅本地 SQLite + 测试模式 + 非 production 生效，默认 `ITALK_LOCAL_SANDBOX_ADMIN=0`）**：
+  - `prototype-py/app/test_support.py`：新增 `is_local_sandbox_admin_enabled()`（护栏与 `is_local_auto_login_enabled()` 完全一致：`ITALK_ENV=production` / `ITALK_ALLOW_TEST_MODE=0` / PG 后端任一命中强制关闭，需显式 `ITALK_LOCAL_SANDBOX_ADMIN=1`）。
+  - `prototype-py/app/main.py`：`_sandbox_public_account()` 在开关开启时返回 `role="admin"` 与 `flags.local_sandbox_admin=true`；`_require_admin` 无需改动即放行 `/api/admin/*`；`/api/auth/session`、`POST /api/auth/local-auto-login` 的 `is_admin` 由沙盒角色推导；`/api/bootstrap.test_mode` 新增 `local_sandbox_admin`。沙盒仍是虚拟投影：不写 `accounts`、不占席位、不签发会话 Cookie，管理台账号列表不包含沙盒。
+  - `prototype-py/app/static/app.js`：「我的 → 账号」沙盒管理员显示「本地管理员」徽标 +「打开管理台」入口（原 `isAdmin` 分支已可用），底部说明区分普通沙盒 / 沙盒管理员。
+  - `.env.example` 增加 `ITALK_LOCAL_SANDBOX_ADMIN=0`；本地 `.env` 追加 `ITALK_LOCAL_SANDBOX_ADMIN=1`；`prototype-py/tests/conftest.py` 的 `BASE_TEST_ENV` 固定 `ITALK_LOCAL_SANDBOX_ADMIN=0`。
+- **Verified**：
+  - `node --check prototype-py/app/static/app.js`、`py_compile main.py test_support.py` 通过。
+  - `cd prototype-py && .venv/Scripts/python.exe -m pytest tests -q`（Windows）：**`96 passed, 1 warning in 67.88s`**（新增 5 项：默认关闭仍 403、沙盒管理员可读管理台且不落库/不占席、管理操作如邀请码轮换与报名开关生效、沙盒头映射同样获得 admin、production/PG/测试模式关三重护栏、`local-auto-login` 重入仍为 admin）。
+  - 真实本地服务实测（`.env` 已开 `ITALK_LOCAL_AUTO_LOGIN=1` + `ITALK_LOCAL_SANDBOX_ADMIN=1`）：`/api/auth/session` → `authenticated:true, is_admin:true, is_sandbox:true, account.role=admin, flags={sandbox:true, local_sandbox_admin:true}`；`/api/admin/overview` → 200（含 `trial/accounts/seats/usage_today`）；无头 Chrome 渲染 `/admin` 直接出「管理台 / 运营与名额 / 账号列表 / 邀请码 / 今日 LLM」，账号标识 `sandbox@italk.local / 管理员`。
+  - **未覆盖**：真实浏览器手点 `/admin` 内各按钮的交互（仅无头 DOM 验证）；线上不受影响（开关在 production / PG 下强制关闭）。
+
+### Added（本地沙盒免登录：打开即进主界面 · 2027-01-01）
+- **目的**：本地沙盒测试时无需每次画 9 宫格手势 / 过 ADMIN_TOKEN 二步验证，直接进入主界面做端到端测试。
+- **改动（全部仅在本地 SQLite + 测试模式 + 非 production 时生效，默认关闭 `ITALK_LOCAL_AUTO_LOGIN=0`）**：
+  - `prototype-py/app/test_support.py`：新增 `is_local_auto_login_enabled()`（四层护栏：`ITALK_ALLOW_TEST_MODE=1` 且 `ITALK_ENV != production`、非 PG 后端、`ITALK_LOCAL_AUTO_LOGIN=1`）。
+  - `prototype-py/app/main.py`：`_request_account()` 解析顺序改为「沙盒头 → 会话 Cookie → 本地免登录投影 `test-sandbox-user`」；`GET /api/auth/session` 新增 `is_sandbox / local_auto_login / local_auto_login_suppressed`；`GET /api/bootstrap.test_mode` 新增 `local_auto_login`；`POST /api/auth/logout` 在本地模式下写入浏览器会话级 `italk_sandbox_optout` 标记；新增 `POST /api/auth/local-auto-login`（清标记重入，非本地模式 403 `LOCAL_AUTO_LOGIN_DISABLED`）。免登录不写 `accounts`、不占席位、不签发会话 Cookie，`/api/admin/*` 仍 `403 ADMIN_REQUIRED`。
+  - `prototype-py/app/static/auth.js`：本地模式下启动直接 `hideGate()` 进主界面；landing 仅当 `local_auto_login` 为真时渲染「进入本地沙盒」按钮 + 提示；`logout()` 后以 `local_auto_login_suppressed` 回到 landing 并保留该入口；新增导出 `canAutoLogin / sandboxAutoLoginAvailable / enterLocalSandbox`。
+  - `prototype-py/app/static/auth.css`：新增 `.auth-landing-hint` 等两个小样式类。
+  - `prototype-py/app/static/app.js`：「我的 → 账号」在沙盒身份下显示「本地沙盒 / test-sandbox-user」并替换底部说明。
+  - `prototype-py/app/static/test-mode.js`：免登录沙盒下 `localSandboxOnly()` 锁定「测试沙盒」目标，「正式账号」按钮与顶部环境切换按钮置灰（无正式会话可切）。
+- **护栏与线上零影响**：`ITALK_ENV=production`、`ITALK_ALLOW_TEST_MODE=0`、PG 后端（`ITALK_DB_BACKEND=pg` / EdgeOne PG 环境）任一命中 → 该能力强制无效；`ITALK_LOCAL_AUTO_LOGIN` 默认 `0`，`.env.example` 仅列默认值 `0`；EdgeOne 构建产物（`dist/`、`_italk_bundle_data.py`）未重新生成，本次不涉及线上资源。
+- **配置**：本地 `.env` 追加 `ITALK_LOCAL_AUTO_LOGIN=1`（已生效）；`prototype-py/tests/conftest.py` 的 `BASE_TEST_ENV` 固定 `ITALK_LOCAL_AUTO_LOGIN=0`，保证既有「匿名 → 401」断言语义不变。
+- **Verified**：
+  - `node --check prototype-py/app/static/auth.js app.js test-mode.js` 通过；`py_compile main.py test_support.py` 通过。
+  - `cd prototype-py && .venv/Scripts/python.exe -m pytest tests -q`（Windows）：**`91 passed, 1 warning in 65.18s`**（新增 5 项：默认关闭不生效、免登录进沙盒且不建账号/不扣能量、退出后回 landing 并可重入、production/PG/测试模式关三重护栏、真实会话优先于自动登录）。
+  - 真实本地服务（`uvicorn app.main:app 127.0.0.1:8765`，`.env` 已开 `ITALK_LOCAL_AUTO_LOGIN=1`）实测：无 Cookie `GET /api/auth/session` → `authenticated:true, is_sandbox:true, local_auto_login:true`；`GET /api/bootstrap` → 200 且 `test_mode.is_sandbox=true`；`GET /api/test/catalog` → 200；`GET /api/admin/overview` → 403 `ADMIN_REQUIRED`；`POST /api/auth/logout` → 之后 `/api/bootstrap` 401 且 `local_auto_login_suppressed:true`；`POST /api/auth/local-auto-login` → 恢复 `authenticated:true`。
+  - Headless Chrome `--dump-dom` 实测 `http://127.0.0.1:8765/`：`#auth-gate` 带 `hidden`，主界面渲染出「今日 3 分钟闭环 / 开始 3 分钟 / 3-Tab 导航 / 顶部状态栏」。
+  - **未覆盖**：真实浏览器里手点「退出登录 → 进入本地沙盒」按钮的视觉与交互（无 Playwright，仅无头 DOM 验证）；EdgeOne 线上复验不需要（开关在线上恒为关闭）。
+
 ### Performance（优化「我的」页面切换与 `/api/bootstrap` 加载耗时 · 2026-12-28）
 - **根因**：
   1. 前端 `switchTab("mine")` 在调用 `render()` 前阻塞等待 `await loadBootstrap()`，导致切换 Tab 时旧页面停滞 2–3 秒且无反馈；

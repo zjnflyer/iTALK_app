@@ -224,6 +224,16 @@
     return res.daily_combo;
   }
 
+  function localSandboxOnly() {
+    // Local auto-login sandbox: no real session exists, so the "正式账号"
+    // target cannot work; pin the workbench to the isolated sandbox.
+    try {
+      return !!(window.__iTALK_AUTH__ && window.__iTALK_AUTH__.getSession && window.__iTALK_AUTH__.getSession()?.is_sandbox);
+    } catch {
+      return false;
+    }
+  }
+
   async function enableTestMode({ updateUrl = true } = {}) {
     if (tm.enabled) return;
     tm.enabled = true;
@@ -235,6 +245,7 @@
     } catch {
       tm.targetUser = "sandbox";
     }
+    if (localSandboxOnly()) tm.targetUser = "sandbox";
     window.__iTALK_USER_ID__ = tm.targetUser === "production" ? null : "test-sandbox-user";
 
     document.body.classList.add("is-test-mode");
@@ -288,6 +299,10 @@
   }
 
   async function switchTargetUser(nextTarget) {
+    if (localSandboxOnly()) {
+      app.showToast("本地免登录沙盒模式下仅可使用测试沙盒账号");
+      return;
+    }
     tm.targetUser = nextTarget === "production" ? "production" : "sandbox";
     tm.confirmProdReset = false;
     try {
@@ -626,13 +641,14 @@
 
   function renderHeader() {
     const isSandbox = tm.targetUser === "sandbox";
+    const lockedSandbox = localSandboxOnly();
     return `
       <header class="tw-header">
         <div class="tw-head-row">
           <div class="tw-title-group">
             <span class="tw-badge-mode">TEST MODE · 测试台</span>
-            <button id="tw-quick-env" class="tw-badge-env ${isSandbox ? "" : "is-prod"}" type="button" title="点击切换测试沙盒 / 正式账号">
-              ${isSandbox ? "沙盒隔离" : "正式数据"}
+            <button id="tw-quick-env" class="tw-badge-env ${isSandbox ? "" : "is-prod"}" type="button" title="${lockedSandbox ? "本地免登录沙盒模式：固定测试沙盒" : "点击切换测试沙盒 / 正式账号"}" ${lockedSandbox ? "disabled" : ""}>
+              ${isSandbox ? (lockedSandbox ? "本地免登录沙盒" : "沙盒隔离") : "正式数据"}
             </button>
           </div>
           <div class="tw-head-controls">
@@ -1255,6 +1271,7 @@
 
   function renderSandboxTab() {
     const isSandbox = tm.targetUser === "sandbox";
+    const lockedSandbox = localSandboxOnly();
     const summary = isSandbox
       ? tm.catalogData?.sandbox_summary
       : tm.catalogData?.production_summary;
@@ -1270,10 +1287,11 @@
           <button id="tw-use-sandbox" class="tw-btn is-flex ${isSandbox ? "is-sage" : ""}" type="button" title="test-sandbox-user">
             🧪 测试沙盒
           </button>
-          <button id="tw-use-prod" class="tw-btn is-flex ${!isSandbox ? "is-primary" : ""}" type="button" title="local-mvp-user">
+          <button id="tw-use-prod" class="tw-btn is-flex ${!isSandbox ? "is-primary" : ""}" type="button" title="${lockedSandbox ? "本地免登录沙盒模式：仅测试沙盒可用" : "local-mvp-user"}" ${lockedSandbox ? "disabled" : ""}>
             👤 正式账号
           </button>
         </div>
+        ${lockedSandbox ? `<p class="tw-sub" style="margin-bottom:0;">本地免登录沙盒模式：当前以 test-sandbox-user 直接进入，无法切换到正式账号。</p>` : ""}
         <div class="tw-kv-grid">
           <div class="tw-kv"><span class="tw-kv-label">能力 / 连胜 / 盾</span><span class="tw-kv-val tabular">${Number(p.ability_score ?? 1.0).toFixed(1)} · ${p.current_streak ?? 0} 天 · 盾 ${p.streak_freeze_left ?? 0}/2</span></div>
           <div class="tw-kv"><span class="tw-kv-label">能量 / 紫水晶</span><span class="tw-kv-val tabular">能量 ${p.energy ?? 5}/5 · 紫水晶 ${p.amethysts ?? 5}</span></div>
@@ -1371,7 +1389,7 @@
     const $exit = document.getElementById("tw-exit");
     if ($exit) $exit.onclick = () => disableTestMode();
     const $quickEnv = document.getElementById("tw-quick-env");
-    if ($quickEnv) {
+    if ($quickEnv && !localSandboxOnly()) {
       $quickEnv.onclick = () => switchTargetUser(tm.targetUser === "sandbox" ? "production" : "sandbox");
     }
 

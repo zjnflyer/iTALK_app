@@ -24,6 +24,10 @@ BASE_TEST_ENV = {
     "ITALK_CLIP_STORAGE": "local",
     "ITALK_ALLOW_TEST_MODE": "1",
     "ITALK_TEST_MODE": "0",
+    # Local sandbox skip-login must stay OFF in the hermetic baseline so the
+    # "anonymous → 401 AUTH_REQUIRED" assertions keep meaning what they say.
+    "ITALK_LOCAL_AUTO_LOGIN": "0",
+    "ITALK_LOCAL_SANDBOX_ADMIN": "0",
     "ITALK_DEV_ECHO_OTP": "1",
     "ITALK_LOCAL_ADMIN_BOOTSTRAP": "0",
     "ITALK_ADMIN_JZ_BOOTSTRAP": "0",

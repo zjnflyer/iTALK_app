@@ -37,6 +37,40 @@ def is_test_mode_default() -> bool:
     return val in ("1", "true", "yes", "on")
 
 
+def is_local_auto_login_enabled() -> bool:
+    """Local sandbox only: skip the login gate and enter as ``test-sandbox-user``.
+
+    Layered guard rails so a cloud deployment can never enable this:
+    1. ``ITALK_ENV=production`` (hard fail-safe inside ``is_test_mode_allowed``);
+    2. Test mode master switch ``ITALK_ALLOW_TEST_MODE=1`` must be on;
+    3. PostgreSQL backend (``ITALK_DB_BACKEND=pg`` or EdgeOne PG env) forces off;
+    4. Explicit opt-in ``ITALK_LOCAL_AUTO_LOGIN=1`` (default ``0``).
+    """
+    if not is_test_mode_allowed():
+        return False
+    if db.is_pg_backend():
+        return False
+    val = os.getenv("ITALK_LOCAL_AUTO_LOGIN", "0").strip().lower()
+    return val in ("1", "true", "yes", "on")
+
+
+def is_local_sandbox_admin_enabled() -> bool:
+    """Local sandbox only: give the virtual ``test-sandbox-user`` the admin role.
+
+    Lets a developer open ``/admin`` straight from the local sandbox (no
+    ``ADMIN_JZ`` + ``ADMIN_TOKEN`` two-step).  The virtual account is never
+    persisted to ``accounts`` and never consumes a trial seat.  Same layered
+    guard rails as ``is_local_auto_login_enabled``: non-production, test mode
+    on, non-PG backend, explicit ``ITALK_LOCAL_SANDBOX_ADMIN=1`` (default 0).
+    """
+    if not is_test_mode_allowed():
+        return False
+    if db.is_pg_backend():
+        return False
+    val = os.getenv("ITALK_LOCAL_SANDBOX_ADMIN", "0").strip().lower()
+    return val in ("1", "true", "yes", "on")
+
+
 def _make_cadence_samples(
     segments_s: list[tuple[float, float]],
     *,

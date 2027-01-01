@@ -2005,3 +2005,264 @@ def test_expired_or_logged_out_session_is_rejected(isolated_db):
                 (auth.hash_session_token(token2),),
             ).fetchone()
         assert row["revoked_at"] is not None
+
+
+# =========================================================================
+# J. Local sandbox auto-login (ITALK_LOCAL_AUTO_LOGIN, local SQLite only)
+# =========================================================================
+
+
+def test_local_auto_login_disabled_by_default_keeps_gate(isolated_db, monkeypatch):
+    monkeypatch.delenv("ITALK_LOCAL_AUTO_LOGIN", raising=False)
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is False
+        assert sess["local_auto_login"] is False
+        assert sess["local_auto_login_suppressed"] is False
+        assert client.get("/api/bootstrap").status_code == 401
+        assert client.post("/api/auth/local-auto-login").json()["code"] == "LOCAL_AUTO_LOGIN_DISABLED"
+
+
+def test_local_auto_login_enters_sandbox_without_session_or_account_row(isolated_db, monkeypatch):
+    calls = patch_analyzers(monkeypatch)
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session")
+        assert sess.status_code == 200
+        body = sess.json()
+        assert body["authenticated"] is True
+        assert body["is_sandbox"] is True
+        assert body["is_admin"] is False
+        assert body["local_auto_login"] is True
+        assert body["local_auto_login_suppressed"] is False
+        assert body["account"]["id"] == db.TEST_SANDBOX_USER_ID
+        assert body["account"]["role"] == "user"
+
+        boot = client.get("/api/bootstrap")
+        assert boot.status_code == 200, boot.text
+        bj = boot.json()
+        assert bj["test_mode"]["is_sandbox"] is True
+        assert bj["test_mode"]["active_user_id"] == db.TEST_SANDBOX_USER_ID
+        assert bj["test_mode"]["local_auto_login"] is True
+
+        # Test-only APIs are reachable, admin APIs stay forbidden.
+        assert client.get("/api/test/catalog").status_code == 200
+        admin = client.get("/api/admin/overview")
+        assert admin.status_code == 403
+        assert admin.json()["code"] == "ADMIN_REQUIRED"
+
+        # Sandbox analyze works without attempt/energy and never creates an account row.
+        w = post_warmup_analyze(client)
+        assert w.status_code == 200, w.text
+        assert [c[0] for c in calls] == ["warmup"]
+        with db.get_conn() as conn:
+            assert conn.execute("SELECT COUNT(*) AS c FROM accounts").fetchone()["c"] == 0
+            assert conn.execute("SELECT COUNT(*) AS c FROM practice_attempts").fetchone()["c"] == 0
+        assert db.get_profile(db.TEST_SANDBOX_USER_ID)["energy"] == 5
+
+        # No session cookie is issued by the auto-login path.
+        assert auth.SESSION_COOKIE not in client.cookies
+
+
+def test_local_auto_login_logout_opts_out_and_can_reenter(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    with TestClient(app) as client:
+        assert client.get("/api/auth/session").json()["authenticated"] is True
+
+        logout = client.post("/api/auth/logout")
+        assert logout.status_code == 200 and logout.json()["ok"] is True
+        assert client.cookies.get("italk_sandbox_optout") == "1"
+
+        # After explicit logout the landing/gate is back (auto-login suppressed).
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is False
+        assert sess["local_auto_login"] is True
+        assert sess["local_auto_login_suppressed"] is True
+        assert client.get("/api/bootstrap").status_code == 401
+
+        # Re-entering the local sandbox clears the opt-out marker.
+        reenter = client.post("/api/auth/local-auto-login")
+        assert reenter.status_code == 200, reenter.text
+        rj = reenter.json()
+        assert rj["ok"] is True and rj["authenticated"] is True
+        assert rj["is_sandbox"] is True
+        assert client.get("/api/auth/session").json()["authenticated"] is True
+        assert client.get("/api/bootstrap").status_code == 200
+
+
+def test_local_auto_login_never_applies_to_production_or_pg_backend(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    monkeypatch.setenv("ITALK_ALLOW_TEST_MODE", "1")
+
+    # 1) production always wins, even with ALLOW_TEST_MODE=1 + LOCAL_AUTO_LOGIN=1.
+    monkeypatch.setenv("ITALK_ENV", "production")
+    assert app_main.test_support.is_local_auto_login_enabled() is False
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is False
+        assert sess["local_auto_login"] is False
+        assert client.get("/api/bootstrap").status_code == 401
+        assert client.post("/api/auth/local-auto-login").json()["code"] == "LOCAL_AUTO_LOGIN_DISABLED"
+
+    # 2) PostgreSQL backend (EdgeOne) forces it off even when ITALK_ENV is not production.
+    monkeypatch.setenv("ITALK_ENV", "local")
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    assert app_main.test_support.is_local_auto_login_enabled() is False
+    # Guard the trial lookup so this hermetic test never talks to a real PG.
+    monkeypatch.setattr(app_main.auth, "get_trial_status", lambda *_a, **_k: {"seat_limit": 20, "seats_taken": 0, "seats_remaining": 20, "signup_open": False, "guest_available": True, "invite_expires_at": None})
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is False
+        assert sess["local_auto_login"] is False
+        assert client.get("/api/bootstrap").status_code == 401
+
+    # 3) Test-mode master switch off also forces it off on local SQLite.
+    monkeypatch.setenv("ITALK_DB_BACKEND", "sqlite")
+    monkeypatch.setenv("ITALK_ALLOW_TEST_MODE", "0")
+    assert app_main.test_support.is_local_auto_login_enabled() is False
+    with TestClient(app) as client:
+        assert client.get("/api/auth/session").json()["authenticated"] is False
+        assert client.get("/api/bootstrap").status_code == 401
+
+
+def test_local_auto_login_respects_explicit_account_session(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    with TestClient(app) as client:
+        login_cookie(client, "qa-real-user", email="qa-real-user@example.com", gesture=GESTURE_A)
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is True
+        assert sess["is_sandbox"] is False
+        assert sess["account"]["id"] == "qa-real-user"
+        # A real session still sees its own data, not the sandbox.
+        boot = client.get("/api/bootstrap").json()
+        assert boot["test_mode"]["is_sandbox"] is False
+        assert boot["test_mode"]["active_user_id"] == "qa-real-user"
+        assert sess["local_auto_login"] is True
+
+
+# =========================================================================
+# K. Local sandbox admin (ITALK_LOCAL_SANDBOX_ADMIN, local SQLite only)
+# =========================================================================
+
+
+def test_local_sandbox_admin_disabled_by_default(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    monkeypatch.delenv("ITALK_LOCAL_SANDBOX_ADMIN", raising=False)
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["is_sandbox"] is True
+        assert sess["is_admin"] is False
+        assert sess["account"]["role"] == "user"
+        denied = client.get("/api/admin/overview")
+        assert denied.status_code == 403
+        assert denied.json()["code"] == "ADMIN_REQUIRED"
+
+
+def test_local_sandbox_admin_can_open_admin_api_without_account_row(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    monkeypatch.setenv("ITALK_LOCAL_SANDBOX_ADMIN", "1")
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is True
+        assert sess["is_sandbox"] is True
+        assert sess["is_admin"] is True
+        assert sess["account"]["role"] == "admin"
+        assert sess["account"]["id"] == db.TEST_SANDBOX_USER_ID
+        assert sess["account"]["flags"].get("sandbox") is True
+        assert sess["account"]["flags"].get("local_sandbox_admin") is True
+
+        boot = client.get("/api/bootstrap").json()
+        assert boot["test_mode"]["is_sandbox"] is True
+        assert boot["test_mode"]["local_sandbox_admin"] is True
+
+        overview = client.get("/api/admin/overview")
+        assert overview.status_code == 200, overview.text
+        oj = overview.json()
+        assert {"trial", "accounts", "seats", "pending_count"} <= set(oj)
+        # The virtual sandbox admin never appears in accounts and holds no seat.
+        assert all(a["id"] != db.TEST_SANDBOX_USER_ID for a in oj["accounts"])
+        assert oj["trial"]["seats_taken"] == 0
+        with db.get_conn() as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) AS c FROM accounts WHERE id = ?", (db.TEST_SANDBOX_USER_ID,)
+            ).fetchone()["c"] == 0
+        assert client.get("/api/admin/logs").status_code == 200
+
+        # Mutating admin actions work (invite rotation / signup toggle).
+        rot = client.post("/api/admin/invite/rotate", json={"expires_in_days": 7})
+        assert rot.status_code == 200, rot.text
+        assert rot.json()["invite_code"].startswith("ITALK-")
+        toggle = client.post("/api/admin/settings", json={"signup_open": True})
+        assert toggle.status_code == 200, toggle.text
+        assert toggle.json()["trial"]["signup_open"] is True
+
+        # Sandbox admin still cannot be targeted as a DB account.
+        missing = client.post(f"/api/admin/accounts/{db.TEST_SANDBOX_USER_ID}/disable")
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "ACCOUNT_NOT_FOUND"
+
+
+def test_local_sandbox_admin_header_mapping_also_gets_admin(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_SANDBOX_ADMIN", "1")
+    sb_headers = {"X-iTALK-User-Id": db.TEST_SANDBOX_USER_ID}
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session", headers=sb_headers).json()
+        assert sess["is_admin"] is True
+        assert sess["is_sandbox"] is True
+        assert client.get("/api/admin/overview", headers=sb_headers).status_code == 200
+        # Without the header (and without auto-login) admin stays closed.
+        assert client.get("/api/admin/overview").status_code == 401
+
+
+def test_local_sandbox_admin_never_applies_to_production_pg_or_test_mode_off(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    monkeypatch.setenv("ITALK_LOCAL_SANDBOX_ADMIN", "1")
+    monkeypatch.setenv("ITALK_ALLOW_TEST_MODE", "1")
+
+    # 1) production always wins.
+    monkeypatch.setenv("ITALK_ENV", "production")
+    assert app_main.test_support.is_local_sandbox_admin_enabled() is False
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is False
+        assert sess.get("is_admin") is not True
+        admin = client.get("/api/admin/overview")
+        assert admin.status_code in (401, 403)
+
+    # 2) PG backend forces it off even when ITALK_ENV is not production.
+    monkeypatch.setenv("ITALK_ENV", "local")
+    monkeypatch.setenv("ITALK_DB_BACKEND", "pg")
+    assert app_main.test_support.is_local_sandbox_admin_enabled() is False
+    monkeypatch.setattr(
+        app_main.auth,
+        "get_trial_status",
+        lambda *_a, **_k: {"seat_limit": 20, "seats_taken": 0, "seats_remaining": 20, "signup_open": False, "guest_available": True, "invite_expires_at": None},
+    )
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is False
+        assert sess.get("is_admin") is not True
+
+    # 3) test-mode master switch off also forces it off on local SQLite.
+    monkeypatch.setenv("ITALK_DB_BACKEND", "sqlite")
+    monkeypatch.setenv("ITALK_ALLOW_TEST_MODE", "0")
+    assert app_main.test_support.is_local_sandbox_admin_enabled() is False
+    with TestClient(app) as client:
+        sess = client.get("/api/auth/session").json()
+        assert sess["authenticated"] is False
+        assert sess.get("is_admin") is not True
+        assert client.get("/api/admin/overview").status_code == 401
+
+
+def test_local_sandbox_admin_reenter_route_reports_admin(isolated_db, monkeypatch):
+    monkeypatch.setenv("ITALK_LOCAL_AUTO_LOGIN", "1")
+    monkeypatch.setenv("ITALK_LOCAL_SANDBOX_ADMIN", "1")
+    with TestClient(app) as client:
+        assert client.get("/api/auth/session").json()["is_admin"] is True
+        assert client.post("/api/auth/logout").json()["ok"] is True
+        reenter = client.post("/api/auth/local-auto-login")
+        assert reenter.status_code == 200, reenter.text
+        rj = reenter.json()
+        assert rj["is_admin"] is True
+        assert rj["account"]["role"] == "admin"
+        assert client.get("/api/admin/overview").status_code == 200

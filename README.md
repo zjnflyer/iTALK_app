@@ -1,7 +1,7 @@
 # 即席（iTALK）— 每天 3 分钟的 AI 即兴表达健身房
 
 > **当前阶段**：`Stage 1 · 本地全功能原型已验证`（中/英即兴表达闭环 + 外挂式测试模式 + 用户系统 v1：20 席邀请制 / 9 宫格手势 / 游客试玩 / ADMIN 管理台）  
-> **最后更新**：`2026-12-27`  
+> **最后更新**：`2027-01-01`  
 > **Figma 设计稿**：[iTALK — MVP Mobile UI v3.0](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ?node-id=8-36)
 
 基于斯坦福沟通专家 Matt Abrahams 的 **“练习（Practice）+ 自省（Reflect）+ 反馈（Feedback）”** 闭环，通过 **30 秒破冰 → 瞬时正反馈 → 90 秒即兴实战 → 60 秒 AI 双切片反馈与微自省**，帮助表达者在无背稿压力下建立临场自信。
@@ -33,6 +33,7 @@
 - [x] **产品设计与训练方法库**：完成 3 分钟闭环规格与 32 项训练方法评级（`M01–M32`）。
 - [x] **模型 API 实测与弹性路由**：对齐 [model_selection.py](./model_selection.py) 与 `.env`，实测打通 `qwen3.8-omni-flash`（原生音频保真转写 + 听觉诊断）与 `deepseek-v4.1-flash`（JSON 结构化评估），预留 StepFun `stepaudio-2.5-asr` 自动切换位。
 - [x] **移动端 UI 设计 v1**：完成 Figma 5 大核心页面 + `iTALK Tokens` 变量体系，同步维护 [design.md](./design.md)。
+- [x] **本地沙盒免登录（2027-01-01）**：`ITALK_LOCAL_AUTO_LOGIN`（默认 `0`，仅本地 SQLite）—— 本地打开即进主界面，显式退出后回 landing 并保留「进入本地沙盒」入口；四层护栏锁定线上不可启用（production / PG / 测试模式关闭）。
 - [x] **阶段一本地全功能原型（`prototype-py/`）**：
   - 完整实现 3 项 30s 破冰（`M01` / `M24` / `M02`）+ 5 项 90s 实战（`M06` / `M07` / `M09` / `M10` / `M19`）+ 4 维仪表盘 + 气场红牌 + **无 `ffmpeg` 纯 Python `wave` 音文对齐自适应 WAV 切片** + 20s 微自省 + 周复盘对比卡。
   - **UI v3.4 单主色克制体验、设置与 28 项极简轮廓风分级成就徽章**：在保持个人网站昼/夜暖色基调的前提下，采用 Duolingo 风格单页唯一主色（90/9/1：陶土赤褐 / 鼠尾草绿 / 石板青蓝 / 绛紫 Amethyst）、常驻无边框顶部状态栏（全 Tab 左上角统一品牌标 + `即席`；「我的」右侧仅保留紫水晶）、原创多层卡通 SVG 资产图标、3-Tab 导航（「今日 / 周复盘 / 我的」）；「我的」页支持横向道具/成就卡、底部极简兑换弹窗、**外观（浅色/深色/系统）与练习语言（中文/随机/英文）平铺单选设置**，以及 **5 大分支 28 项成就树（含绕口令能手/高手/大师 10s/7s/5s 3 遍 ≥99% 系列）与全套 28 枚按难度设色（`T1 绿 → T2 蓝 → T3 金 → T4 紫`）的极简轮廓风纯矢量 SVG 盾牌徽章**（详见 [design.md](./design.md)、[成就树设计](./iTALK_Achievement_System_Design.md)）。
@@ -83,6 +84,8 @@ uv sync --python 3.11
 - **用户版界面**：`http://127.0.0.1:8765` —— 未登录先显示 **landing**（仅品牌 +「登录」「注册」「游客」三个按钮；`?invite=` 深链直达注册）；登录后进入完整移动端 3 分钟闭环（30s 热身 → 90s 实战 → 60s 切片反馈与微自省）。
 - **管理台**：`http://127.0.0.1:8765/admin` —— 仅管理员会话可用（席位、审核、邀请码、报名开关、账号停用/启用、撤销会话、今日用量）。
 - **测试模式**：`http://127.0.0.1:8765/test`（或 `/?test=1`）—— **需先用有效账号登录**（本地可用 `ADMIN_JZ`）；登录后测试台以沙盒账号 `test-sandbox-user` 运行。也可用 `$env:ITALK_TEST_MODE="1"` 默认开启入口，或在页面按 `Ctrl+Shift+T` / 连续点击「即席 iTALK」标题 5 次快速切换。`ITALK_ENV=production` 时测试模式与本地 ADMIN_JZ 后门强制关闭。
+- **本地沙盒免登录（2027-01-01 新增）**：本地 `.env` 设 `ITALK_LOCAL_AUTO_LOGIN=1` 后，打开首页**直接进入主界面**（以 `test-sandbox-user` 沙盒身份运行，不写 `accounts`、不占席位）；「我的 → 账号」显示「本地沙盒」。点「退出登录」会回 landing 并显示「进入本地沙盒」按钮，点它即可再次进入。仅本地 SQLite 生效：`ITALK_ENV=production`、`ITALK_ALLOW_TEST_MODE=0` 或 PG 后端任一命中即强制无效，线上部署不受影响。
+- **本地沙盒管理员**：本地 `.env` 再设 `ITALK_LOCAL_SANDBOX_ADMIN=1`，同一个 `sandbox@italk.local` 虚拟沙盒即具备管理员角色——主界面「我的 → 账号」显示「本地管理员 / 打开管理台」，点它或直接访问 `http://127.0.0.1:8765/admin` 即可用管理台（不必再走 `ADMIN_JZ` + `ADMIN_TOKEN` 二步）；不写 `accounts`、不占席位。护栏相同，线上部署不受影响。
 
 ### 本地用户系统体验（ADMIN_JZ + ADMIN_TOKEN、邀请码、dev OTP、游客）
 

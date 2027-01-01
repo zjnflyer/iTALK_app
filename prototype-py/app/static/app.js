@@ -3892,11 +3892,15 @@ function renderAccountSectionHtml() {
   const email = account.email || "";
   const username = account.username || "";
   const isAdmin = !!(state.isAdmin || account.role === "admin");
+  const isSandbox = account.id === "test-sandbox-user";
   const hasAuth = !!(window.__iTALK_AUTH__ && typeof window.__iTALK_AUTH__.logout === "function");
-  const displayEmail = email || (isAdmin ? "管理员账号" : "当前登录账号");
+  const displayEmail = isSandbox
+    ? "本地测试沙盒"
+    : email || (isAdmin ? "管理员账号" : "当前登录账号");
   const initial = (displayEmail || "我").trim().charAt(0).toUpperCase() || "我";
   const metaParts = [];
-  if (username && username !== email && !isAdmin) metaParts.push(`用户名 ${username}`);
+  if (isSandbox) metaParts.push("test-sandbox-user");
+  if (username && username !== email && !isAdmin && !isSandbox) metaParts.push(`用户名 ${username}`);
   return `
     <section class="account-section" aria-label="账号">
       <h2 class="mine-section-title">账号</h2>
@@ -3905,7 +3909,7 @@ function renderAccountSectionHtml() {
         <div class="account-info">
           <span class="account-email">${escapeHtml(displayEmail)}</span>
           <span class="account-meta">
-            <span class="account-role-badge ${isAdmin ? "is-admin" : ""}">${isAdmin ? "管理员" : "试用成员"}</span>
+            <span class="account-role-badge ${isAdmin ? "is-admin" : ""}">${isSandbox && isAdmin ? "本地管理员" : isAdmin ? "管理员" : isSandbox ? "本地沙盒" : "试用成员"}</span>
             ${metaParts.length ? `<span>${escapeHtml(metaParts.join(" · "))}</span>` : ""}
           </span>
         </div>
@@ -3918,7 +3922,13 @@ function renderAccountSectionHtml() {
       <button id="btn-account-logout" class="btn-ghost account-logout" type="button" ${hasAuth ? "" : "disabled"}>
         ${icon("logout", 17)} 退出登录
       </button>
-      <p class="muted" style="margin:0;">退出后需要重新输入账号与手势；游客试玩记录与登录状态无关。</p>
+      <p class="muted" style="margin:0;">${
+        isSandbox
+          ? isAdmin
+            ? "本地免登录沙盒 + 本地沙盒管理员（ITALK_LOCAL_AUTO_LOGIN=1 / ITALK_LOCAL_SANDBOX_ADMIN=1），点击「打开管理台」直接进 /admin；退出后回 landing 并可点「进入本地沙盒」再进入。"
+            : "当前为本地免登录沙盒（ITALK_LOCAL_AUTO_LOGIN=1），退出后回 landing 并可点「进入本地沙盒」再次进入。"
+          : "退出后需要重新输入账号与手势；游客试玩记录与登录状态无关。"
+      }</p>
     </section>`;
 }
 

@@ -1,6 +1,6 @@
 # 即席（iTALK）移动端 MVP 界面设计规范（`design.md`）
 
-> **文档角色**：UI/UX 设计系统单一事实源（SSOT） | **最后更新**：`2026-12-28` | **设计版本**：`v3.8.1`
+> **文档角色**：UI/UX 设计系统单一事实源（SSOT） | **最后更新**：`2027-01-01` | **设计版本**：`v3.8.3`
 > **Figma 设计源**：[iTALK — MVP Mobile UI v3.0](https://www.figma.com/design/PkdHtlqxR0W29XvOcP9EkQ?node-id=8-36)（File Key：`PkdHtlqxR0W29XvOcP9EkQ`，Page：`MVP Mobile UI v3.0` / `8:36`；`MVP Mobile UI v1` / `0:1` 保留为归档。*注：`v3.0` 变量集合、组件与 12 张画框 + 4 张弹窗初版已写入；因 Starter 计划 MCP 调用限额，尚余 1 次渲染收尾待补跑；`v3.5`/`v3.6` 登录门/landing/手势盘/管理员验证/游客/管理台尚未同步 Figma，按本文件代码实现规范验收*）  
 > **关联文档**：[项目总览](./README.md) | [MVP 产品文档](./iTALK_MVP.md) | [用户系统设计](./iTALK_User_System_Design.md) | [成就树系统](./iTALK_Achievement_System_Design.md) | [道具与能量系统](./iTALK_Economy_Items_Energy_Design.md) | [技术架构文档](./iTALK_MVP_Tech_Architecture.md) | [变更日志](./CHANGELOG.md)
 
@@ -209,6 +209,8 @@
 
 | 版本 | 日期 | 变更内容 |
 | :--- | :--- | :--- |
+| `v3.8.3` | 2027-01-01 | **本地沙盒管理员（仅本地 SQLite）**：`ITALK_LOCAL_SANDBOX_ADMIN=1` 时虚拟沙盒 `test-sandbox-user` 为 `admin`，「我的 → 账号」角色徽标显示「本地管理员」并出现「打开管理台」入口、说明文案同步；管理台 `/admin` 账号标识显示 `sandbox@italk.local / 管理员`。其余环境 DOM 与线上一致。 |
+| `v3.8.2` | 2027-01-01 | **本地沙盒免登录（仅本地 SQLite，不影响线上）**：落地 `ITALK_LOCAL_AUTO_LOGIN=1` 时 landing 不再出现，启动直入主界面（沙盒身份 `test-sandbox-user`）；landing 新增条件按钮「进入本地沙盒」+ 提示「测试模式 · 免登录直接进入主界面（仅本地 SQLite 沙盒）」（仅在 `local_auto_login` 为真时渲染，其余环境 DOM 与线上完全一致）；「我的 → 账号」在沙盒下显示「本地沙盒 / test-sandbox-user」并替换说明文案；测试台在免登录沙盒下锁定「测试沙盒」目标并把「正式账号」置灰。 |
 | `v3.8.1` | 2026-12-28 | **「我的」页面秒开优化**：切换至「我的」Tab 时若内存已有 `bootstrap` 数据则立即渲染，不再阻塞等待 `/api/bootstrap`；配合请求去重与 15s 新鲜度判断在后台静默刷新，仅在资产/成就数据变化且无弹窗打开时局部重绘并保留横向滚动位置。 |
 | `v3.8` | 2026-12-27 | **约 60s 断连自动取回评分**：新增分析中「网络波动，正在取回评分结果… / 正在取回热身评分…」等待态（保留录音与 `attempt_id`，后台每 1.5s 轮询结果最长约 55s；成功后直接进入热身奖励弹窗/实战反馈页，失败回退重试卡）；重试卡新增 `409 ANALYSIS_RUNNING`「AI 仍在后台生成，你的…已保留」态；不可重试 409 明确定义不含 `ANALYSIS_RUNNING`；成功图标/页面布局不变。Figma 待同步。 |
 | `v3.7` | 2026-12-27 | **登录/注册/landing 现代移动端 UI 优化**：① `landing` 升级为竖屏手机等高三段式布局（顶部品牌+副标、中部极简呼吸声波 SVG/CSS 动效配暂停/播放按钮且遵循 `prefers-reduced-motion: no-preference`、底部拇指热区「登录 / 注册 / 游客试玩」按钮）；② 登录/注册/找回/管理员验证统一单行顶栏 `.auth-topbar`，**返回按钮移至右上角**，长表单在 `.auth-card-body` 内滚动；③ 全面隐藏可见的 `ADMIN_JZ` 文案（登录页改「邮箱 / `you@example.com`」、校验错误去内部名、`/admin` 拒绝文案与「我的 → 账号」去外显，后端与登录静默识别不变）；④ 表单细节对齐现代移动端规范（记住邮箱与忘记手势同行、登录↔注册轻切换、找回返回登录、管理员令牌显隐按钮、触屏隐藏键盘提示、`enterkeyhint`/`autocapitalize="none"`/`aria-invalid`）。 |

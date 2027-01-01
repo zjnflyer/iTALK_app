@@ -60,6 +60,11 @@
     pendingPollId: null,
     cooldownTickId: null,
     landingMotionPaused: false,
+    // Local sandbox only (ITALK_LOCAL_AUTO_LOGIN=1 on a local SQLite server).
+    localAutoLogin: false,
+    localAutoLoginSuppressed: false,
+    isSandbox: false,
+    autoLoginBusy: false,
   };
 
   function freshSignupState() {
@@ -356,11 +361,16 @@
   function normalizeSession(raw) {
     const s = raw && typeof raw === "object" ? raw : {};
     const account = s.account && typeof s.account === "object" ? s.account : null;
+    const localAutoLogin = !!s.local_auto_login;
+    const suppressed = !!s.local_auto_login_suppressed;
     return {
       authenticated: !!s.authenticated,
       account,
       trial: normalizeTrial(s.trial, fallbackTrial()),
       is_admin: !!(s.is_admin || (account && account.role === "admin")),
+      is_sandbox: !!(s.is_sandbox || (account && account.id === "test-sandbox-user")),
+      local_auto_login: localAutoLogin,
+      local_auto_login_suppressed: suppressed,
     };
   }
 
@@ -562,6 +572,9 @@
       return new Promise(() => {});
     }
     authState.session = s;
+    authState.localAutoLogin = !!s.local_auto_login;
+    authState.localAutoLoginSuppressed = !!s.local_auto_login_suppressed;
+    authState.isSandbox = !!s.is_sandbox;
     if (isActiveShape(s)) {
       hideGate();
       return { status: "authenticated", session: s };
@@ -635,7 +648,16 @@
     authState.loginIdentifier = getLastIdentifier();
     authState.rememberEmail = true;
     authState.forgot.email = getLastIdentifier();
-    showGate({ view: "landing", session: fallbackSession() });
+    // After an explicit logout the server marks the sandbox opt-out cookie;
+    // keep the local-only "进入本地沙盒" entry visible on the landing view.
+    const afterLogout = normalizeSession({
+      authenticated: false,
+      trial: fallbackTrial(),
+      local_auto_login: authState.localAutoLogin,
+      local_auto_login_suppressed: authState.localAutoLogin,
+    });
+    authState.isSandbox = false;
+    showGate({ view: "landing", session: afterLogout });
     return true;
   }
 
@@ -676,6 +698,7 @@
 
   function landingViewHtml() {
     const paused = !!authState.landingMotionPaused;
+    const session = currentSession();
     return `
       <section class="auth-view auth-landing" aria-label="即席 iTALK">
         <div class="auth-landing-brand">
@@ -709,12 +732,21 @@
           >${ic(paused ? "play" : "pause", 13)}</button>
         </div>
         <div class="auth-landing-actions">
+          ${localSandboxEntryHtml(session)}
           <button class="btn-primary auth-landing-btn" type="button" data-goto="login">登录</button>
           <button class="btn-secondary auth-landing-btn" type="button" data-goto="signup">注册</button>
           <button class="auth-landing-guest-btn" type="button" data-guest-start ${authState.guestStarting ? "disabled" : ""}><span>游客试玩</span>${ic("arrowRight", 15)}</button>
           <p id="auth-landing-note" class="auth-landing-note${authState.guestNotice ? "" : " hidden"}" role="status" aria-live="polite">${authState.guestNotice ? esc(authState.guestNotice) : ""}</p>
         </div>
       </section>`;
+  }
+
+  function localSandboxEntryHtml(session) {
+    const s = session || currentSession();
+    if (!s.local_auto_login) return "";
+    return `
+          <button class="btn-primary auth-landing-btn auth-landing-sandbox-btn" type="button" data-local-auto-login ${authState.autoLoginBusy ? "disabled" : ""}><span>进入本地沙盒</span>${ic("arrowRight", 15)}</button>
+          <p class="auth-landing-hint">测试模式 · 免登录直接进入主界面（仅本地 SQLite 沙盒）</p>`;
   }
 
   function loginViewHtml() {
@@ -1212,6 +1244,34 @@
     }
     renderGateView(view);
     fetchGuestAvailability(false);
+  }
+
+  /* ------------------------------------------------------------------------
+     Local sandbox auto-login (ITALK_LOCAL_AUTO_LOGIN=1, local SQLite only)
+     - The server resolves the sandbox account automatically; this helper only
+       re-enters after an explicit logout ("进入本地沙盒" on the landing view).
+     - Never shown when the server says the feature is off or production.
+     ------------------------------------------------------------------------ */
+
+  function canAutoLogin() {
+    return !!(authState.localAutoLogin && !authState.isSandbox);
+  }
+
+  function sandboxAutoLoginAvailable(session) {
+    const s = session || authState.session;
+    return !!(s && s.local_auto_login && !s.local_auto_login_suppressed);
+  }
+
+  async function enterLocalSandbox() {
+    if (authState.autoLoginBusy) return;
+    authState.autoLoginBusy = true;
+    try {
+      await requestJson("/api/auth/local-auto-login", { method: "POST", body: {} });
+      hardReload();
+    } catch (err) {
+      authState.autoLoginBusy = false;
+      showAuthToast(errorMessage(err), 3600);
+    }
   }
 
   function handleGoto(target) {
@@ -3447,6 +3507,12 @@
           handleGoto(goto.dataset.goto);
           return;
         }
+        const autoLoginBtn = target.closest("[data-local-auto-login]");
+        if (autoLoginBtn) {
+          e.preventDefault();
+          enterLocalSandbox();
+          return;
+        }
         const guestBtn = target.closest("[data-guest-start]");
         if (guestBtn) {
           e.preventDefault();
@@ -3542,6 +3608,9 @@
     fetchSession,
     refreshGuestStatus: () => fetchGuestAvailability(true),
     getSession: () => authState.session,
+    canAutoLogin,
+    sandboxAutoLoginAvailable,
+    enterLocalSandbox,
     closeGuest: teardownGuest,
     _state: authState,
     _guest: guest,

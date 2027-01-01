@@ -210,30 +210,70 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+SANDBOX_OPT_OUT_COOKIE = "italk_sandbox_optout"
+
+
+def _sandbox_public_account() -> dict[str, Any]:
+    """Public account projection for the local Test Mode sandbox (never persisted).
+
+    ``role`` is ``admin`` only when the local-only ``ITALK_LOCAL_SANDBOX_ADMIN``
+    switch is on (non-production + SQLite + test mode); otherwise ``user``.
+    """
+    is_admin = test_support.is_local_sandbox_admin_enabled()
+    flags: dict[str, Any] = {"sandbox": True}
+    if is_admin:
+        flags["local_sandbox_admin"] = True
+    return {
+        "id": db.TEST_SANDBOX_USER_ID,
+        "email": "sandbox@italk.local",
+        "username": None,
+        "role": "admin" if is_admin else "user",
+        "status": "active",
+        "seat_no": None,
+        "flags": flags,
+    }
+
+
 def _sandbox_account(request: Request) -> dict[str, Any] | None:
     """Local test-mode only: explicit sandbox header maps to the isolated sandbox user."""
     if (
         test_support.is_test_mode_allowed()
         and request.headers.get("X-iTALK-User-Id") == db.TEST_SANDBOX_USER_ID
     ):
-        return {
-            "id": db.TEST_SANDBOX_USER_ID,
-            "email": "sandbox@italk.local",
-            "username": None,
-            "role": "user",
-            "status": "active",
-            "seat_no": None,
-            "flags": {},
-        }
+        return _sandbox_public_account()
+    return None
+
+
+def _local_auto_login_effective(request: Request) -> bool:
+    """True only in the local SQLite sandbox after a fresh launch.
+
+    The opt-out marker comes from ``auth_logout``: an explicit logout in local
+    auto-login mode stops silently re-entering until the marker cookie expires
+    or is removed (fresh launch without that cookie auto-enters again).
+    """
+    if not test_support.is_local_auto_login_enabled():
+        return False
+    if request.cookies.get(SANDBOX_OPT_OUT_COOKIE) == "1":
+        return False
+    return True
+
+
+def _request_account(request: Request) -> dict[str, Any] | None:
+    """Resolve the effective account: sandbox header → session cookie → local auto-login."""
+    sandbox = _sandbox_account(request)
+    if sandbox is not None:
+        return sandbox
+    account = auth.get_session_account(request.cookies.get(auth.SESSION_COOKIE))
+    if account is not None:
+        return account
+    if _local_auto_login_effective(request):
+        return _sandbox_public_account()
     return None
 
 
 def _require_account(request: Request) -> dict[str, Any]:
     """Resolve the logged-in account from the HttpOnly session cookie (401 otherwise)."""
-    sandbox = _sandbox_account(request)
-    if sandbox is not None:
-        return sandbox
-    account = auth.get_session_account(request.cookies.get(auth.SESSION_COOKIE))
+    account = _request_account(request)
     if account is None:
         raise ApiError("请先登录。", 401, "AUTH_REQUIRED")
     return account
@@ -300,20 +340,30 @@ def _test_mode_bypass(request: Request) -> bool:
 @app.get("/api/auth/session")
 async def auth_session(request: Request, response: Response):
     device_hash = _ensure_device_cookie(request, response)
-    account = auth.get_session_account(request.cookies.get(auth.SESSION_COOKIE))
     trial = auth.get_trial_status(device_hash)
+    auto_login_suppressed = (
+        test_support.is_local_auto_login_enabled()
+        and request.cookies.get(SANDBOX_OPT_OUT_COOKIE) == "1"
+    )
+    account = _request_account(request)
     if account is None:
         return {
             "authenticated": False,
             "trial": trial,
             "admin_setup_available": auth.admin_setup_available(),
+            "local_auto_login": test_support.is_local_auto_login_enabled(),
+            "local_auto_login_suppressed": auto_login_suppressed,
         }
+    is_sandbox = account.get("id") == db.TEST_SANDBOX_USER_ID
     return {
         "authenticated": True,
         "account": auth.public_account(account),
         "trial": trial,
         "is_admin": account.get("role") == "admin",
         "admin_setup_available": auth.admin_setup_available(),
+        "is_sandbox": is_sandbox,
+        "local_auto_login": test_support.is_local_auto_login_enabled(),
+        "local_auto_login_suppressed": auto_login_suppressed,
     }
 
 
@@ -381,7 +431,41 @@ async def auth_login_verify_code(body: ResetGestureRequest, request: Request, re
 async def auth_logout(request: Request, response: Response):
     auth.revoke_session(request.cookies.get(auth.SESSION_COOKIE))
     auth.clear_session_cookie(response)
+    # Local sandbox convenience only: after an explicit logout, stop silently
+    # re-entering the sandbox so the landing / login flow can be tested.
+    if test_support.is_local_auto_login_enabled():
+        response.set_cookie(
+            key=SANDBOX_OPT_OUT_COOKIE,
+            value="1",
+            max_age=None,  # browser-session cookie: a fresh launch auto-enters again
+            httponly=True,
+            secure=auth.cookie_secure(),
+            samesite="lax",
+            path="/",
+        )
     return {"ok": True}
+
+
+@app.post("/api/auth/local-auto-login")
+async def auth_local_auto_login(request: Request, response: Response):
+    """Local sandbox only: clear the logout opt-out and enter as the sandbox account."""
+    if not test_support.is_local_auto_login_enabled():
+        raise ApiError("本地免登录未开启。", 403, "LOCAL_AUTO_LOGIN_DISABLED")
+    response.delete_cookie(key=SANDBOX_OPT_OUT_COOKIE, path="/")
+    device_hash = _ensure_device_cookie(request, response)
+    trial = auth.get_trial_status(device_hash)
+    sandbox = _sandbox_public_account()
+    return {
+        "ok": True,
+        "authenticated": True,
+        "account": auth.public_account(sandbox),
+        "trial": trial,
+        "is_admin": sandbox.get("role") == "admin",
+        "admin_setup_available": auth.admin_setup_available(),
+        "is_sandbox": True,
+        "local_auto_login": True,
+        "local_auto_login_suppressed": False,
+    }
 
 
 @app.get("/api/trial/status")
@@ -582,6 +666,8 @@ async def bootstrap(user_id: str = Depends(_require_active_user_id)):
         "test_mode": {
             "allowed": test_support.is_test_mode_allowed(),
             "default_enabled": test_support.is_test_mode_default(),
+            "local_auto_login": test_support.is_local_auto_login_enabled(),
+            "local_sandbox_admin": test_support.is_local_sandbox_admin_enabled(),
             "active_user_id": user_id,
             "is_sandbox": user_id == db.TEST_SANDBOX_USER_ID,
         },
